@@ -8,7 +8,8 @@ where mattertok stopped.
 Each channel rolls two cursors, as in mattertok:
 
   backfill  `?before=<cursor>` from the newest page back until a page comes back short
-  forward   `?after=<newest post id>` once the backfill is done, new posts only
+  forward   `?after=<newest post id>` once the backfill is done, new posts only; a channel whose last_post_at is
+            not past its newest known post is not asked at all
 
 `?page=` paging is not used: it drifts on deep histories. The server compares create_at strictly, so a page's
 cursor (the one requested next and the one recorded) overlaps the posts that share its edge timestamp, and none of
@@ -433,6 +434,11 @@ def fetch(client, st, got, deadline, flush, last_post_at=0):
             return False
         if not st["newest_post_id"]:
             return True                             # a channel without posts
+    if 0 < last_post_at <= st["newest_create_at"] and not st["error"]:
+        # the server moves a channel's last_post_at with every post, reply and edit (post_store.go, Save and
+        # Update), so nothing is newer than the cursor: no request. A channel that failed last time is asked again.
+        flush()
+        return True
     cursor, seen, first = st["newest_post_id"], set(), True
     while True:
         if time.monotonic() > deadline:

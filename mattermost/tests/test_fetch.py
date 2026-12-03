@@ -167,9 +167,9 @@ class TestSync(Base):
         cid = self.srv.channel(1, posts=450)
         stats = self.sync()
         self.assertEqual((stats["channels"], stats["posts_written"], stats["errors"]), (1, 450, 0))
-        # three pages back, then forward from the newest post in the same run
+        # three pages back; no forward request, as the channel's last_post_at is the newest post's
         self.assertEqual([tuple(k for k in ("before", "after") if k in q) for q in self.srv.post_calls(cid)],
-                         [(), ("before",), ("before",), ("after",)])
+                         [(), ("before",), ("before",)])
         rows = self.lines(cid)
         self.assertEqual([p["id"] for p in rows], [p["id"] for p in self.srv.posts[cid]])
         st = self.manifest()["channels"][cid]
@@ -184,6 +184,9 @@ class TestSync(Base):
         self.assertEqual(self.sync()["posts_written"], 3)
         self.assertEqual(self.srv.post_calls(cid), [{"per_page": 200, "after": rows[-1]["id"]}])
         self.assertEqual(len(self.lines(cid)), 453)
+        self.srv.calls.clear()
+        self.assertEqual(self.sync()["posts_written"], 0)
+        self.assertEqual(self.srv.post_calls(cid), [])      # an up-to-date channel costs no request
         self.assertEqual(load(self.fx.mm / "users.json")[OTHER]["username"], "other")
         self.assertEqual(capture(self.fx), 0)
         recs = by_key(records(self.fx))
@@ -215,6 +218,8 @@ class TestSync(Base):
         self.assertEqual(self.manifest()["channels"][gone]["error"], "unavailable")
         self.assertEqual(len(self.lines(ok)), 1)
         self.srv.fail[ok] = (403, 0)
+        self.assertEqual(self.sync()["errors"], 0)          # nothing new there: not asked, so not yet noticed
+        self.srv.add(ok, 1)
         self.assertEqual(self.sync()["errors"], 1)
 
     def test_failure_mid_backfill_keeps_the_published_page(self):
@@ -253,7 +258,7 @@ class TestSync(Base):
         self.srv.posts[cid].pop()                   # the cursor post is purged; `after=` it matches nothing
         self.srv.calls.clear()
         self.assertEqual(self.sync()["posts_written"], 0)
-        self.assertEqual(len(self.srv.post_calls(cid)), 1)  # last_post_at did not move: nothing to catch up
+        self.assertEqual(len(self.srv.post_calls(cid)), 0)  # last_post_at did not move: nothing to catch up
         self.srv.add(cid, 3)
         self.srv.calls.clear()
         self.assertEqual(self.sync()["posts_written"], 3)
@@ -268,10 +273,10 @@ class TestSync(Base):
 
     def test_catch_up_publishes_in_parts_and_moves_the_cursor_last(self):
         cid = self.srv.channel(1, posts=5)
-        self.sync()                                 # two post requests
+        self.sync()                                 # one post request
         purged = self.srv.posts[cid].pop()["id"]
         self.srv.add(cid, 450)
-        self.srv.fail[cid] = (RuntimeError("killed"), 5)    # the third catch-up page
+        self.srv.fail[cid] = (RuntimeError("killed"), 4)    # the third catch-up page
         with patch.object(fetch, "FLUSH_POSTS", 100), self.assertRaises(RuntimeError):
             self.sync()
         self.assertEqual(self.manifest()["channels"][cid]["newest_post_id"], purged)
@@ -342,7 +347,7 @@ class TestSync(Base):
         self.srv.calls.clear()
         self.sync()                                 # no new post: the missing author is still resolved
         self.assertEqual(load(self.fx.mm / "users.json")[OTHER]["username"], "other")
-        self.assertEqual(self.srv.post_calls(cid)[0]["after"], self.srv.posts[cid][0]["id"])
+        self.assertEqual(self.srv.post_calls(cid), [])
 
     def test_archive_is_bound_to_one_account_and_server(self):
         self.srv.channel(1, posts=1)
