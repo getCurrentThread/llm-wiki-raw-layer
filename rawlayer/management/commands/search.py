@@ -42,23 +42,25 @@ def search_all(apps, argv):
     ap.add_argument("--fields")
     ap.add_argument("--dedup", action="store_true")
     ap.add_argument("--format", choices=("json", "lines"), default="json")     # the apps answer in JSON
+    ap.add_argument("--width", default="140")
     own, rest = ap.parse_known_args(argv)
     project = Path(conf.PROJECT_DIR)
 
     def one(app):
         p = subprocess.run([sys.executable, "-s", "-B", str(project / "manage.py"), "search", app, *rest,
-                            "--limit", str(own.limit), "--sort", own.sort, "--json"],
+                            "--limit", str(own.limit), "--sort", own.sort, "--width", own.width, "--json"],
                            cwd=project, capture_output=True, encoding="utf-8", errors="replace")
         try:
             return json.loads(p.stdout)
         except ValueError:
-            return {"error": "error", "message": "no result", "rc": p.returncode}
+            return {"error": "error", "message": "no result", "rc": p.returncode or 1}     # text is no answer
     with ThreadPoolExecutor(len(apps) or 1) as pool:
         envs = dict(zip(apps, pool.map(one, apps)))
     index.setup_stdio()
     env = merge(envs, own.limit, own.sort, own.dedup,
                 [f.strip() for f in own.fields.split(",")] if own.fields else None)
-    print(driver.lines(env) if own.format == "lines" else index.dumps(env))
+    print(driver.lines(env, int(own.width) if own.width.isdigit() else 140) if own.format == "lines"
+          else index.dumps(env))
     rcs = [e.get("rc", 0) for e in envs.values()]
     return 0 if 0 in rcs else (rcs[0] if rcs else 2)
 

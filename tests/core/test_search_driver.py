@@ -490,14 +490,17 @@ class CutTexts(unittest.TestCase):
 
     def test_format_lines_is_one_line_per_row_whatever_the_app_calls_its_place(self):
         env = {"source": "all", "total": 9, "relaxed": True, "notes": ["n1"],
-               "apps": {"a": {"total": 4, "index": {"stale": True}, "notes": ["n2"]},
+               "apps": {"a": {"mode": "hits", "total": 4, "index": {"stale": True}, "notes": ["n2"]},
                         "b": {"error": "usage", "message": "m", "rc": 2}},
                "rows": [{"date": "d1", "app": "a", "room": "방", "sender": "s", "snippet": "x\n[y]",
-                         "context": [{"date": "d0", "room": "방", "sender": "t", "text": "c" * 30, "hit": True}]},
+                         "context": [{"date": "d0", "sender": "t", "text": "c" * 30, "hit": True}]},
                         {"date": "d2", "app": "b", "page_title": "쪽", "role": "user", "text": "z"}]}
         self.assertEqual(drv.lines(env, 20).split("\n"), [
-            "# all hits total=9 shown=2 relaxed", "# a total=4 stale", "# note [a]: n2", "# b total=None error: m",
-            "# note: n1", "d1 | a | 방 | s | x [y]", "> d0 | 방 | t | " + "c" * 19 + "…", "d2 | b | 쪽 | user | z"])
+            "# all hits total=9 shown=2 relaxed", "# a total=4 stale", "# note [a]: n2", "# b error: m",
+            "# note: n1", "d1 | a | 방 | s | x [y]", "> d0 | a | 방 | t | " + "c" * 19 + "…", "d2 | b | 쪽 | user | z"])
+        env = {"source": "all", "total": 5, "apps": {"a": {"mode": "senders", "total": 5}},
+               "rows": [{"app": "a", "label": "두\n줄", "n": 5}]}
+        self.assertEqual(drv.lines(env).split("\n"), ["# all senders total=5 shown=1", "# a total=5", "a | 두 줄 | 5"])
         env = {"source": "toy", "mode": "timeline", "total": 3, "rows": [{"bucket": "2024-10", "n": 3}],
                "page": {"before": "1.2"}}
         self.assertEqual(drv.lines(env).split("\n"),

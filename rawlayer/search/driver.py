@@ -602,24 +602,32 @@ PLACE_KEYS = ("room", "channel", "page_title", "subject", "project")    # where 
 def lines(env, width=140):
     """--format lines: the envelope as text -- a "#" line of totals and flags (one per app of `search all`), the
     notes, then one line per row: date | [app] | room/channel/page/subject/project | sender | snippet (a group or
-    timeline row: label | n); context rows indented under their hit, the hit itself marked ">"."""
+    timeline row: [app] | label | n); context rows indented under their hit, the hit itself marked ">". The
+    snippet is the last column: a " | " inside it is not escaped."""
     def tags(e):
         ix = e.get("index") or {}
         return "".join(f" {k}" for k in ("relaxed", "window") if e.get(k)) + (" stale" if ix.get("stale") else "") \
             + (f" error: {e['message']}" if e.get("error") else "")
 
-    def line(r):
+    def place(r):
+        return next((r[k] for k in PLACE_KEYS if r.get(k)), "")
+
+    def line(r, of=None):                   # of: the hit a context row belongs to (it may not name its app or place)
+        app = [(of or r)["app"]] if "app" in (of or r) else []
         if "n" in r and "date" not in r:
-            return f"{r.get('label') or r.get('bucket') or ''} | {r['n']}"
-        text = r.get("snippet") or index.clip(index.flat(r.get("text")), width)
-        cols = [r.get("date"), *([r["app"]] if "app" in r else []), next((r[k] for k in PLACE_KEYS if r.get(k)), ""),
-                r.get("sender") or r.get("role"), index.flat(text)]
+            cols = [*app, index.flat(str(r.get("label") or r.get("bucket") or "")), r["n"]]
+        else:
+            text = r.get("snippet") or index.clip(index.flat(r.get("text")), width)
+            cols = [r.get("date"), *app, place(r) or place(of or {}), r.get("sender") or r.get("role"),
+                    index.flat(text)]
         return " | ".join(str(c or "") for c in cols)
 
     rows = env.get("rows") or []
-    out = [f"# {env.get('source')} {env.get('mode', 'hits')} total={env.get('total')} shown={len(rows)}{tags(env)}"]
-    for app, e in (env.get("apps") or {}).items():
-        out.append(f"# {app} total={e.get('total')}{tags(e)}")
+    apps = env.get("apps") or {}
+    mode = env.get("mode") or next((e["mode"] for e in apps.values() if e.get("mode")), "hits")
+    out = [f"# {env.get('source')} {mode} total={env.get('total')} shown={len(rows)}{tags(env)}"]
+    for app, e in apps.items():
+        out.append(f"# {app}" + (f" total={e['total']}" if "total" in e else "") + tags(e))
         out.extend(f"# note [{app}]: {n}" for n in e.get("notes") or [])
     out.extend(f"# note: {n}" for n in env.get("notes") or [])
     if env.get("page"):
@@ -627,7 +635,7 @@ def lines(env, width=140):
     for r in rows:
         out.append(line(r))
         if isinstance(r.get("context"), list):
-            out.extend(("> " if c.get("hit") else "  ") + line(c) for c in r["context"])
+            out.extend(("> " if c.get("hit") else "  ") + line(c, r) for c in r["context"])
     return "\n".join(out)
 
 
