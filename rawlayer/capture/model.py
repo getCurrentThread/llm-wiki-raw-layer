@@ -26,7 +26,7 @@ class Obs:
 class Container:
     def __init__(self, origin, relpath, sid, status="ok", asof_s=None):
         self.origin = origin
-        self.relpath = relpath    # text, never a Path: srcmap.json holds it and canon.source_id hashes it
+        self.relpath = relpath    # text, never a Path: canon.source_id hashes it
         self.sid = sid
         self.status = status
         self.asof_s = asof_s

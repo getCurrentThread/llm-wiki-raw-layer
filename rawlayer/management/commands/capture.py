@@ -21,7 +21,6 @@ import argparse
 import contextlib
 import datetime
 import io
-import json
 import re
 import time
 import traceback
@@ -43,12 +42,12 @@ def _lines(name, out, err):
 
 
 def one(name, argv):
-    """A single step of the pipeline, in this process: capture (rawlayer.capture.run) or index (rawlayer.search.steps)."""
+    """A single step of the pipeline, in this process: capture (rawlayer.capture.run) or index (rawlayer.search.driver)."""
     if name == "capture":
         from ...capture import run  # noqa: PLC0415
-        return run.main(["capture"] + argv)
-    from ...search import steps  # noqa: PLC0415
-    return steps.main(["index"] + argv)
+        return run.main("capture", *argv)
+    from ...search import driver  # noqa: PLC0415
+    return driver.main(["index"] + argv)
 
 
 def step(log, name, argv):
@@ -76,10 +75,9 @@ def log_path(config):
     """<data_root>/reports/task.log when data_root is an existing directory inside the data parent; otherwise
     <data parent>/task-refused.log. capture never creates data_root: a typo must reach capture, which refuses
     it (exit 2), instead of becoming a new empty ledger."""
-    from ...capture import paths  # noqa: PLC0415
-    try:                        # the path as given, as Config opens it: Path() would drop a trailing separator
-        with open(config, encoding="utf-8") as fh:
-            data_root = json.load(fh).get("data_root")
+    from ...capture import fsio, paths  # noqa: PLC0415
+    try:
+        data_root = fsio.read_json(config).get("data_root")
     except (OSError, ValueError, AttributeError):
         data_root = None
     parent = Path(paths.DATA_PARENT).resolve()
@@ -101,7 +99,7 @@ def main(argv=None):
     ap.add_argument("--origins", default=None, help="capture only these origins (comma-separated)")
     ap.add_argument("--rebuild-index", action="store_true", help="rebuild the index instead of catching up")
     a = ap.parse_args(argv)
-    capture_args = ["--config", a.config] + (["--origins", a.origins] if a.origins else [])
+    capture_args = [a.config, a.origins or None]
     index_args = ["--config", a.config] + (["--rebuild"] if a.rebuild_index else [])
     path = Path(log_path(a.config))
     if path.exists() and path.stat().st_size > LOG_MAX:

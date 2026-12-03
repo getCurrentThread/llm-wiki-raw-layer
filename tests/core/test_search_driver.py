@@ -152,8 +152,8 @@ class TestBuild(Scenario):
                          ("rebuilt", "missing", 1, 1, 37, False))
         self.assertEqual((r2["action"], r2["reason"], r2["seq"], r2["manifests"], r2["records"]),
                          ("updated", None, 2, 1, 2))
-        self.assertEqual((r3["action"], r3["seq"], r3["records"], r3["rows"], r3["held"], r3["bad_value"]),
-                         ("updated", 3, 3, 38, 37, 1))
+        self.assertEqual((r3["action"], r3["seq"], r3["records"], r3["bad_value"]), ("updated", 3, 3, 1))
+        self.assertTrue("rows" in r1 and "rows" not in r3)      # the row totals are a rebuild's: a scan of the table
         rc, rep, _ = self.index(self.cfg)
         self.assertEqual((rc, rep["action"], rep["manifests"]), (0, "current", 0))
 
@@ -202,6 +202,8 @@ class TestLedgerChanges(Scenario):
             self.assertEqual(self.index(sc.fx.config_path)[1]["reason"], "missing")
             T.force_rmtree(sc.fx.data_root / "raw")
             self.assertEqual(sc.next_round(), 0)                 # a new genesis from round-2 inputs
+            self.assertEqual(search(sc.fx.config_path, "가나")["index"],      # the same seq of another run
+                             {"seq": 1, "ledger_seq": 1, "stale": True})
             rc, rep, _ = self.index(sc.fx.config_path)
             self.assertEqual((rc, rep["action"], rep["reason"], rep["seq"], rep["rows"]),
                              (0, "rebuilt", "ledger_reset", 1, 36))
@@ -310,6 +312,8 @@ class TestLedgerChanges(Scenario):
         cfg, _dr = self.round2_index_with_ledger3()
         env = search(cfg, "배포")
         self.assertEqual(env["index"], {"seq": 2, "ledger_seq": 3, "stale": True})
+        with mock.patch.object(index.LedgerView, "file_sha", side_effect=AssertionError("manifest read")):
+            self.assertFalse(search(self.cfg, "배포")["index"]["stale"])      # by run id: no manifest is read
         self.assertEqual(search(cfg, "b5")["keys"], ["toy:toy_b:5"])   # only pending at seq 2: still held
 
 
@@ -391,7 +395,10 @@ class TestEdges(T.ToyCase):
 
     def test_missing_index_and_empty_ledger(self):
         cfg = self.bare_config(self.fx.data_root)
-        self.assertEqual(run_search("search", "toy", "--config", cfg, "x")[0], 2)
+        self.assertEqual(run_search("search", "toy", "--config", cfg, "x")[:2], (2, ""))
+        rc, out, err = run_search("search", "toy", "--config", cfg, "x", "--js")     # --json, abbreviated
+        self.assertEqual(json.loads(out), {"error": "usage", "message": err.strip().removeprefix("search: "), "rc": 2})
+        self.assertIn("index", err)
         rc, out, _ = run_search("index", "--config", cfg, "--source", "toy", "--json")
         rep = json.loads(out)["toy"]
         self.assertEqual((rc, rep["action"], rep["seq"], rep["rows"]), (0, "rebuilt", 0, 0))

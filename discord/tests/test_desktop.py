@@ -1,5 +1,6 @@
 import gzip
 import json
+import os
 import unittest
 from discord.fetch import dce_message, scan, sync
 from .fixtures import Fixture, CID, MID, UID
@@ -30,7 +31,10 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(h.invariants(self.fx)[0])
         self.assertEqual(h.replay_diff(self.fx),0)
         self.assertEqual(self.path.read_bytes(),before)
+        users=self.fx.root/'users.json'
+        os.utime(users,ns=(10**18,10**18))
         self.assertEqual(sync(self.fx.root,self.source)['messages_written'],0)
+        self.assertEqual(users.stat().st_mtime_ns,10**18)     # the same users.json is not written again
 
     def test_eviction_does_not_delete_and_stale_edit_is_ignored(self):
         self.obj['edited_timestamp']='2024-10-03T00:00:00Z'

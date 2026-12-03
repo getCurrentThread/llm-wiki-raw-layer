@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 
+from .. import conf
 from .config import ConfigError
 
 
@@ -54,6 +55,32 @@ def acl_info(paths):
     return {d["path"]: d for d in data}
 
 
+def acl_defect(path):
+    """(defect, info) of a folder's ACL: defect is "unreadable" when it lists no entry, "no_inherit" when an entry
+    does not inherit (OI)(CI), else None; info is acl_info's answer for `path` (its text)."""
+    info = acl_info([path]).get(path) or {}
+    rules = info.get("rules") or []
+    if not rules:
+        return "unreadable", info
+    if any("ContainerInherit" not in r["inh"] or "ObjectInherit" not in r["inh"] for r in rules):
+        return "no_inherit", info
+    return None, info
+
+
+def indexed(path):
+    """True when the Windows Search indexer runs and `path` is not under an excluded location."""
+    sc = conf.system_dir() / "sc.exe"        # System32's, never PATH's
+    if "RUNNING" not in subprocess.run([str(sc), "query", "WSearch"], capture_output=True, text=True).stdout:
+        return False
+    t = os.path.abspath(path).lower().rstrip("\\")    # text, compared with the rules' text
+    best = None
+    for _sub, p, inc in search_rules():
+        if t == p or t.startswith(p + "\\"):
+            if best is None or len(p) > len(best[0]):
+                best = (p, inc)
+    return best is None or best[1] != 0
+
+
 def search_rules():
     """[(rule set, lower-case path, include 0/1)] of the Windows Search crawl scope ([] off Windows, as when the
     keys cannot be opened)."""
@@ -95,20 +122,9 @@ def check(data_root):
     if os.name != "nt":
         raise ConfigError("data root ACL and Windows Search checks need Windows")
     root = os.fspath(data_root)     # acl_info keys its answer by the path's text
-    info = acl_info([root]).get(root) or {}
-    rules = info.get("rules") or []
-    if not rules:
-        raise ConfigError("data root ACL unreadable")
-    for rule in rules:
-        if "ContainerInherit" not in rule["inh"] or "ObjectInherit" not in rule["inh"]:
-            raise ConfigError("data root ACL entry without (OI)(CI)")
-    svc = subprocess.run(["sc", "query", "WSearch"], capture_output=True, text=True).stdout
-    if "RUNNING" in svc:
-        t = os.path.abspath(root).lower().rstrip("\\")    # text, compared with the rules' text
-        best = None
-        for _sub, p, inc in search_rules():
-            if t == p or t.startswith(p + "\\"):
-                if best is None or len(p) > len(best[0]):
-                    best = (p, inc)
-        if best is None or best[1] != 0:
-            raise ConfigError("data root not excluded from Windows Search")
+    defect = acl_defect(root)[0]
+    if defect:
+        raise ConfigError("data root ACL unreadable" if defect == "unreadable" else
+                          "data root ACL entry without (OI)(CI)")
+    if indexed(root):
+        raise ConfigError("data root not excluded from Windows Search")

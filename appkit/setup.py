@@ -59,16 +59,10 @@ def fill(cfg, note, values, folders=()):
         return done
     for key in folders:
         p = get(cfg, key)
-        if isinstance(p, str) and _inside(p, root) and not os.path.isdir(p):
+        if isinstance(p, str) and os.path.isabs(p) and paths.inside(p, root) and not os.path.isdir(p):
             Path(p).mkdir(parents=True, exist_ok=True)
             note(f"{key}: folder created")
     return done
-
-
-def _inside(path, parent):
-    p = os.path.normcase(os.path.abspath(path)).rstrip("\\/")
-    q = os.path.normcase(os.path.abspath(parent)).rstrip("\\/")
-    return os.path.isabs(path) and p.startswith(q + os.sep)
 
 
 def defaults(cfg, note, data=None, home=None):

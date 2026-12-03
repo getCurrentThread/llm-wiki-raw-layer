@@ -42,11 +42,20 @@ ATTEMPTS = 3
 
 # ---------------------------------------------------------------- keys
 
-def load_keystore(path):
-    """(keys {chatId: 32-byte key} for header_ok entries, all_ids, ok_ids). Keys never leave this process."""
+def read_keystore(path):
+    """The keystore file parsed once per capture; the shape check every reader of it relies on."""
     d = json.loads(fsio.read_shared(path))
     if not isinstance(d, dict):
         raise ValueError("keystore shape")
+    return d
+
+
+def load_keystore(path):
+    """(keys {chatId: 32-byte key} for header_ok entries, all_ids, ok_ids). Keys never leave this process."""
+    return room_keys(read_keystore(path))
+
+
+def room_keys(d):
     keys, all_ids, ok_ids = {}, set(), set()
     for rel, e in d.items():
         m = _KEY_REL.fullmatch(rel)
@@ -71,17 +80,9 @@ def chat_of(name):
     return m.group(1) if m else None
 
 
-def load_list_key(path):
-    """The chat-list database's own key from the keystore (chatListInfo.edb is not a room, but its DEK is
-    wrapped in the same store and setup's derivation carries it), or None. Keys never leave this process."""
-    return load_extra_key(path, LIST_REL)
-
-
-def load_extra_key(path, rel):
-    """Any non-room database's key from the keystore (its DEK is wrapped in the same store), or None."""
-    d = json.loads(fsio.read_shared(path))
-    if not isinstance(d, dict):
-        raise ValueError("keystore shape")
+def extra_key(d, rel):
+    """Any non-room database's key from the parsed keystore (its DEK is wrapped in the same store; the
+    chat-list database's, LIST_REL, rides along in setup's derivation), or None. Keys never leave this process."""
     e = d.get(rel)
     if not isinstance(e, dict) or e.get("header_ok") is not True:
         return None
@@ -278,14 +279,15 @@ def stable_read(main_p, wal_p, sleep=None):
 
 def edb_containers(ctx):
     d = Path(ctx.inputs.edb_dir)
-    keys, _all, _ok = load_keystore(ctx.inputs.keystore)
+    ks = read_keystore(ctx.inputs.keystore)
+    keys, _all, _ok = room_keys(ks)
+    lkey, ukey = extra_key(ks, LIST_REL), extra_key(ks, USERS_REL)
+    del ks                          # the parsed file is not held while the databases are read
     titles, names = {}, {}
-    lkey = load_list_key(ctx.inputs.keystore)
     if lkey is not None and (d / LIST_FILE).exists():
         titles = list_titles(d, lkey, ctx.work_dir)
         if titles:
             ctx.origin_notes["edb"]["titled"] = len(titles)
-    ukey = load_extra_key(ctx.inputs.keystore, USERS_REL)
     if ukey is not None and (d.parent / USERS_FILE).exists():
         names = user_names(d.parent, ukey, ctx.work_dir)
         if names:
@@ -350,7 +352,9 @@ def _room(ctx, d, name, chat, key, title=None, names=None):
         yield Obs("room", f"kakao:{chat}",
                   {"chatId": chat, "salt_fp": salt_fp},
                   {"title": title} if title else {}, None, c.asof_s)
-        yield from dumper.iter_room_obs(con, chat, base_for(ctx, "edb"), c.notes, c.asof_s, names=names)
+        # the image is a private file written once above: the counts taken before the room record still hold
+        yield from dumper.iter_room_obs(con, chat, base_for(ctx, "edb"), c.notes, c.asof_s, names=names,
+                                        counts=c.tables)
         # immutable=1 never writes beside the image; a sidecar means it was not read as one frozen file
         if any(tmp.with_name(tmp.name + suf).exists() for suf in ("-wal", "-shm", "-journal")):
             raise ContainerError("unreadable", "sidecar_left")

@@ -12,11 +12,12 @@ one ledger: rawlayer/registry.py), and its --config defaults to <DATA_PARENT>/ra
 Exit codes: 0 ok | 3 suspect (capture), or needs attention (schedule, check) | 75 busy or skipped | 2 refused or
 usage | 1 error."""
 import importlib
+import json
 import sys
 from pathlib import Path
 
 from .. import registry
-from .base import BaseCommand, default_config, has_option
+from .base import BaseCommand, default_config, has_option, wants_json
 
 _HERE = Path(__file__).resolve().parent          # resolved, as conf.PROJECT_DIR is (the folder is only listed)
 
@@ -38,8 +39,10 @@ def load(name, module):
     return cls(name)
 
 
-def _err(msg, rc=2):
+def _err(msg, rc=2, argv=()):
     print(f"manage.py: {msg}", file=sys.stderr)
+    if wants_json(argv):                    # whoever parses stdout gets the failure too, never an empty stdout
+        print(json.dumps({"error": "usage" if rc == 2 else "error", "message": msg, "rc": rc}, indent=1))
     return rc
 
 
@@ -79,12 +82,12 @@ def main(argv=None):
     try:
         core = core_commands()
         if name not in core:
-            return _err(f"unknown command {name!r} (manage.py help)")
+            return _err(f"unknown command {name!r} (manage.py help)", argv=rest)
         cmd = load(name, core[name])
     except registry.RegistryError as e:
-        return _err(str(e), 1)
+        return _err(str(e), 1, rest)
     except Exception as e:  # noqa: BLE001 -- a command module that does not import
-        return _err(f"{name} does not load (error {type(e).__name__}; manage.py check --traceback)", 1)
+        return _err(f"{name} does not load (error {type(e).__name__}; manage.py check --traceback)", 1, rest)
     app = None
     if cmd.app:
         if rest and rest[0] in apps:
@@ -92,14 +95,16 @@ def main(argv=None):
         elif len(apps) == 1 and cmd.app == "required":
             app = apps[0]
         elif cmd.app == "required":
-            return _err(f"{name}: name the app: manage.py {name} <app> ...  (apps: {', '.join(apps) or 'none'})")
+            return _err(f"{name}: name the app: manage.py {name} <app> ...  (apps: {', '.join(apps) or 'none'})",
+                        argv=rest)
     if app is not None:
         try:
             registry.select(app)
         except registry.RegistryError as e:
-            return _err(f"app {app}: {e}", 1)
+            return _err(f"app {app}: {e}", 1, rest)
         except Exception as e:  # noqa: BLE001 -- an app that does not import: check tells more
-            return _err(f"app {app} does not load (error {type(e).__name__}; manage.py check {app} --traceback)", 1)
+            return _err(f"app {app} does not load (error {type(e).__name__}; manage.py check {app} --traceback)", 1,
+                        rest)
         if cmd.config and not has_option(rest, "--config"):
             rest = rest + ["--config", str(default_config(app))]        # argv is text
     return cmd.run(app, rest)

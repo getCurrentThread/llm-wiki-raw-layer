@@ -33,3 +33,8 @@ def default_config(app):
 
 def has_option(argv, option):
     return any(a == option or a.startswith(option + "=") for a in argv)
+
+
+def wants_json(argv):
+    """--json, or an abbreviation of it that argparse accepts (--js, --jso)."""
+    return any(len(a) > 2 and "--json".startswith(a) for a in argv)

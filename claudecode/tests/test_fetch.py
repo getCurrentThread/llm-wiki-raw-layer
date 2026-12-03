@@ -131,7 +131,6 @@ class FetchTests(unittest.TestCase):
         self.assertEqual((container["kind"], container["session"], container["agent"], container["project"]),
                          ("subagent", "session", "agent-b", "project"))
         self.assertEqual(sorted(r["uuid"] for r in self.rows("session.agent-b")), ["w1", "w2"])
-        self.assertEqual(container["agent_type"], "worker")
 
     def test_append_during_read_keeps_before_fingerprint(self):
         path = self.write([self.entry()])

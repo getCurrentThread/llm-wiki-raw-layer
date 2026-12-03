@@ -13,6 +13,7 @@ import shutil
 import stat
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 from rawlayer import registry
 from rawlayer.capture import run, state
@@ -40,10 +41,16 @@ def preserved_env():
         tempfile.tempdir = td
 
 
+def no_git():
+    """run.repo_info answered without starting git: a fixture capture's manifest names a fixed, clean head. The
+    real one is tested in tests/core/test_config.py and runs in every child-process capture."""
+    return mock.patch.object(run, "repo_info", return_value=("0" * 40, False))
+
+
 def capture(fx, origins=None):
     """One capture run (input set live, precheck skipped as in the capture tests) of `origins`, by default every
     origin of the selected app. Returns its exit code."""
-    with preserved_env(), contextlib.redirect_stdout(io.StringIO()):
+    with preserved_env(), no_git(), contextlib.redirect_stdout(io.StringIO()):
         return run.capture(Config(fx.config_path),
                            list(registry.origin_order() if origins is None else origins), skip_precheck=True)
 
@@ -105,16 +112,16 @@ def replay_diff(fx):
 
 
 def run_rawsearch(argv):
-    """rawlayer.search.steps.main in-process -> (exit code, stdout, stderr). argv is `index ...` or `<label> ...`
+    """rawlayer.search.driver.main in-process -> (exit code, stdout, stderr). argv is `index ...` or `<label> ...`
     (the search subcommand of manage.py: `search <label> ...`); a path argument may be a Path (a command line is
     text: it is passed as str)."""
-    from rawlayer.search import steps as search_steps  # noqa: PLC0415
+    from rawlayer.search import driver  # noqa: PLC0415
     argv = [os.fspath(a) for a in argv]
     if argv and argv[0] not in ("index", "search") and not argv[0].startswith("-"):
         argv = ["search"] + argv
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        rc = search_steps.main(argv)
+        rc = driver.main(argv)
     return rc, out.getvalue(), err.getvalue()
 
 

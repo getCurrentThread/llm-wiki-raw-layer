@@ -9,6 +9,8 @@ Checkout: `{{PROJECT}}`. Append-only raw ledgers with FTS5 search over the owner
   in its own context and returns a masked summary: use it for broad, multi-app or many-query questions.
 - The tool is this command, whose `--help` is the documentation:
   `{{RUN}} search <app> ... --json`
+  Its stdout is one JSON object (no `2>&1`): a result with `notes`, or on a non-zero exit code
+  `{"error", "message", "rc"}`.
 - Korean particles and common endings are stripped automatically (`normalized_query` shows what ran; `--literal`
   or quotes match as typed); a zero-hit search retries OR-ed and says `relaxed: true`.
 - For a question worded unlike the text (a paraphrase), search with `--hybrid`: it also ranks by

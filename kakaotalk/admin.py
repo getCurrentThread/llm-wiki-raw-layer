@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-from appkit.archive import FetchError, atomic, load, locked, now
+from appkit.archive import FetchError, atomic, credential_path, load, locked, now
 
 VERSION_SPECS = {
     # One row per supported client FileVersion: every address, byte pattern and struct offset the scans and
@@ -218,19 +218,12 @@ def find_rooms(proc, chat_id, spec):
 # ----------------------------------------------------------------------------------------------------- template/state
 
 def data_path(value):
-    """The template and state files hold captured client bytes: absolute paths inside the data parent only."""
-    from rawlayer.capture import paths, precheck
-    path = Path(value)
+    """The template and state files hold captured client bytes: absolute paths inside the data parent only, not
+    under an archive or raw folder (credential_path's rule)."""
     try:
-        if not value or not path.is_absolute() \
-                or not path.resolve().is_relative_to(Path(paths.DATA_PARENT).resolve()):
-            raise FetchError("unsafe_path")
-        precheck.check(path.parent)
-    except FetchError:
-        raise
+        return credential_path(value)
     except Exception:
         bad("unsafe_path")
-    return path
 
 
 def read_template(path, spec):
@@ -253,7 +246,7 @@ def read_template(path, spec):
 
 
 def state_path(a):
-    return Path(a.state) if a.state else Path(a.template).with_name("state.json")
+    return Path(a.template).with_name("state.json")
 
 
 def read_state(path):
@@ -607,7 +600,9 @@ def cmd_check(a):
         tpl = None
     state = read_state(state_path(a))
     known = ([tpl["msgId"]] if tpl else []) + ([state["live_msg_id_max"]] if "live_msg_id_max" in state else [])
-    return {"status": "ok", "pid": pid, "version": client_version(),
+    # the FileVersion guards() read and matched: its version table key (each row is its own dict)
+    version = next(v for v, s in VERSION_SPECS.items() if s is spec)
+    return {"status": "ok", "pid": pid, "version": version,
             "supported_versions": sorted(VERSION_SPECS), "loco": "logined", "builder": "ok",
             "template": {"chatId": hex(tpl["chatId"]), "msgId": hex(tpl["msgId"]),
                          "roomVtable": hex(tpl["roomVtable"]), "sender": "set"} if tpl else "missing",
@@ -724,22 +719,6 @@ def _target_chat_id(a):
     return _chat_id(a.chat_id) if a.chat_id else resolve_room(a.room)
 
 
-def _result_extras(resp):
-    """log_id and sent_at from the client's WRITE response, only when the response provides them: log_id an
-    exact 64-bit decimal string (the ledger key's msg id — never through a JS number), sent_at a unix
-    timestamp as a decimal string. Anything not exactly that shape is left out."""
-    extras = {}
-    log_id = resp.get("logId")
-    if isinstance(log_id, str) and log_id.isdigit() and 0 < int(log_id) < 1 << 63:
-        extras["log_id"] = log_id
-    sent_at = resp.get("sendAt")
-    if isinstance(sent_at, int) and not isinstance(sent_at, bool):
-        sent_at = str(sent_at)
-    if isinstance(sent_at, str) and sent_at.isdigit() and 0 < int(sent_at) < 1 << 62:
-        extras["sent_at"] = sent_at
-    return extras
-
-
 def cmd_rooms(a):
     _pid, proc, spec = guards()
     tpl = read_template(a.template, spec)
@@ -807,7 +786,6 @@ def cmd_send(a):
                 "err_code": None}
         if isinstance(resp, dict) and resp.get("room") == str(chat_id):   # only this room's response counts
             body["err_code"] = resp.get("err")
-            body.update(_result_extras(resp))           # log_id / sent_at, when the response carries them
             if resp.get("msg"):
                 body["err_msg"] = resp.get("msg")
             if resp.get("err") == 0:
@@ -955,7 +933,6 @@ def main(argv=None):
         s = sub.add_parser(name)
         s.add_argument("--template", required=True,
                        help="calibration template, an absolute path inside the data parent")
-        s.add_argument("--state", help="message-id state file (default: beside the template)")
     for name in ("rooms", "send"):
         s = sub.choices[name]
         s.add_argument("--chat-id", help="room chat id, e.g. 0x1234567890 (or --room, not both)")
@@ -969,8 +946,6 @@ def main(argv=None):
     a = p.parse_args(sys.argv[1:] if argv is None else argv)
     try:
         a.template = data_path(a.template)   # inside the try: an unsafe path is JSON + exit 2, never a traceback
-        if a.state:
-            a.state = data_path(a.state)
         if a.command in ("rooms", "send"):
             a.chat_id = _target_chat_id(a)   # --chat-id or --room, resolved before the client is touched
         body, code = COMMANDS[a.command](a)

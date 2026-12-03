@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Adoption hardening on the kakaotalk app's synthetic inputs: exit codes for unreadable containers, the edb partial
 run and sidecar, room_gone for static rooms, and defective producer inputs (a keystore of the wrong
-shape, a tableless producer database, a missing chat_data). Recovery, ledger defects, config, provenance, srcmap shape,
+shape, a tableless producer database, a missing chat_data). Recovery, ledger defects, config, provenance,
 the lit() contract and real process kills are core rules, tested on the toy app in tests/core."""
 import shutil
 import unittest

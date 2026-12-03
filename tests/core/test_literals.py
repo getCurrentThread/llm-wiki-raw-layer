@@ -105,7 +105,7 @@ def literal_contract_violations(sources):
     """(file, line, rule) for every break of the publicout literal contract in {file name: source}.
     - lit() wraps exactly one str constant; lit is never used as a value (map(lit, xs), f = lit);
     - Lit(...) is built only inside publicout.py (cell() trusts any Lit);
-    - a keyword mapping (**x) reaches say()/append_line() only from a wrapper handing on its own **kwargs
+    - a keyword mapping (**x) reaches say() only from a wrapper handing on its own **kwargs
       untouched (the name appears nowhere else in the wrapper), and such a wrapper is itself a sink: its
       callers are held to the same rule (a Report.add-style method)."""
     trees = {f: ast.parse(src) for f, src in sources.items()}
@@ -117,7 +117,7 @@ def literal_contract_violations(sources):
             visit(ch, ch if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)) else fn)
     for t in trees.values():
         visit(t, None)
-    sinks = {"say", "append_line"}
+    sinks = {"say"}
     grew = True
     while grew:                             # wrappers of wrappers
         grew = False
@@ -145,7 +145,7 @@ def literal_contract_violations(sources):
             used = getattr(node, "id", None) or getattr(node, "attr", None)
             # a wrapper name (Report.add) is guarded as an attribute only: a local list called `add` is not it
             if isinstance(node, (ast.Name, ast.Attribute)) and used in guarded and isinstance(node.ctx, ast.Load) \
-                    and (isinstance(node, ast.Attribute) or used in ("lit", "Lit", "say", "append_line")) \
+                    and (isinstance(node, ast.Attribute) or used in ("lit", "Lit", "say")) \
                     and id(node) not in callees and not (f == PUBLICOUT and used == "Lit"):
                 bad.append((f, node.lineno, "lit_as_value" if used == "lit" else "sink_as_value"))
             if not isinstance(node, ast.Call):
@@ -201,7 +201,7 @@ class TestLiteralContract(unittest.TestCase):
             "sink bound to a variable": "def f(row):\n out = publicout.say\n out(lit('x'), **row)\n",
             "wrapper bound to a variable": "class R:\n def add(s, n, **kv):\n  say(n, **kv)\n"
                                            "def f(r, c):\n emit = r.add\n emit('x', **c)\n",
-            "mapping into a sink": "def f(d):\n append_line('p', **d)\n",
+            "mapping into a sink": "def f(d):\n say('p', **d)\n",
         }
         for label, src in cases.items():
             with self.subTest(case=label):

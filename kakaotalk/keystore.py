@@ -123,8 +123,8 @@ def users_dir() -> str:
     return os.path.join(os.environ["LOCALAPPDATA"], "Kakao", "KakaoTalk", "users")
 
 
-def user_dirs(users=None, live=True) -> list[str]:
-    """users 폴더의 서브폴더들, 이름순. live=True 면 비-backup(라이브), False 면 backup.
+def user_dirs(users=None) -> list[str]:
+    """users 폴더의 비-backup(라이브) 서브폴더들, 이름순.
     users 폴더가 없거나(비-Windows) 주어지지 않으면 []."""
     if users is None:
         try:
@@ -136,13 +136,7 @@ def user_dirs(users=None, live=True) -> list[str]:
     except OSError:
         return []
     return [os.path.join(users, d) for d in subs
-            if ("_backup_" not in d) == live and os.path.isdir(os.path.join(users, d))]
-
-
-def user_dir(users=None, live=True) -> str | None:
-    """user_dirs 의 첫 번째 결과(클라이언트는 보통 하나)."""
-    d = user_dirs(users, live)
-    return d[0] if d else None
+            if "_backup_" not in d and os.path.isdir(os.path.join(users, d))]
 
 
 def load_store(path: str) -> dict:

@@ -23,6 +23,15 @@ def now():
     return dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def partition_stamp(files):
+    """A new partition's file-name stamp: now, but not earlier than the last of `files` + 1 microsecond."""
+    stamp = dt.datetime.now(dt.timezone.utc)
+    if files:
+        last = dt.datetime.strptime(Path(files[-1]).stem, "%Y%m%dT%H%M%S%fZ").replace(tzinfo=dt.timezone.utc)
+        stamp = max(stamp, last + dt.timedelta(microseconds=1))
+    return stamp.strftime("%Y%m%dT%H%M%S%fZ")
+
+
 def load(path, default=None):
     path = Path(path)
     if not path.exists():
@@ -46,9 +55,10 @@ def inside(root, path):
     return path
 
 
-def atomic(root, path, value, immutable=False):
+def atomic(root, path, value, immutable=False, skip_same=False):
     """Write value (JSON, sorted and ASCII; or bytes as they are) to a private temporary file, fsync, then replace,
-    retried as capture retries its own replaces (a reader or a scanner may hold the old file)."""
+    retried as capture retries its own replaces (a reader or a scanner may hold the old file). skip_same: leave a
+    file that already holds exactly these bytes alone (only for a file whose mtime no record carries)."""
     from rawlayer.capture.fsio import replace_retry
     path = inside(root, path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -56,6 +66,12 @@ def atomic(root, path, value, immutable=False):
         raise FetchError("partition_exists")
     if not isinstance(value, bytes):
         value = (json.dumps(value, ensure_ascii=True, allow_nan=False, sort_keys=True) + "\n").encode("ascii")
+    if skip_same:
+        try:
+            if path.read_bytes() == value:
+                return
+        except OSError:
+            pass                    # absent or unreadable: written as always
     tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     try:
         with tmp.open("xb") as fh:
@@ -182,15 +198,6 @@ def nonnegative(value):
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100000:
         raise ValueError("nonnegative integer")
     return value
-
-
-def choice(*values):
-    """An Option check: one of `values`."""
-    def check(value):
-        if value not in values:
-            raise ValueError("choice")
-        return value
-    return check
 
 
 def main(app, sync_config, argv=None, extra=None):

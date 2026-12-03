@@ -14,12 +14,24 @@ that an app combines:
                        the pass is recorded once (Q3); the app implements read_once() instead of read()
 
 Writing the ledger (OriginRun.record / absent_record, the commit, the manifest) is never a hook, and run() is the
-core's: the registry refuses an app that overrides it."""
+core's: the registry refuses an app that overrides it.
+
+Change determination (SPEC 8) and the container facts (SPEC 9.3) are here too, and name no origin: per container
+(process_container), where what differs between origins is one of the hooks above (ok_statuses, day_kinds,
+fail_status, on_missing, finish), or, for an origin read as a whole, by the multi-version rule (SPEC 8.2,
+SPEC-CLARIFICATIONS Q3; OriginRead, diff_versions). There one pass observes keys in containers, possibly several
+times and in several versions, and the diff judges each key's versions together: every version not yet in the
+key's history is recorded once (in the order it was first seen), then the version observed last becomes the head.
+A key put before and observed nowhere now is vanished when its container was read ok (the origin is suspect), and
+its container counted as gone when the container is not there any more (room_gone)."""
+import sqlite3
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from typing import NamedTuple
 
-from . import engine, multiver, publicout
+from . import canon, publicout, state
+from .ledger import OriginSpill
+from .model import ContainerError
 from .publicout import lit
 
 BLOCKING = ("error", "unstable", "skipped")         # origin statuses that mean "not read this run" (exit 75)
@@ -35,6 +47,160 @@ class Guard(NamedTuple):
     max_new_frac: float = 0.01
 
 
+# ---------------------------------------------------------------- one origin's run: the diff per container
+
+class OriginRun:
+    def __init__(self, ctx, spec):
+        origin = spec.name
+        self.ctx = ctx
+        self.spec = spec            # the Origin whose hooks decide
+        self.origin = origin
+        self.spill = OriginSpill(ctx.work_dir, origin)
+        self.counts = Counter()
+        self.notes = ctx.origin_notes[origin]
+        self.containers = {}
+        self.pending_add = []
+        self.pending_drop = []
+        self.status = "ok"
+        self.absent_cands = []      # (key, Head, container as-of)
+        self.pending_cands = []     # keys
+        self.vanished = 0
+        self.guard_prev = 0
+        self.guard_obs = 0
+        # keys a settled container of this run recorded: one record per key per run.
+        # shortcut: a key read under two containers at once, with different values, still gets one rev per run
+        # (the containers take turns), and a key that moves unchanged is first marked absent, then put again; no
+        # app's reader yields either today (keys embed their container, or the fetch step refuses a duplicate id).
+        # Track every observed key per run if a source ever can.
+        self.recorded = set()
+        # At genesis no key can sit under another container, so skip the per-key fallback lookup.
+        self.origin_has_heads = ctx.state.execute(
+            "SELECT 1 FROM heads WHERE origin=? LIMIT 1", (origin,)).fetchone() is not None
+
+    def record(self, ob, rev, h, src):
+        ctx = self.ctx
+        rec = {"v": 1, "kind": ob.kind, "origin": self.origin, "key": ob.key, "rev": rev, "op": "put",
+               "run": ctx.run, "seq": ctx.seq, "src": src, "observed_at_s": ctx.run_start_s,
+               "src_asof_s": ob.src_asof_s, "ts_ms": ob.ts_ms, "native": ob.native, "derived": ob.derived,
+               "h": h}
+        self.spill.add(ob.key, rev, canon.canon(rec))
+        self.counts["put"] += 1
+
+    def absent_record(self, key, hd, asof_s):
+        ctx = self.ctx
+        rec = {"v": 1, "kind": hd.kind, "origin": self.origin, "key": key, "rev": hd.rev + 1, "op": "absent",
+               "run": ctx.run, "seq": ctx.seq, "src": hd.src, "observed_at_s": ctx.run_start_s,
+               "src_asof_s": asof_s, "ts_ms": None, "native": None, "derived": None, "h": None}
+        self.spill.add(key, hd.rev + 1, canon.canon(rec))
+        self.counts["absent"] += 1
+
+
+def process_container(orun: OriginRun, c):
+    """Diff one container against state; facts go to orun.containers[c.sid]."""
+    ctx = orun.ctx
+    spec = orun.spec
+    origin = orun.origin
+    if c.status not in spec.ok_statuses or c.iter_obs is None:
+        orun.containers[c.sid] = c.facts_base()
+        _merge_notes(orun, c)
+        return
+    heads = state.heads_for_src(ctx.state, origin, c.sid)
+    orun.spill.begin()
+    put_mark = orun.counts["put"]   # a rolled-back container takes its puts out of the manifest count too
+    seen = set()
+    counted = set()             # SPEC 9.3 counted keys = "observed" for 8.3 (Q10)
+    drops = []                  # pending keys seen again; kept only if the room read clean (Q10)
+    kinds = defaultdict(list)
+    days = Counter()
+    recorded = []
+    try:
+        for ob in c.iter_obs():
+            if ob.key in seen:
+                raise ContainerError("error", "dup_key")
+            seen.add(ob.key)
+            if (origin, ob.key) in ctx.denylist:
+                c.notes["denied"] += 1
+                continue
+            try:
+                h = canon.record_h(ob.native, ob.derived)
+            except (ValueError, TypeError):
+                c.notes["value_bad"] += 1
+                seen.discard(ob.key)
+                continue
+            kinds[ob.kind].append(ob.key + "\t" + h)
+            counted.add(ob.key)
+            if ob.kind in spec.day_kinds:
+                days[canon.kst_day(ob.ts_ms)] += 1
+            hd = heads.get(ob.key)
+            if hd is None and orun.origin_has_heads:
+                hd = state.head(ctx.state, origin, ob.key)   # key seen before under another container
+            if hd is None or hd.op != "put" or hd.h != h:
+                if ob.key in orun.recorded:     # an earlier container recorded it at the same rev this run
+                    raise ContainerError("error", "dup_key")
+                orun.record(ob, (hd.rev if hd else 0) + 1, h, c.sid)
+                recorded.append(ob.key)
+            if hd is not None and hd.pending:
+                drops.append(ob.key)
+    except ContainerError as e:
+        orun.spill.rollback()
+        orun.counts["put"] = put_mark
+        c.status = spec.fail_status(e.status)
+        c.notes[e.note] += 1
+        orun.containers[c.sid] = c.facts_base()
+        _merge_notes(orun, c)
+        return
+    except (sqlite3.Error, OSError):
+        orun.spill.rollback()
+        orun.counts["put"] = put_mark
+        c.status = spec.fail_status("error")
+        c.notes["read_error"] += 1
+        orun.containers[c.sid] = c.facts_base()
+        _merge_notes(orun, c)
+        return
+    finally:
+        if c.cleanup:
+            try:
+                c.cleanup()
+            except Exception:  # noqa: BLE001
+                pass
+    orun.spill.settle()
+    orun.recorded.update(recorded)
+    # keys that were there before and are not now
+    # Q10: every kind (room, schema, rows) is a key of the room; denylisted keys are outside 8.3; "observed"
+    # = counted keys (kinds); a non-clean room (partial included) leaves its pending set untouched.
+    live_heads = {k: hd for k, hd in heads.items() if hd.op == "put" and (origin, k) not in ctx.denylist}
+    missing = [(k, hd) for k, hd in live_heads.items() if k not in counted]
+    spec.on_missing(orun, c, live_heads, counted, missing, drops)
+    f = c.facts_base()
+    f["kinds"] = {k: {"n": len(v), "digest": canon.facts_digest(v)} for k, v in sorted(kinds.items())}
+    if days:
+        f["days"] = dict(sorted(days.items()))
+    orun.containers[c.sid] = f
+    _merge_notes(orun, c)
+
+
+def _merge_notes(orun, c):
+    for k, v in c.notes.items():
+        if v:
+            orun.notes[k] += v
+
+
+def finish_origin(orun: OriginRun):
+    """Origin-level decisions (Origin.finish: vanished -> suspect, or the shrink guard and absents)."""
+    orun.spec.finish(orun)
+    orun.pending_drop = sorted(set(orun.pending_drop))
+
+
+def origin_manifest(orun: OriginRun):
+    return {"status": orun.status,
+            "counts": {"put": orun.counts.get("put", 0), "absent": orun.counts.get("absent", 0)},
+            "notes": {k: v for k, v in sorted(orun.notes.items()) if v},
+            "pending": {"add": orun.pending_add, "drop": orun.pending_drop},
+            "containers": orun.containers}
+
+
+# ---------------------------------------------------------------- origins
+
 class Origin:
     name = None                          # ^[a-z_]+$: the ledger directory and the manifest key
     kinds = frozenset()                  # record kinds this origin writes
@@ -46,9 +212,6 @@ class Origin:
     fail_statuses = frozenset()          # ContainerError statuses a failed container keeps
     fail_default = "error"               # the status of a failed container otherwise
 
-    def __init__(self, app=None):
-        self.app = app
-
     def __repr__(self):
         return f"<Origin {self.name}>"
 
@@ -59,7 +222,7 @@ class Origin:
 
     def run(self, ctx):
         """Read, diff every container, decide (core; never overridden by an app)."""
-        orun = engine.OriginRun(ctx, self)
+        orun = OriginRun(ctx, self)
         try:
             containers = self.read(ctx)
         except Exception as e:  # noqa: BLE001
@@ -68,8 +231,8 @@ class Origin:
             log_exc(self.name, e)
             return orun
         for c in containers:
-            engine.process_container(orun, c)
-        engine.finish_origin(orun)
+            process_container(orun, c)
+        finish_origin(orun)
         return orun
 
     # ---- decisions
@@ -104,10 +267,6 @@ class Origin:
     def estimate_peak(self, inputs):
         """Bytes beyond the core's 1 GiB a run of this origin may add to the data volume."""
         return 0
-
-    def requires_system(self, cfg):
-        """True when this origin may only be read by the SYSTEM account."""
-        return False
 
 
 def log_exc(origin, e):
@@ -164,6 +323,115 @@ class PendingAbsentMixin:
             orun.pending_add = sorted(orun.pending_cands)
 
 
+# ---------------------------------------------------------------- the multi-version rule
+
+class _Ver:
+    __slots__ = ("first", "last", "src", "ob")
+
+    def __init__(self, first, src, ob):
+        self.first, self.last, self.src, self.ob = first, first, src, ob
+
+
+class OriginRead:
+    """Everything one pass observed."""
+
+    def __init__(self, origin=None, denylist=frozenset()):
+        self.origin = origin
+        self.denylist = denylist
+        self.seq = 0
+        self.keys = {}            # key -> {h: _Ver}, plus the h of the last observation in last_h
+        self.last_h = {}
+        self.containers = {}      # sid -> facts base {"status": ...}
+        self.versions = Counter()  # sid -> distinct (key, h) observed there
+        self.seen_pairs = set()
+        self.asof = {}
+        self.notes = Counter()
+
+    def add(self, ob, sid):
+        """One observation, unless the key is denylisted for this origin."""
+        if (self.origin, ob.key) in self.denylist:
+            self.notes["denied"] += 1
+            return
+        self.observe(ob, sid)
+
+    def observe(self, ob, sid):
+        try:
+            h = canon.record_h(ob.native, ob.derived)
+        except (ValueError, TypeError):
+            self.notes["value_bad"] += 1
+            return
+        self.seq += 1
+        vs = self.keys.get(ob.key)
+        if vs is None:
+            vs = self.keys[ob.key] = {}
+        v = vs.get(h)
+        if v is None:
+            vs[h] = _Ver(self.seq, sid, ob)
+        else:
+            v.last, v.src, v.ob = self.seq, sid, ob
+        self.last_h[ob.key] = h
+        if (sid, ob.key, h) not in self.seen_pairs:
+            self.seen_pairs.add((sid, ob.key, h))
+            self.versions[sid] += 1
+
+
+def diff_versions(orun, rd):
+    """The multi-version rule: diff one pass (an OriginRead) of an origin read as a whole against state."""
+    origin = orun.origin
+    day_kinds = orun.spec.day_kinds
+    con = orun.ctx.state
+    heads = state.heads_for_origin(con, origin)
+    hist = state.hist_for_origin(con, origin)
+    kinds = {}      # sid -> kind -> [key \t h]
+    days = {}
+    for key in sorted(rd.keys):
+        vs = rd.keys[key]
+        rep_h = rd.last_h[key]
+        rep = vs[rep_h]
+        hd = heads.get(key)
+        rev = hd.rev if hd else 0
+        cur_h, cur_src, cur_op = (hd.h, hd.src, hd.op) if hd else (None, None, None)
+        seen_h = hist.get(key, set())
+        for h, v in sorted(((h, v) for h, v in vs.items() if h != rep_h), key=lambda t: t[1].first):
+            if h not in seen_h:
+                rev += 1
+                orun.record(v.ob, rev, h, v.src)
+                cur_h, cur_src, cur_op = h, v.src, "put"
+        if cur_op != "put" or cur_h != rep_h or cur_src != rep.src:
+            rev += 1
+            orun.record(rep.ob, rev, rep_h, rep.src)
+        kd = kinds.setdefault(rep.src, {})
+        kd.setdefault(rep.ob.kind, []).append(key + "\t" + rep_h)
+        if rep.ob.kind in day_kinds:
+            dd = days.setdefault(rep.src, Counter())
+            dd[canon.kst_day(rep.ob.ts_ms)] += 1
+    # keys that were there before and are now observed nowhere (Q3)
+    gone_containers = set()
+    denylist = orun.ctx.denylist
+    for key, hd in heads.items():
+        if hd.op != "put" or key in rd.keys or (origin, key) in denylist:
+            continue
+        f = rd.containers.get(hd.src)
+        if f is None:
+            gone_containers.add(hd.src)
+        elif f["status"] == "ok":
+            orun.vanished += 1
+            orun.notes["vanished"] += 1
+    if gone_containers:
+        orun.notes["room_gone"] += len(gone_containers)
+    for sid, base in sorted(rd.containers.items()):
+        f = dict(base)
+        kd = kinds.get(sid)
+        if kd:
+            f["kinds"] = {k: {"n": len(v), "digest": canon.facts_digest(v)} for k, v in sorted(kd.items())}
+        if days.get(sid):
+            f["days"] = dict(sorted(days[sid].items()))
+        if rd.versions.get(sid):
+            f["versions"] = rd.versions[sid]
+        orun.containers[sid] = f
+    finish_origin(orun)
+
+
 class Unstable(Exception):
     """read_once(): the source changed while it was read; the pass is repeated."""
 
@@ -174,12 +442,12 @@ class MultiVersionMixin:
     state_tables = (("hist", HIST_DDL),)
 
     def read_once(self, ctx):
-        """-> multiver.OriginRead of one pass. Raise Unstable when the source moved under the pass; OSError or
+        """-> OriginRead of one pass. Raise Unstable when the source moved under the pass; OSError or
         ValueError make the origin 'error' (read_error); anything else stops the capture (exit 1)."""
         raise NotImplementedError
 
     def run(self, ctx):
-        orun = engine.OriginRun(ctx, self)
+        orun = OriginRun(ctx, self)
         rd = None
         try:
             for attempt in range(self.attempts):
@@ -199,8 +467,7 @@ class MultiVersionMixin:
             return orun
         for k, v in rd.notes.items():
             orun.notes[k] += v
-        orun.srcmap.update(rd.srcmap)
-        multiver.diff(orun, rd)
+        diff_versions(orun, rd)
         return orun
 
     def apply_put(self, cur, rec):

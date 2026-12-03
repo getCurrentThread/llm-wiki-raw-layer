@@ -12,7 +12,7 @@ records; the files themselves are never read here).
 
 The whole origin is read in one pass between two reads of manifest.json; if the manifest changed under us the
 pass is repeated (origins.MultiVersionMixin, max 3) and otherwise the origin is `unstable`. The pass is diffed as
-a whole by the multi-version rule (rawlayer.capture.multiver): a key may be observed several times (lines, files,
+a whole by the multi-version rule (rawlayer.capture.origins): a key may be observed several times (lines, files,
 posts) and its versions are judged together (Q3).
 
 The Mattermost origin: the mattertok-format archive, read in one stable pass and diffed as a whole (multi-version).
@@ -23,8 +23,7 @@ from pathlib import Path
 import re
 from rawlayer.capture import canon, fsio
 from rawlayer.capture.model import Obs
-from rawlayer.capture.multiver import OriginRead
-from rawlayer.capture.origins import Unstable
+from rawlayer.capture.origins import OriginRead, Unstable
 from appkit.archive import ArchiveOrigin
 from rawlayer.capture.origins import MultiVersionMixin
 
@@ -112,7 +111,6 @@ def read_once(root, patterns, denylist, origin):
     obs = rd.add
     # manifest.json container: ch records
     man_sid = canon.source_id("manifest.json")
-    rd.srcmap[man_sid] = "manifest.json"
     rd.containers[man_sid] = {"status": "ok"}
     rd.asof[man_sid] = fsio.mtime_s(manifest)
     files = []
@@ -131,7 +129,6 @@ def read_once(root, patterns, denylist, origin):
     # channel files in relpath order
     for rel, cid, c in sorted(files, key=lambda t: t[0]):
         sid = canon.source_id(rel)
-        rd.srcmap[sid] = rel
         p = root.joinpath(*rel.split("/"))
         try:
             data = fsio.read_shared(p)
@@ -174,7 +171,6 @@ def read_once(root, patterns, denylist, origin):
                     rd.notes["orphan_file"] += 1
     # users.json container
     users_sid = canon.source_id("users.json")
-    rd.srcmap[users_sid] = "users.json"
     up = root / "users.json"
     try:
         users = json.loads(fsio.read_shared(up))
@@ -203,7 +199,6 @@ def read_once(root, patterns, denylist, origin):
         stored = json.loads(fsio.read_shared(fp))
         if not isinstance(stored, dict):
             raise ValueError("files")
-        rd.srcmap[files_sid] = "files.json"
         rd.containers[files_sid] = {"status": "ok"}
         asof = rd.asof[files_sid] = fsio.mtime_s(fp)
         for fid in sorted(stored):
@@ -217,7 +212,6 @@ def read_once(root, patterns, denylist, origin):
     except FileNotFoundError:
         pass
     except (OSError, ValueError):
-        rd.srcmap[files_sid] = "files.json"
         rd.containers[files_sid] = {"status": "error"}
         rd.notes["read_error"] += 1
     if fsio.read_shared(manifest) != man_bytes:

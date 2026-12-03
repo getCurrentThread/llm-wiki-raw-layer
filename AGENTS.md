@@ -15,7 +15,8 @@ the wiki's retrieval side. Message data, indexes, configs and tokens live outsid
 - Tests an agent may run: `python -s -B manage.py test core claudecode discord gmail kakaotalk mattermost notion`
   (a bare `test` runs the same suites). Every suite builds synthetic data in temporary directories.
 - Search: `python -s -B manage.py search <app> [QUERY] --json [options]`. `search <app> --help` documents the
-  modes, filters and query language; trust it over memory.
+  modes, filters and query language; trust it over memory. With `--json` stdout is always one object: the result
+  (its remarks in `notes`), or on a non-zero exit code `{"error", "message", "rc"}`.
 - Do not run `capture` or rebuild an index unless the owner asks. The same holds for `embed` (llm.md 12), which
   builds the optional dense sidecar that `search --hybrid` reads.
 - `manage.py collect <app>` (llm.md 13) writes the sources of the wiki vault (`<DATA_PARENT>\second-brain`), where

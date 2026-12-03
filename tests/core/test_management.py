@@ -100,6 +100,9 @@ class TestDispatch(unittest.TestCase):
             rc, _out, err = run("search", "bad")
             self.assertEqual(rc, 1)
             self.assertIn("app bad does not load (error ModuleNotFoundError", err)
+            rc, out, err = run("search", "bad", "--json")           # --json: the failure is on stdout too
+            self.assertEqual((rc, json.loads(out)["error"]), (1, "error"))
+            self.assertIn(json.loads(out)["message"], err)
             rc, out, _err = run("check")
             self.assertEqual(rc, 1)
             self.assertIn("bad: does not load (error ModuleNotFoundError not_a_module_anywhere", out)
@@ -137,19 +140,18 @@ class TestOwnership(T.ToyCase):
         the app's own ledger goes through."""
         raw = self.fx.data_root / "raw"
         before = T.names(raw / "manifests")
-        argv = {"capture": [], "replay": ["--check"]}
         with mock.patch.object(registry, "origin_order", lambda: ("toy_a",)):
-            for command, extra in argv.items():
+            for command in ("capture", "replay"):
                 with self.subTest(command=command):
                     out = io.StringIO()
                     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-                        rc = capture_run.main([command, "--config", str(self.fx.config_path), *extra])
+                        rc = capture_run.main(command, str(self.fx.config_path), check=True)
                     self.assertEqual(rc, 2)
                     self.assertIn("refused", out.getvalue())
             with self.assertRaisesRegex(index.UsageError, "belongs to another app"):
                 index.load_data_root(self.fx.config_path)
         self.assertEqual(T.names(raw / "manifests"), before)
-        self.assertEqual(T.cli_main(self.fx, "replay", "--check"), 0)
+        self.assertEqual(T.cli_main(self.fx, "replay", check=True), 0)
         self.assertEqual(index.load_data_root(self.fx.config_path), self.fx.data_root)
 
 

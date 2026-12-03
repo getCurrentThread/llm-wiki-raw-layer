@@ -12,7 +12,7 @@ its index file, the <app> of every command). Each app has the same modules:
               _Inputs, and an app without that either has no input at all) and WORDS and PATTERNS, the strings the
               app's readers put in manifests and console lines (its origin names, kinds and statuses are registered
               from ORIGINS; without them, none)
-  search.py   optional: a rawlayer.search source module (SPEC, HELP, add_arguments, run)
+  search.py   optional: a rawlayer.search source module (SPEC, and DRIVER or its own add_arguments and run)
               (an app that sets AppConfig.wiki also declares its export to the wiki vault: rawlayer/collect.py)
 
 One app owns one ledger, so a process works on ONE app: every command that opens a data root calls select(app)
@@ -149,7 +149,7 @@ def _load(name):
     if app.archive is not None:
         app.source_keys = (f"{app.archive}_archive",) + tuple(app.source_keys)
     origins = importlib.import_module(name + ".origins")
-    app.origins = tuple(cls(app) for cls in origins.ORIGINS)
+    app.origins = tuple(cls() for cls in origins.ORIGINS)
     app.inputs = origins if hasattr(origins, "resolve") else _Inputs(app.archive)
     app.vocab = types.SimpleNamespace(WORDS=getattr(origins, "WORDS", ()), PATTERNS=getattr(origins, "PATTERNS", ()))
     app.search = _optional(name + ".search")

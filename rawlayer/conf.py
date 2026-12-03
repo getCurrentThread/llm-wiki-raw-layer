@@ -31,6 +31,19 @@ def settings():
     return mod
 
 
+def system_dir():
+    """Windows' System32 folder (a Path), asked of Windows itself (GetSystemDirectoryW): neither PATH nor the
+    environment is trusted, and no drive is assumed. OSError elsewhere: there is none."""
+    if os.name != "nt":
+        raise OSError("no Windows system folder on this platform")
+    import ctypes  # noqa: PLC0415
+    buf = ctypes.create_unicode_buffer(32768)
+    n = ctypes.windll.kernel32.GetSystemDirectoryW(buf, len(buf))
+    if not 0 < n < len(buf):
+        raise OSError("GetSystemDirectoryW failed")
+    return Path(buf.value)
+
+
 def profile_sid(home):
     """Windows: the SID of the user whose profile folder is `home` (None when no profile is)."""
     if os.name != "nt":

@@ -5,13 +5,12 @@ MIT-licensed discorddesktop scanner.
 Cache eviction is never evidence of message deletion.
 """
 import copy
-import datetime as dt
 import json
 import os
 from pathlib import Path
 import re
 import zlib
-from appkit.archive import FetchError, atomic, inside, load, locked, now
+from appkit.archive import FetchError, atomic, inside, load, locked, now, partition_stamp
 from .origins import snowflake_ms
 from .origins import _safe_rel, msg_native
 
@@ -223,12 +222,8 @@ def sync(root, source, patterns=(), selected=(), max_items=0):
                   "last_message_id": str(max([int(m["id"]) for m in values] + [int(old.get("last_message_id") or "0")])), "error": ""}
             for start in range(0, len(delta), 10000):
                 chunk = delta[start:start + 10000]
-                clock = dt.datetime.now(dt.timezone.utc)
-                if ch["files"]:
-                    last = dt.datetime.strptime(Path(ch["files"][-1]).stem, "%Y%m%dT%H%M%S%fZ").replace(tzinfo=dt.timezone.utc)
-                    clock = max(clock, last + dt.timedelta(microseconds=1))
                 bucket = old["files"][0].split("/")[1] if old["files"] else gid
-                rel = f"exports/{bucket}/{cid}/{clock.strftime('%Y%m%dT%H%M%S%fZ')}.json"
+                rel = f"exports/{bucket}/{cid}/{partition_stamp(ch['files'])}.json"
                 atomic(root, root / rel, {"guild": guild, "channel": {"id": cid, "name": name, "type": ch["type"]},
                                         "exportedAt": stamp, "messages": chunk, "messageCount": len(chunk)}, immutable=True)
                 ch["files"].append(rel)
@@ -236,7 +231,7 @@ def sync(root, source, patterns=(), selected=(), max_items=0):
             man["channels"][cid] = ch
             stats["channels"] += 1
             stats["messages_written"] += len(delta)
-        atomic(root, root / "users.json", users)
+        atomic(root, root / "users.json", users, skip_same=True)     # dc user records carry no as-of time
         import uuid
         man["generation"] = uuid.uuid4().hex
         atomic(root, root / "manifest.json", man)

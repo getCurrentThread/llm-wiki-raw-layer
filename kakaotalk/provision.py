@@ -5,8 +5,8 @@ it on an existing config.json (the recovery path when a credential rotated), wit
 fallback), `--root` (a root file to install, verified first) and `--restart-client`.
 
 The root is the one input capture cannot read anywhere else: every room's DEK is wrapped under it, and no on-disk
-artifact holds it. It is kept, adopted from a copy on this machine, or scanned from the running client's memory, in
-that order, each verified by unwrapping the client's own store (keychain.root_status, the only honest oracle). The
+artifact holds it. It is installed from `--root`, kept, or scanned from the running client's memory, in that
+order, each verified by unwrapping the client's own store (keychain.root_status, the only honest oracle). The
 keystore follows from it (write_keystore_for). Keys are credentials: this module prints counts, paths and statuses,
 never key material."""
 from __future__ import annotations
@@ -19,22 +19,11 @@ import subprocess
 import time
 from pathlib import Path
 
-from rawlayer.capture import paths
+from rawlayer.capture import fsio, paths
 
 from . import wincrypt as kd
 from . import keychain
 from . import keystore as kv
-
-# where a root copy may sit, in the order they are tried (adoption verifies before installing)
-ROOT_FILES = (
-    ("Documents", "kakatok", "root_v2.hex"),
-    ("Documents", "kakatok", "out", "root_v2.hex"),
-    ("Downloads", "kakatok", "root_v2.hex"),
-)
-
-
-def _home() -> Path:
-    return Path.home()
 
 
 def _users_dir() -> str | None:
@@ -63,7 +52,7 @@ def live_user_dir(users=None) -> str | None:
 
 
 # ----------------------------------------------------------------- config defaults
-def default_sources(cfg, home=None, users=None) -> dict:
+def default_sources(cfg, users=None) -> dict:
     """The machine's defaults for config.example.json's placeholder sources: the detected client user
     directory and the app's own outputs under the data root."""
     out: dict[str, str] = {}
@@ -76,9 +65,9 @@ def default_sources(cfg, home=None, users=None) -> dict:
     return out
 
 
-def fill_defaults(cfg, home=None, users=None, note=None) -> list:
+def fill_defaults(cfg, users=None, note=None) -> list:
     """Set the detected defaults for the config's placeholder (or missing) sources, in place; the keys filled."""
-    defaults = default_sources(cfg, home, users)
+    defaults = default_sources(cfg, users)
     src = cfg.setdefault("sources", {})
     filled = []
     for key, value in defaults.items():
@@ -92,12 +81,6 @@ def fill_defaults(cfg, home=None, users=None, note=None) -> list:
 
 
 # ----------------------------------------------------------------- the root
-def candidate_roots(home=None) -> list:
-    """The files a root copy may live in on this machine, in the order they are tried."""
-    home = Path(home) if home is not None else _home()
-    return [home.joinpath(*rel) for rel in ROOT_FILES]
-
-
 def root_in(cands, store) -> bytes | None:
     """The candidate that unwraps the store's first entry — the oracle the memory scan tests each 32-byte
     window with (a wrong candidate passes with probability 2**-64; root_status verifies the whole store).
@@ -186,13 +169,15 @@ def relaunch_client(note):
 
 
 # ----------------------------------------------------------------- the keystore (the old keys command)
-def derive_entries(root: bytes, store: dict, udir: str) -> dict:
+def derive_entries(root: bytes, store: dict, udir: str, deks: dict | None = None) -> dict:
     """The keystore entries for every store entry the root unwraps: each key checked against its room file's
     page-1 header oracle when the file is there. Entries that do not unwrap are left out, so capture reads
-    those rooms as no_key rather than with a bogus key."""
-    deks = keychain.unwrap_store(root, store)
+    those rooms as no_key rather than with a bogus key. `deks`: this (root, store)'s unwrap_store result when
+    the caller already has it."""
+    if deks is None:
+        deks = keychain.unwrap_store(root, store)
     entries = {}
-    for relpath, wrapped in store["map"].items():
+    for relpath in store["map"]:
         dek = deks.get(relpath)
         if dek is None:
             continue
@@ -200,8 +185,6 @@ def derive_entries(root: bytes, store: dict, udir: str) -> dict:
         entries[relpath] = {
             "chatId": kv.chatid_of_relpath(relpath),
             "key_hex": dek.hex(),
-            "wrapped_hex": wrapped.hex(),
-            "integrity": True,
             "header_ok": keychain.verify_dek(dek, p) if os.path.exists(p) else None,
         }
     return entries
@@ -215,20 +198,16 @@ def scan_fallback(udir, keyed_chats, note, have=()) -> dict:
     chat_data = os.path.join(udir, "chat_data")
     names = sorted(os.listdir(chat_data)) if os.path.isdir(chat_data) else []
     for name in names:
-        if name == "chatListInfo.edb":
-            if "chat_data\\chatListInfo.edb" not in have:
-                p = os.path.join(chat_data, name)
-                head = kd.read_shared(p, kd.PAGE)
-                if len(head) >= kd.PAGE:
-                    targets.append((p, head[16:32],
-                                    head[kd.PAGE - kd.SC_RESERVE:kd.PAGE - kd.SC_RESERVE + 16]))
-            continue
         p = os.path.join(chat_data, name)
-        cid = kv.chatid_of_relpath(name)
-        if cid is None or cid in keyed_chats or not os.path.exists(p):
-            continue
+        if name == "chatListInfo.edb":
+            if "chat_data\\chatListInfo.edb" in have:
+                continue
+        else:
+            cid = kv.chatid_of_relpath(name)
+            if cid is None or cid in keyed_chats or not os.path.exists(p):
+                continue
         try:
-            head = kd.read_shared(p, kd.PAGE)
+            head = fsio.read_shared(p, limit=kd.PAGE)
         except OSError:
             continue
         if len(head) >= kd.PAGE:
@@ -254,13 +233,13 @@ def write_keystore(path: str, entries: dict) -> None:
     os.replace(tmp, path)
 
 
-def write_keystore_for(cfg, note, root, store, udir, scan=False) -> list:
+def write_keystore_for(cfg, note, root, store, udir, scan=False, deks=None) -> list:
     """The old keys command's body: write the configured keystore source from `root` (or, with scan=True and no
     root, from whatever the memory fallback recovers). Returns
     attention lines. No root and no scan writes nothing — the refusal the old command made."""
     if root is None and not scan:
         return []
-    entries = derive_entries(root, store, udir) if root is not None else {}
+    entries = derive_entries(root, store, udir, deks) if root is not None else {}
     if scan:
         keyed = {kv.chatid_of_relpath(r) for r in entries}
         for name, key in scan_fallback(udir, keyed, note, have=set(entries)).items():
@@ -269,7 +248,6 @@ def write_keystore_for(cfg, note, root, store, udir, scan=False) -> list:
                 continue
             p = os.path.join(udir, relpath)
             entries[relpath] = {"chatId": kv.chatid_of_relpath(relpath), "key_hex": key.hex(),
-                                "wrapped_hex": "", "integrity": True,
                                 "header_ok": keychain.verify_dek(key, p)}
     ks = (cfg.get("sources") or {}).get("keystore")
     if isinstance(ks, str) and "<" not in ks and ">" not in ks:
@@ -286,7 +264,7 @@ def write_keystore_for(cfg, note, root, store, udir, scan=False) -> list:
 
 
 # ----------------------------------------------------------------- the setup_provision hook
-def provision(cfg, note, restart_client=False, home=None, scan=False, root_file=None) -> list:
+def provision(cfg, note, restart_client=False, scan=False, root_file=None) -> list:
     """Install a live root under <data_root>/keys, write the keystore (setup_provision's body). Returns the attention lines; an empty list means the app's
     capture inputs are as ready as this machine allows."""
     src = cfg.get("sources") or {}
@@ -305,13 +283,14 @@ def provision(cfg, note, restart_client=False, home=None, scan=False, root_file=
     store = kv.load_store(sp)
     keys_dir = Path(cfg["data_root"], "keys")
     root_path = keys_dir / "root_v2.hex"
-    root, st = None, None
+    root, st, deks = None, None, None               # deks: unwrap_store(root, store), unwrapped once per root
 
     if root_file is not None:                       # --root: the operator's file, verified before installing
         cand = keychain.read_root_hex(root_file)
         if cand is None:
             return [f"the root file {root_file} is not a 64-hex-character 32-byte root"]
-        st = keychain.root_status(cand, store)
+        deks = keychain.unwrap_store(cand, store)
+        st = keychain.root_status(cand, store, deks)
         if st["alive"] or st["partial"]:
             install_root(keys_dir, cand)
             root = cand
@@ -321,24 +300,13 @@ def provision(cfg, note, restart_client=False, home=None, scan=False, root_file=
             return [f"the root file {root_file} unwraps nothing (a rotated root is suspected)"]
     else:
         root = keychain.read_root_hex(str(root_path)) if root_path.exists() else None
-        st = keychain.root_status(root, store) if root is not None else None
+        deks = keychain.unwrap_store(root, store) if root is not None else None
+        st = keychain.root_status(root, store, deks) if root is not None else None
         if st is not None:
             kind = "alive" if st["alive"] else ("partial" if st["partial"] else "dead (rotated?)")
             note(f"root at keys/root_v2.hex: {st['unwrapped']}/{st['entries']} entries unwrapped ({kind})")
         if st is None or not st["alive"]:
-            for cand_path in candidate_roots(home):
-                if not cand_path.exists():
-                    continue
-                cand = keychain.read_root_hex(str(cand_path))
-                if cand is None:
-                    continue
-                cst = keychain.root_status(cand, store)
-                if cst["alive"] or cst["partial"]:
-                    install_root(keys_dir, cand)
-                    root, st = cand, cst
-                    note(f"root adopted from {cand_path} ({cst['unwrapped']}/{cst['entries']} entries unwrapped)")
-                    break
-        if st is None or not st["alive"]:
+            deks = None                             # not held through the scan; re-derived if this root stays
             pid = kd._find_pid()
             if restart_client:                      # relaunch_client stops a running client first
                 pid = relaunch_client(note) or kd._find_pid()   # no exe found: scan the running client
@@ -349,7 +317,8 @@ def provision(cfg, note, restart_client=False, home=None, scan=False, root_file=
                     note(f"memory scan not available: {e}")
                     found = None
                 if found is not None:
-                    fst = keychain.root_status(found, store)
+                    deks = keychain.unwrap_store(found, store)
+                    fst = keychain.root_status(found, store, deks)
                     install_root(keys_dir, found)
                     root, st = found, fst
                     note(f"root recovered from the client's memory "
@@ -357,7 +326,8 @@ def provision(cfg, note, restart_client=False, home=None, scan=False, root_file=
                 else:
                     note("the client's memory holds no root (current clients wipe it right after deriving it)")
 
-    problems = write_keystore_for(cfg, note, root, store, udir, scan=scan)
+    problems = write_keystore_for(cfg, note, root, store, udir, scan=scan, deks=deks)
+    del deks
 
     if problems:
         return problems

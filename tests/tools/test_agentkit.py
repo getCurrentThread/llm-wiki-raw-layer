@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """tools/agentkit.py: the templates rendered, and
-install / status / uninstall in a throwaway home whose `claude` CLI is a stand-in that edits that home's
-.claude.json. Every round trip ends byte for byte where it started."""
+install / status / uninstall in a throwaway home. Every round trip ends byte for byte where it started."""
 import json
 import re
 import shutil
@@ -24,34 +23,14 @@ class Home(unittest.TestCase):
         self.state = Path(tempfile.mkdtemp(prefix="llmw-state-"))
         for d in (self.home, self.state):
             self.addCleanup(shutil.rmtree, d, True)
-        self.calls = []
-        self.failing = None                # argv -> True: the stand-in CLI fails that call (rc 1)
-
-    def claude(self, argv):
-        """The stand-in CLI: mcp add-json / remove on <home>/.claude.json."""
-        self.calls.append(argv)
-        if self.failing and self.failing(argv):
-            return 1
-        p = self.home / ".claude.json"
-        d = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
-        servers = d.setdefault("mcpServers", {})
-        if argv[:2] == ["mcp", "add-json"]:
-            servers[argv[4]] = json.loads(argv[5])
-        elif argv[:2] == ["mcp", "remove"]:
-            servers.pop(argv[4], None)
-        p.write_text(json.dumps(d), encoding="utf-8")
-        return 0
 
     def kit(self):
-        return K.Kit(home=self.home, state=self.state, claude=self.claude, found=APPS)
+        return K.Kit(home=self.home, state=self.state, found=APPS)
 
     def snapshot(self):
-        """Every file and folder under home but .claude.json (the stand-in CLI's)."""
+        """Every file and folder under home."""
         return {p.relative_to(self.home).as_posix(): (p.read_bytes() if p.is_file() else None)
-                for p in self.home.rglob("*") if p.name != ".claude.json"}
-
-    def servers(self):
-        return json.loads((self.home / ".claude.json").read_text(encoding="utf-8"))["mcpServers"]
+                for p in self.home.rglob("*")}
 
     def put(self, rel, text):
         p = self.home / rel
@@ -61,11 +40,6 @@ class Home(unittest.TestCase):
     def edit(self, rel, old, new):
         p = self.home / rel
         p.write_bytes(p.read_bytes().replace(old, new))
-
-    def add_foreign_server(self):
-        self.claude(["mcp", "add-json", "--scope", "user", K.MCP_NAME, json.dumps({"type": "stdio",
-                                                                                   "command": "other.exe"})])
-        self.calls.clear()
 
 
 class Rendering(unittest.TestCase):
@@ -119,27 +93,6 @@ class InstallUninstall(Home):
         self.assertEqual(self.kit().install(), [])          # idempotent
         self.kit().uninstall()
         self.assertEqual(self.snapshot(), {})               # the folders it created are gone too
-        self.assertEqual(self.calls, [])
-
-    def test_the_retired_mcp_server_is_removed(self):
-        """An earlier version registered llm_wiki_raw (recorded in its manifest, or running mcp_rawsearch.py):
-        install and uninstall each remove it; someone else's server of that name is left alone."""
-        old = {"type": "stdio", "command": "python.exe", "args": ["-s", "-B", "C:/x/tools/mcp_rawsearch.py"]}
-        for how in ("install", "uninstall"):
-            with self.subTest(how=how):
-                self.claude(["mcp", "add-json", "--scope", "user", K.MCP_NAME, json.dumps(old)])
-                self.assertEqual(self.kit().status()[0][f"mcp {K.MCP_NAME}"], "retired")
-                getattr(self.kit(), how)()
-                self.assertEqual(self.servers(), {})
-                self.assertNotIn(f"mcp {K.MCP_NAME}", self.kit().status()[0])
-        self.kit().uninstall()
-        self.add_foreign_server()
-        servers = self.servers()
-        self.assertNotIn(f"mcp {K.MCP_NAME}", self.kit().status()[0])
-        self.kit().install()
-        self.kit().uninstall()
-        self.assertEqual(self.servers(), servers)
-        self.assertEqual(self.calls, [])
 
     def test_an_existing_file_is_kept_byte_for_byte(self):
         self.put(".claude/CLAUDE.md", OTHER)
@@ -206,10 +159,11 @@ class InstallUninstall(Home):
         self.assertEqual(self.snapshot(), before)
 
     def test_an_older_manifest_still_loads(self):
-        """A manifest from the version with backups (backups, mcp_pending, block.replaces) works as it is."""
+        """A manifest from an older version (backups, mcp_pending, mcp, block.replaces) works as it is."""
         self.kit().install()
         m = json.loads((self.state / "manifest.json").read_text(encoding="utf-8"))
         m["backups"] = {"mcp": {"type": "stdio", "command": "other.exe"}}
+        m["mcp"] = None
         m["mcp_pending"] = {"type": "stdio", "command": "other.exe"}
         m["block"]["replaces"] = "a1b2"
         (self.state / "manifest.json").write_text(json.dumps(m), encoding="utf-8")

@@ -769,7 +769,7 @@ run 5.9 per app and one 5.10 batch.
 | `setup` exit 2, config already there | existing config | keep it; `--force` only on the owner's request |
 | `setup` line `data parent: not excluded from Windows Search`; `schedule install` (also `--dry-run`) exit 2 `config refused (data root not excluded from Windows Search)`. A fetch step exit 1 with `"error_type": "ConfigError"` (discord, notion) or `{"app": "gmail", "status": "error"}` (gmail) can mean this or any other config or precheck problem; run 5.7's dry run to see which. A capture refusal names no reason (capture 2 row) | the indexer would index private data | **[human]** 0.5, then the 5.1 probe (not `setup`, which is refused once the config exists) |
 | `setup` line `data parent:` about the ACL (`without (OI)(CI)`, `not protected`, `ACL unreadable`); `schedule install` (also `--dry-run`) exit 2 `config refused (data root ACL ...)` | `<DATA_PARENT>` was not created by `setup`, or its ACL was changed | stop and report. Never delete, move, rename or re-create `<DATA_PARENT>`: it holds every app's data, kakaotalk's included. Never hand-edit ACLs. **[human]** the owner decides |
-| `check` exit 2, `config unreadable` | invalid JSON after a text edit (backslashes) | stop and report: `tools/bootstrap.py config set` cannot read invalid JSON. **[human]** the owner repairs the file, or approves (rule 10) putting back the `config.json.prev` that the last `config set` kept, or `setup --force` |
+| `check` exit 2, `config unreadable` | invalid JSON after a text edit (backslashes); the message names the line and column | stop and report: `tools/bootstrap.py config set` cannot read invalid JSON. **[human]** the owner repairs the file, or approves (rule 10) putting back the `config.json.prev` that the last `config set` kept, or `setup --force` |
 | `check` refuses a path | a source folder that is missing or not absolute, or a data root outside `<DATA_PARENT>` | create it, use absolute paths |
 | `check` prints `ledger busy`, no replay line | a capture is running | not verified yet; check again after it finishes |
 | capture 2: `last result:` `2 (capture refused)`, or task.log `step=capture rc=2` with `refused: precondition or configuration` | the config or the data-root precheck failed: a missing path, a data root inside a git work tree, the ACL, Windows Search | run 5.7's dry run without elevation; its stderr names the reason. If the dry run exits 0, the cause is most likely one that only SYSTEM meets: git missing from the machine PATH (rerun the 0.1 machine-PATH git gate) |
@@ -812,8 +812,7 @@ Never include the items listed in rule 3.
 `python -s -B tools/bootstrap.py agents ...` (`tools/agentkit.py`; `--help` and its docstring give the states and
 options) renders `tools/agent_templates/` into Claude Code's global configuration, so that the ledgers can
 be searched and this runbook found from any folder: a marked block in `<HOME>\.claude\CLAUDE.md`, the `raw-search`
-and `llm-wiki-setup` skills and the `raw-retriever` subagent under `<HOME>\.claude\`. It also removes the
-user-scope MCP server `llm_wiki_raw` that an earlier version registered (status shows it as `retired`). It needs
+and `llm-wiki-setup` skills and the `raw-retriever` subagent under `<HOME>\.claude\`. It needs
 no elevation and touches no data. Its manifest lives in `%LOCALAPPDATA%\llm-wiki-raw-layer\agentkit`,
 never in `<PROJECT>`.
 
@@ -823,8 +822,7 @@ never in `<PROJECT>`.
 2. `agents install --dry-run`. It prints the diff with paths masked and changes nothing. Show the owner the diff and
    wait for an explicit yes: it rewrites their global configuration (rule 10).
 3. With that yes, the same command without `--dry-run`. `install` refuses a `modified` or `foreign` item and replaces
-   nothing: the owner moves it away by hand first. When the `claude mcp remove` call fails, the error ends with the
-   CLI's own reason.
+   nothing: the owner moves it away by hand first.
    Gate: `agents status` exits 0, and in a new Claude Code session opened outside `<PROJECT>`, `/raw-search` answers.
 4. Re-run `install` after `git pull` or a moved checkout: a template change shows as `stale`, a moved one as
    `project_mismatch`.
@@ -875,7 +873,7 @@ to `seq`. An interrupted run, or one that exits 75, resumes where it stopped: ru
 
 **12.6 Keeping it current.** No scheduled task runs `embed`: run it after captures, when the owner decides. It
 re-chunks only the containers that changed since its last complete run. `hybrid.stale: true` in a search result
-(also a `# note:` line) means that the index holds rows changed since the embeddings were made, that the index
+(also one of its `notes`) means that the index holds rows changed since the embeddings were made, that the index
 was rebuilt since, or that a code update changed the chunker: a plain `embed <app>` then re-chunks every container
 and embeds only the chunks that came out different (a Gmail run that changed only labels sets it too; the embed then embeds nothing). To change the
 model or the dims, run `embed <app> --model <model> --rebuild`. A sidecar that

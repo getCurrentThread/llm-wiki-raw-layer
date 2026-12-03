@@ -4,12 +4,11 @@
 The "sources" entries and top-level options a config must carry are the installed apps' (AppConfig.source_keys,
 AppConfig.options); the input paths are resolved by each app's origins.py
 (resolve) or its AppConfig.archive."""
-import json
 import os
 from pathlib import Path
 
 from .. import registry
-from . import paths
+from . import fsio, paths
 
 
 class ConfigError(Exception):
@@ -19,10 +18,11 @@ class ConfigError(Exception):
 class Config:
     def __init__(self, path):
         try:
-            with open(path, encoding="utf-8") as fh:    # as given: Path() would drop a trailing separator
-                d = json.load(fh)
-        except (OSError, ValueError) as e:
+            d = fsio.read_json(path)
+        except OSError as e:
             raise ConfigError("config unreadable") from e
+        except ValueError as e:                         # where the JSON breaks: a hand edit, usually a backslash
+            raise ConfigError(f"config unreadable: {e}") from e
         if not isinstance(d, dict) or d.get("v") != 1:
             raise ConfigError("config version")
         self.path = Path(os.path.abspath(path))     # abspath: ".." folded without following links
@@ -50,7 +50,7 @@ class Config:
         self.data_root = Path(data_root)
         if not self.data_root.is_dir():
             raise ConfigError("path kind")
-        # SPEC 10.1: private writes (ledger, state, .verify) stay under the ACL'd,
+        # SPEC 10.1: private writes (ledger, state) stay under the ACL'd,
         # Search-excluded parent; checked here so every command refuses before it writes anything.
         # resolve() too: a junction inside the parent must not lead out of it.
         if not paths.inside(self.data_root, paths.DATA_PARENT):
@@ -60,7 +60,7 @@ class Config:
         # The same folders llm-wiki's capture checked. <data_root>/index belongs to the search side, which guards it
         # itself (rawlayer.search.index.load_data_root): capture's acceptance must not depend on it.
         for p in [self.data_root, raw, self.data_root / "reports"] + \
-                [raw / d for d in ("ledger", "manifests", ".state", ".work", ".verify")]:
+                [raw / d for d in ("ledger", "manifests", ".state", ".work")]:
             if p.exists(follow_symlinks=False) and not paths.inside(p.resolve(), parent):
                 raise ConfigError("data root path leads outside the data parent")
 
@@ -68,10 +68,6 @@ class Config:
     @property
     def raw(self):
         return self.data_root / "raw"
-
-    @property
-    def reports(self):
-        return self.data_root / "reports"
 
 
 class InputSet:

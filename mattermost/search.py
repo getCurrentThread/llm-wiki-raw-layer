@@ -45,7 +45,6 @@ pseudonymisation.
 """
 import json
 import re
-from collections import Counter
 
 from rawlayer.capture.canon import as_int
 from rawlayer.capture.model import OPS
@@ -55,11 +54,9 @@ from rawlayer.search import fts
 from rawlayer.search.index import UsageError
 
 NAME = "mattermost"
-HELP = "search Mattermost posts (index: <data_root>/index/mattermost.sqlite)"
 ORIGIN = "mm_archive"
 _I64 = 2 ** 63
 _KEY = re.compile(r"^mm:(post|file|ch|user|blob):(.+)$", re.S)
-_CURSOR = re.compile(r"^([0-9]{1,15})\.(\S{1,128})$")
 
 SCHEMA = """
 CREATE TABLE matter(
@@ -190,10 +187,11 @@ def _ng(msg, body_from, names):
     return fts.ng_text(msg + "\n" + extra if extra else msg)
 
 
-class MatterApplier:
+class MatterApplier(index.SimpleApplier):
+    origin = ORIGIN
+
     def __init__(self, con, full):
-        self.con, self.full = con, full
-        self.counts = Counter()
+        super().__init__(con, full)
         self.touched = set()            # matter.id of posts a record changed (incremental mode)
         self.channels = set()           # channel ids whose facet may have changed
         self.relabel_users = set()
@@ -351,25 +349,13 @@ class MatterApplier:
             self.blob_posts.update(p for p in (cur[1] if cur else "", post_id) if p)
 
     # ---- derive
-    def end_manifest(self, seq):
-        index.bump_counts(self.con, self.counts)
-        self.counts.clear()
-        if self.full:
-            return
+    def derive(self):
+        """A catch-up: the labels and facets of what the manifest touched."""
         con = self.con
-        for mid in sorted(self.touched):
-            con.execute(f"UPDATE matter SET {_LABELS} WHERE id=?", (mid,))
-        for pid in sorted(self.blob_posts):
-            con.execute(f"UPDATE matter SET {_LABELS} WHERE post_id=?", (pid,))
-        for uid in sorted(self.relabel_users):
-            r = con.execute("SELECT username FROM users WHERE user_id=?", (uid,)).fetchone()
-            name = r[0] if r else ""
-            con.execute("UPDATE matter SET sender=? WHERE user_id=? AND sender<>?", (name, uid, name))
-        for cid in sorted(self.relabel_channels):
-            r = con.execute("SELECT label, team FROM ch_src WHERE channel_id=?", (cid,)).fetchone()
-            label, team = r if r else ("", "")
-            con.execute("UPDATE matter SET channel=?, team=? WHERE channel_id=? AND (channel<>? OR team<>?)",
-                        (label, team, cid, label, team))
+        # one pass: the labels of a row a user or channel record renamed are the only ones not yet current
+        con.execute(f"UPDATE matter SET {_LABELS} WHERE " + " OR ".join(
+            f"{col} IN (SELECT value FROM json_each(?))" for col in ("id", "post_id", "user_id", "channel_id")),
+            [json.dumps(sorted(s)) for s in (self.touched, self.blob_posts, self.relabel_users, self.relabel_channels)])
         for cid in sorted(self.channels):
             self._facet(cid)
         self.touched.clear()
@@ -388,50 +374,27 @@ class MatterApplier:
 
     def _facet(self, cid):
         con = self.con
-        rows, nd, nsys, ngone = con.execute(
-            "SELECT count(*), coalesce(sum(deleted), 0), coalesce(sum(system), 0), coalesce(sum(gone), 0) "
-            "FROM matter WHERE channel_id=?", (cid,)).fetchone()
+        rows, nd, nsys, ngone, n, senders, first, last = con.execute(   # live: neither deleted nor system (1 or NULL)
+            "SELECT count(*), coalesce(sum(deleted), 0), coalesce(sum(system), 0), coalesce(sum(gone), 0), "
+            "count(live), count(DISTINCT CASE WHEN live THEN user_id END), "
+            "MIN(CASE WHEN live AND ts > 0 THEN ts END), MAX(CASE WHEN live AND ts > 0 THEN ts END) "
+            "FROM (SELECT deleted, system, gone, user_id, ts, (deleted=0 AND system=0) OR NULL AS live "
+            "FROM matter WHERE channel_id=?)", (cid,)).fetchone()
         src = con.execute("SELECT label, name, team, ch_type FROM ch_src WHERE channel_id=?", (cid,)).fetchone()
         if rows == 0 and src is None:          # every post moved away and no channel record: as a rebuild has it
             con.execute("DELETE FROM channels WHERE channel_id=?", (cid,))
             return
-        n, senders, first, last = con.execute(
-            "SELECT count(*), count(DISTINCT user_id), MIN(CASE WHEN ts > 0 THEN ts END), "
-            "MAX(CASE WHEN ts > 0 THEN ts END) FROM matter WHERE channel_id=? AND deleted=0 AND system=0",
-            (cid,)).fetchone()
         label, name, team, ch_type = src if src else ("", "", "", "")
         con.execute("INSERT OR REPLACE INTO channels(channel_id, label, name, team, ch_type, n, senders, first_ts, "
                     "last_ts, n_deleted, n_system, n_gone) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                     (cid, label, name, team, ch_type, n, senders, first, last, nd, nsys, ngone))
 
 
-class MatterIndex(index.SourceIndex):
+class MatterIndex(index.SimpleIndex):
     name = NAME
-    origins = frozenset((ORIGIN,))
     schema_version = "matter-2"
     extractor_version = "matter-2"
-    fts_tables = ("matter_fts",)
-
-    def create_tables(self, con):
-        con.executescript(SCHEMA)
-        con.execute(fts.fts_ddl("matter"))
-
-    def create_triggers(self, con):
-        index.create_triggers(con, "matter", "matter_fts")
-
-    def applier(self, con, full):
-        return MatterApplier(con, full)
-
-    def stats(self, con):
-        rows, deleted, system, gone = con.execute(
-            "SELECT count(*), coalesce(sum(deleted), 0), coalesce(sum(system), 0), coalesce(sum(gone), 0) "
-            "FROM matter").fetchone()
-        out = {"rows": rows, "deleted": deleted, "system": system, "gone": gone,
-               "channels": con.execute("SELECT count(*) FROM channels").fetchone()[0],
-               "users": con.execute("SELECT count(*) FROM users").fetchone()[0],
-               "stored_files": con.execute("SELECT count(*) FROM blobs WHERE held = 1").fetchone()[0]}
-        out.update(index.read_counts(con))
-        return out
+    schema, table, applier_class = SCHEMA, "matter", MatterApplier
 
 
 SPEC = MatterIndex()
@@ -439,20 +402,13 @@ SPEC = MatterIndex()
 
 # ================================================================================================ search
 
-def _jl(s):
+def _json(s, empty):
+    """A JSON column of a row: its value when it is the type of `empty` (a list or a dict), else `empty`."""
     try:
-        v = json.loads(s) if s else []
+        v = json.loads(s) if s else empty
     except ValueError:
-        return []
-    return v if isinstance(v, list) else []
-
-
-def _jd(s):
-    try:
-        v = json.loads(s) if s else {}
-    except ValueError:
-        return {}
-    return v if isinstance(v, dict) else {}
+        return empty
+    return v if isinstance(v, type(empty)) else empty
 
 
 def _hide_sql(a):
@@ -476,10 +432,7 @@ class _Filters(drv.Filters):
                            f"t.channel_id IN (SELECT channel_id FROM channels WHERE {nam}))")
                 self.params += p1 + [c.strip()] + p2
             self.where.append("(" + " OR ".join(ors) + ")")
-        if a.team:
-            sql, ps = index.like("t.team", a.team)
-            self.where.append(sql)
-            self.params += ps
+        self.like_any(self.where, self.params, "t.team", [a.team] if a.team else [])
         if a.sender:
             snd, p1 = index.like("t.sender", a.sender)
             nam, p2 = index.like("name", a.sender)
@@ -495,10 +448,6 @@ class _Filters(drv.Filters):
         out.update(super().summary(a))
         out["include_system"] = bool(a.include_system)
         return out
-
-
-_THREAD_INAPPLICABLE = (("query", "QUERY"), ("sender", "--sender"), ("since", "--since"), ("until", "--until"),
-                        ("channel", "--channel"), ("team", "--team"), ("before", "--before"), ("after", "--after"))
 
 
 class MatterSearch(drv.SearchDriver):
@@ -548,7 +497,7 @@ class MatterSearch(drv.SearchDriver):
 
     def parse_cursor(self, s, flag, before=True):
         """'<ts_ms>.<post_id>' keyset cursor -> (ts_ms, post_id)."""
-        m = _CURSOR.fullmatch((s or "").strip())
+        m = re.fullmatch(r"([0-9]{1,15})\.(\S{1,128})", (s or "").strip())
         if not m:
             raise UsageError(f"{flag} {s!r}: expected a cursor like 1727758980123.abc123 (printed with each page)")
         return int(m.group(1)), m.group(2)
@@ -560,7 +509,7 @@ class MatterSearch(drv.SearchDriver):
                 "date": index.fmt_ts(r["ts"], tz), "sender": r["sender"], "user_id": r["user_id"],
                 "type": r["type"],
                 "body_from": r["body_from"], "root_id": r["root_id"], "reply_count": r["reply_count"],
-                "files": _jl(r["files"]), "file_ids": _jl(r["file_ids"]), "stored": _jd(r["stored"]),
+                "files": _json(r["files"], []), "file_ids": _json(r["file_ids"], []), "stored": _json(r["stored"], {}),
                 "edited": bool(r["edited"]),
                 "deleted": bool(r["deleted"]), "system": bool(r["system"]), "gone": bool(r["gone"]),
                 "cursor": self.cursor(r), "snippet": self.text_of(r, marks, width), "text": r["message"]}
@@ -591,10 +540,7 @@ class MatterSearch(drv.SearchDriver):
                 ors.append(f"({lab} OR {nam} OR channel_id = ?)")
                 params += p1 + p2 + [c.strip()]
             where.append("(" + " OR ".join(ors) + ")")
-        if a.team:
-            sql, ps = index.like("team", a.team)
-            where.append(sql)
-            params += ps
+        _Filters.like_any(where, params, "team", [a.team] if a.team else [])
         w = (" WHERE " + " AND ".join(where)) if where else ""
         total = con.execute(f"SELECT count(*) FROM channels{w}", params).fetchone()[0]
         rows = con.execute(f"SELECT * FROM channels{w} ORDER BY n DESC, channel_id LIMIT ?",
@@ -609,17 +555,8 @@ class MatterSearch(drv.SearchDriver):
     def extra_result(self, con, a, extra, query, tz):
         """The thread holding post a.thread: its root first, then every reply by (create_at, post_id). Selection
         filters do not apply (a thread cut down to one sender or one window reads like another conversation); they
-        are reported on stderr. Deleted and system posts follow the usual hide convention, with a count."""
-        given = {"query": query}
-        skipped = [flag for attr, flag in _THREAD_INAPPLICABLE
-                   if (given[attr] if attr in given else getattr(a, attr, None))]
-        if a.mode != "hits":
-            skipped.append("--mode " + a.mode)
-        if a.context:
-            skipped.append("--context")
-        if skipped:
-            index.note(f"{', '.join(skipped)} not applied -- --thread retrieves a whole thread as one unit; search "
-                        f"with those instead")
+        are reported in a note. Deleted and system posts follow the usual hide convention, with a count."""
+        self.unit_note(a, query, "--thread", ("channel", "team", "context"))
         pid = a.thread.strip()
         seed = con.execute("SELECT * FROM matter WHERE post_id = ?", (pid,)).fetchone()   # deleted or not: it was named
         if seed is None:
@@ -653,11 +590,3 @@ class MatterSearch(drv.SearchDriver):
                 "rows": out}
 
 DRIVER = MatterSearch(SPEC)
-
-
-def add_arguments(p):
-    DRIVER.add_arguments(p)
-
-
-def run(a):
-    return DRIVER.run(a)

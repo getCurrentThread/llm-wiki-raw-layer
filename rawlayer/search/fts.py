@@ -97,10 +97,9 @@ import unicodedata
 from typing import NamedTuple
 
 # Bump TOKENIZER_VERSION when tokenization changes (an index built by another version must be
-# rebuilt, never queried), SCHEMA_VERSION when the index tables change. The index code stamps both
-# into its meta table and the search code refuses an index whose stamps differ.
+# rebuilt, never queried). The index code stamps it into its meta table, next to each app's own
+# schema_version, and the search code refuses an index whose stamps differ.
 TOKENIZER_VERSION = "ngram-3"
-SCHEMA_VERSION = "1"
 FTS_TOKENIZE = "ascii"
 
 # Separator token between runs that dropped characters kept apart. A private-use character: never
@@ -410,11 +409,11 @@ def register_functions(con) -> None:
     con.create_function(CONTAINS_FN, 2, contains, deterministic=True)
 
 
-def fts_ddl(content_table: str, fts_table: str = "", rowid_col: str = "id", title: bool = False) -> str:
-    """CREATE statement for the external-content FTS5 index over `content_table`.ng (and .tng with title)."""
-    fts_table = fts_table or content_table + "_fts"
-    return (f"CREATE VIRTUAL TABLE {fts_table} USING fts5({'ng, tng' if title else 'ng'}, content='{content_table}', "
-            f"content_rowid='{rowid_col}', tokenize='{FTS_TOKENIZE}')")
+def fts_ddl(content_table: str, title: bool = False) -> str:
+    """CREATE statement for <content_table>_fts, the external-content FTS5 index over `content_table`.ng (and
+    .tng with title)."""
+    return (f"CREATE VIRTUAL TABLE {content_table}_fts USING fts5({'ng, tng' if title else 'ng'}, "
+            f"content='{content_table}', content_rowid='id', tokenize='{FTS_TOKENIZE}')")
 
 
 TITLE_WEIGHT = 3.0
@@ -431,21 +430,20 @@ def title_rank(fts_table: str) -> str:
     return f"INSERT INTO {fts_table}({fts_table}, rank) VALUES('rank', 'bm25(1.0, {TITLE_WEIGHT})')"
 
 
-def sql_parts(q: Query, content_table: str, fts_table: str = "", *, alias: str = "t",
-              rowid_col: str = "id", text_col: str = "message"):
+def sql_parts(q: Query, content_table: str, fts_table: str = "", *, text_col: str = "message"):
     """(from_sql, where_list, params) selecting exactly the rows that match `q`.
 
     from_sql drives from the FTS table when q.fts is set (so ORDER BY bm25(<fts_table>) works),
-    else it is the bare content table; either way the content table is aliased `alias`. The caller
+    else it is the bare content table; either way the content table is aliased `t`. The caller
     appends its own filters to where_list/params and runs
         SELECT ... FROM {from_sql} WHERE {' AND '.join(where_list) or '1'}
     on a connection that went through register_functions().
     """
     fts_table = fts_table or content_table + "_fts"
-    t = alias
+    t = "t"
     where, params = [], []
     if q.fts:
-        frm = f"{fts_table} JOIN {content_table} {t} ON {t}.{rowid_col} = {fts_table}.rowid"
+        frm = f"{fts_table} JOIN {content_table} {t} ON {t}.id = {fts_table}.rowid"
         where.append(f"{fts_table} MATCH ?")
         params.append(q.fts)
     else:
@@ -457,7 +455,7 @@ def sql_parts(q: Query, content_table: str, fts_table: str = "", *, alias: str =
         where.append(f"NOT {CONTAINS_FN}({t}.{text_col}, ?)")
         params.append(needle)
     if q.exclude_fts:
-        where.append(f"{t}.{rowid_col} NOT IN "
+        where.append(f"{t}.id NOT IN "
                      f"(SELECT rowid FROM {fts_table} WHERE {fts_table} MATCH ?)")
         params.append(q.exclude_fts)
     return frm, where, params

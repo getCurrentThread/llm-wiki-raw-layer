@@ -3,6 +3,8 @@
 indexes after every capture, whatever its exit code; the task log; the exit code is capture's. The steps are replaced by a stub
 (TestCaptureSteps), or by the real capture and index run in-process on the toy app (TestIndexAfterSkipped: a 75
 that committed)."""
+import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -27,7 +29,7 @@ class TestCaptureSteps(unittest.TestCase):
         T.write_json(self.cfg, {"v": 1, "data_root": self.data_root})
         self.log = self.data_root / "task.log"
 
-    def run_task(self, capture_rc, index_rc=0, capture_err="", capture_dies=False):
+    def run_task(self, capture_rc, index_rc=0, capture_err="", capture_dies=False, extra=()):
         calls = []
 
         def fake(name, argv):
@@ -45,7 +47,7 @@ class TestCaptureSteps(unittest.TestCase):
 
         with mock.patch.object(capture, "one", side_effect=fake), \
                 mock.patch.object(capture, "log_path", return_value=self.log):
-            rc = capture.main(["toy", "--config", str(self.cfg)])
+            rc = capture.main(["toy", "--config", str(self.cfg), *extra])
         return rc, calls, self.log.read_text(encoding="utf-8")
 
     def test_index_follows_every_capture(self):
@@ -54,13 +56,16 @@ class TestCaptureSteps(unittest.TestCase):
             with self.subTest(capture_rc=capture_rc):
                 rc, calls, log = self.run_task(capture_rc, index_rc=5)
                 self.assertEqual(rc, capture_rc)                       # the task's result is capture's
-                self.assertEqual(calls[0], ("capture", ["--config", str(self.cfg)]))
+                self.assertEqual(calls[0], ("capture", [str(self.cfg), None]))         # config, every origin
                 self.assertEqual(calls[1], ("index", ["--config", str(self.cfg)]))
                 self.assertIn(f"step=capture rc={capture_rc} ", log)
                 self.assertIn("step=index rc=5 ", log)
                 self.assertIn("  index one=1 two=2\n", log)
                 self.assertIn("  stderr: a warning\n", log)
                 self.log.unlink()
+        _rc, calls, _log = self.run_task(0, extra=("--origins", "toy_a", "--rebuild-index"))
+        self.assertEqual([argv for _name, argv in calls],                # each step gets its own option
+                         [[str(self.cfg), "toy_a"], ["--config", str(self.cfg), "--rebuild"]])
 
     def test_a_step_that_dies_is_rc1_and_the_index_still_runs(self):
         rc, calls, log = self.run_task(0, capture_dies=True)
@@ -130,6 +135,12 @@ class TestIndexAfterSkipped(T.ToyCase):
         self.fx.a_put("c2", [T.item(3, "API 키 발급"), T.item(30, "later")])          # new rows for run 2
         self.assertEqual(self.task(), 75)
         self.assertEqual(self.heads(), (2, {"toy": 2, "toy2": 2}))
+
+    def test_the_real_capture_step_takes_the_tasks_arguments(self):
+        """capture.one itself, not a stub: the config and every origin reach run.main."""
+        with T.preserved_env(), T.no_git(), contextlib.redirect_stdout(io.StringIO()):
+            rc = capture.one("capture", [str(self.fx.config_path), None])
+        self.assertEqual((rc, len(index.LedgerView(self.fx.data_root).manifests())), (75, 1))
 
 
 if __name__ == "__main__":

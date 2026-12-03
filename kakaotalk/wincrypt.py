@@ -22,11 +22,7 @@ from Crypto.Cipher import AES
 
 # ---------------------------------------------------------------- 공통 상수/유틸
 PAGE = 4096
-SC_RESERVE, SC_ITERS = 80, 256000               # SQLCipher4 (라이브 ActionLogDB 로 실측 확정)
-
-def read_shared(path, nbytes=-1):
-    with open(path, "rb") as f:      # 백업/원본 모두 공유 읽기로 접근
-        return f.read() if nbytes < 0 else f.read(nbytes)
+SC_RESERVE = 80               # SQLCipher4, KDF 256000 iterations (라이브 ActionLogDB 로 실측 확정)
 
 # ---------------------------------------------------------------- 메모리 키 스캔 (라이브)
 def _find_pid(name="KakaoTalk.exe"):

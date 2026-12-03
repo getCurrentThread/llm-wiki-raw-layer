@@ -331,31 +331,10 @@ def read_checkpoints(data_root):
     return gates if isinstance(gates, dict) else {}
 
 
-def definition_state(schedule, s, app, back):
-    """{enabled, definition[, differs]} of a registered task's definition (XML `back`), compared as
-    `schedule status` compares it: "current", "differs" (the field names that do) or "foreign" (its action is not
-    this checkout's `manage.py capture <app> --config <config>`)."""
-    f = schedule.fields(back)
-    out = {"enabled": f["enabled"] == "true"}
-    ns = schedule.NS
-    exe = schedule._root(back).find(f"{{{ns}}}Actions/{{{ns}}}Exec")
-    python = (exe.findtext(f"{{{ns}}}Command") if exe is not None else None) or ""
-    args = (exe.findtext(f"{{{ns}}}Arguments") if exe is not None else None) or ""
-    project = schedule._project()
-    if schedule.registered_config(project, app, args) is None:
-        out["definition"] = "foreign"
-        return out
-    diff = schedule.differences(back, schedule.task_xml(s, python, project, app, schedule._argv(args)[6]))
-    out["definition"] = "differs" if diff else "current"
-    if diff:
-        out["differs"] = diff
-    return out
-
-
 def probe(app):
     """What doctor reports of one app, from a process that selects only it (one process, one app)."""
     from rawlayer import registry, schedule  # noqa: PLC0415
-    from rawlayer.capture import paths  # noqa: PLC0415
+    from rawlayer.capture import fsio, paths  # noqa: PLC0415
     from rawlayer.capture.config import Config, ConfigError  # noqa: PLC0415
     from rawlayer.management.base import default_config  # noqa: PLC0415
     from rawlayer.management.commands.setup import placeholders  # noqa: PLC0415
@@ -374,7 +353,8 @@ def probe(app):
             if back is not None:
                 task["registered"] = True
                 try:
-                    task.update(definition_state(schedule, s, app, back))
+                    d = schedule.definition_state(s, app, back)     # as `schedule status` compares it
+                    task.update({k: d[k] for k in ("enabled", "definition", "differs") if k in d})
                 except Exception as e:  # noqa: BLE001
                     task["definition"] = f"unreadable ({type(e).__name__})"
                 info = schedule._run_info(s.task)
@@ -395,11 +375,11 @@ def probe(app):
     if not c["exists"]:
         return out
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = fsio.read_json(path)
         if not isinstance(raw, dict):
-            raise ValueError
-    except (OSError, ValueError):
-        c["readable"] = False
+            raise ValueError("not a JSON object")
+    except (OSError, ValueError) as e:
+        c.update(readable=False, why=str(e) if isinstance(e, ValueError) else type(e).__name__)
         return out
     c["readable"] = True
     c["placeholders"] = placeholders(raw)
@@ -480,7 +460,7 @@ def _next_step(app, p, idx):
     if not c.get("exists"):
         return "5.1", f"no config yet: python -s -B manage.py setup {app}"
     if not c.get("readable"):
-        return "9", "config.json is not a readable JSON object"
+        return "9", "config.json is not a readable JSON object" + (f" ({c['why']})" if c.get("why") else "")
     if c.get("placeholders"):
         return "5.3", "fill in config.json: " + ", ".join(c["placeholders"])
     if not c.get("valid"):
@@ -684,6 +664,7 @@ def parse_value(raw, string=False):
 def _app_config(app):
     """(the selected app's AppConfig, config path, config dict)."""
     from rawlayer import registry  # noqa: PLC0415
+    from rawlayer.capture import fsio  # noqa: PLC0415
     from rawlayer.management.base import default_config  # noqa: PLC0415
     _check_app(app)
     a = registry.select(app).apps[0]
@@ -691,9 +672,10 @@ def _app_config(app):
     if not path.is_file():
         raise Refused(f"{app} has no config.json yet: python -s -B manage.py setup {app}")
     try:
-        cfg = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raise Refused("config.json is not readable JSON: set the keys again with `config set` after fixing "
+        cfg = fsio.read_json(path)
+    except (OSError, ValueError) as e:
+        where = f" ({e})" if isinstance(e, ValueError) else ""
+        raise Refused(f"config.json is not readable JSON{where}: set the keys again with `config set` after fixing "
                       "it, or ask the owner") from None
     if not isinstance(cfg, dict):
         raise Refused("config.json is not a JSON object")
@@ -913,11 +895,11 @@ def config_get(a_):
 # ---------------------------------------------------------------------------------------------------- checkpoint
 
 def _data_root(app):
-    from rawlayer.capture import paths  # noqa: PLC0415
+    from rawlayer.capture import fsio, paths  # noqa: PLC0415
     from rawlayer.management.base import default_config  # noqa: PLC0415
     _check_app(app)
     try:
-        d = json.loads(default_config(app).read_text(encoding="utf-8")).get("data_root")
+        d = fsio.read_json(default_config(app)).get("data_root")
     except (OSError, ValueError, AttributeError):
         raise Refused(f"{app} has no readable config.json yet: python -s -B manage.py setup {app}") from None
     if not isinstance(d, str) or not os.path.isabs(d) or not os.path.isdir(d) or \

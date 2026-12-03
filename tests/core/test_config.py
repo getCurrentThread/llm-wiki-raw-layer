@@ -29,9 +29,13 @@ class TestConfig(T.ToyCase):
         self.refused(impl="another")
         self.fx.write_config()
         self.refused(v=2)
-        self.fx.config_path.write_text("{not json", encoding="utf-8")
-        with self.assertRaises(ConfigError):
+        self.fx.config_path.write_text('{"v": 1,\n "secret" 1}', encoding="utf-8")
+        with self.assertRaises(ConfigError) as refused:
             Config(self.fx.config_path)
+        self.assertEqual(str(refused.exception), "config unreadable: not JSON at line 2 column 11")   # where, not what
+        self.fx.write_config()
+        self.fx.config_path.write_bytes(b"\xef\xbb\xbf" + self.fx.config_path.read_bytes())
+        Config(self.fx.config_path)                             # a BOM, which Windows editors add, is no error
 
     def test_sources(self):
         missing = self.fx.base / "nope"
@@ -132,6 +136,41 @@ GIT_FOREIGN = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}      # git's own test kno
 
 def _git(*args, env=None):
     return subprocess.run(["git", *args], capture_output=True, text=True, env=env)
+
+
+@unittest.skipUnless(os.name == "nt", "the ACL and Windows Search checks are Windows'")
+class TestPrecheckDefects(unittest.TestCase):
+    def test_acl_and_search_refusals_in_capture_and_setup_words(self):
+        from rawlayer.management.commands import setup  # noqa: PLC0415
+        root = "C:\\data\\raw\\toy"
+        good = {"rules": [{"inh": "ContainerInherit, ObjectInherit"}], "protected": True}
+
+        def said(acl=good, service="STATE : 4  RUNNING", rules=()):
+            """(capture's refusal, setup's ACL words, setup's Search words) on that machine state."""
+            with mock.patch.object(precheck, "in_work_tree", return_value=False), \
+                    mock.patch.object(precheck, "acl_info", return_value={root: acl}), \
+                    mock.patch.object(precheck, "search_rules", return_value=list(rules)), \
+                    mock.patch.object(precheck.subprocess, "run",
+                                      return_value=subprocess.CompletedProcess([], 0, service, "")):
+                try:
+                    refusal = precheck.check(root)
+                except ConfigError as e:
+                    refusal = str(e)
+                return refusal, setup.acl_problem(root), setup.search_problem(root)
+
+        out = [("x", "c:\\data", 0)]
+        indexed = "not excluded from Windows Search (Indexing Options > Modify: untick it)"
+        self.assertEqual(said(rules=out), (None, None, None))
+        self.assertEqual(said(service="STATE : 1  STOPPED"), (None, None, None))      # no indexer: nothing to exclude
+        self.assertEqual(said(acl={}, rules=out), ("data root ACL unreadable", "ACL unreadable", None))
+        self.assertEqual(said(acl={"rules": [{"inh": "None"}], "protected": True}, rules=out),
+                         ("data root ACL entry without (OI)(CI)", "an ACL entry without (OI)(CI)", None))
+        self.assertEqual(said(acl=dict(good, protected=False), rules=out),       # capture does not ask for it
+                         (None, "the ACL inherits from the folder above (not protected)", None))
+        self.assertEqual(said(), ("data root not excluded from Windows Search", None, indexed))
+        self.assertEqual(said(rules=out + [("x", "c:\\data\\raw", 1)]),            # the longest rule decides
+                         ("data root not excluded from Windows Search", None, indexed))
+        self.assertEqual(said(rules=[("x", "c:\\dat", 0)])[2], indexed)            # a prefix of a name is no parent
 
 
 class TestProvenance(unittest.TestCase):

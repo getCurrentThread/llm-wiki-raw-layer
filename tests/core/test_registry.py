@@ -94,7 +94,6 @@ class TestDerived(unittest.TestCase):
             self.assertEqual(registry.origin("toy_b").name, "toy_b")
             self.assertIsNone(registry.origin("nope"))
             self.assertEqual(registry.apps()[0].label, "toy")
-            self.assertIs(registry.origins()[0].app, registry.apps()[0])
             for w in ("toy_a", "toy_m", "item", "rec", "clean", "unreadable", "bad_line", T.paths.IMPL_NAME):
                 self.assertTrue(publicout.ok_str(w), w)
             self.assertTrue(publicout.ok_str("toy:toy_b:12"))
@@ -116,7 +115,7 @@ class TestRefusals(Base):
 
     def test_refused(self):
         f, o, op = self.apps.fake, _origin("toy_x"), Option("same", 0, int)
-        notorigin = type("NotOrigin", (), {"name": "toy_y", "__init__": lambda self, app: None})
+        notorigin = type("NotOrigin", (), {"name": "toy_y"})
         state = (("t", "CREATE TABLE IF NOT EXISTS t(a);"),), (("t", "CREATE TABLE IF NOT EXISTS t(b);"),)
         cases = {
             "no AppConfig": lambda: [f("none", configs=0)],

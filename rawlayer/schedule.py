@@ -3,9 +3,9 @@
 registered with Windows' own schtasks.exe from a Task Scheduler XML definition built here: no script files, standard
 library only.
 
-  install [<app>] [--config CFG] [--python EXE] [--run-now | --dry-run]   check, register (replacing), read back;
-          --run-now starts it once (the SYSTEM smoke run), --dry-run prints the definition and registers nothing
-  status  [<app>] [--config CFG] [--python EXE]   the definition against the app's schedule, state, last result
+  install [<app>] [--config CFG] [--python EXE] [--dry-run]   check, register (replacing), read back;
+          --dry-run prints the definition and registers nothing
+  status  [<app>] [--config CFG]   the definition against the app's schedule, state, last result
           and the step lines of the newest run in <data_root>\\reports\\task.log
   run | remove [<app>]   start the task once now | unregister it
 Without <app>, install and status take every app that has a schedule, each with its default config
@@ -29,7 +29,6 @@ differs (install, status), the task is not registered or not readable, its last 
 newest run that finished one in task.log ended non-zero (status). For several apps, the worst of them."""
 import argparse
 import datetime
-import json
 import os
 import re
 import subprocess
@@ -291,23 +290,10 @@ def _text(b):
     return b.decode("utf-8", "replace")
 
 
-def system_dir():
-    """Windows' System32 folder (a Path), asked of Windows itself (GetSystemDirectoryW): neither PATH nor the
-    environment is trusted, and no drive is assumed. OSError elsewhere: there is none."""
-    if os.name != "nt":
-        raise OSError("no Windows system folder on this platform")
-    import ctypes  # noqa: PLC0415
-    buf = ctypes.create_unicode_buffer(32768)
-    n = ctypes.windll.kernel32.GetSystemDirectoryW(buf, len(buf))
-    if not 0 < n < len(buf):
-        raise OSError("GetSystemDirectoryW failed")
-    return Path(buf.value)
-
-
 def schtasks(*args):
     """(rc, stdout, stderr) of Windows' schtasks.exe, by its full path (PATH is not trusted)."""
     try:
-        exe = system_dir() / "schtasks.exe"
+        exe = conf.system_dir() / "schtasks.exe"
         p = subprocess.run([str(exe), *args], capture_output=True, timeout=120)
     except (OSError, subprocess.SubprocessError) as e:
         return 1, "", f"schtasks could not run ({type(e).__name__})"
@@ -388,11 +374,6 @@ def _ready(config):
     return "; ".join(task_problems(cfg, registry.apps())) or None
 
 
-def _default_config(app):
-    from .management.base import default_config  # noqa: PLC0415
-    return default_config(app)
-
-
 # ---- actions
 def install(a, app):
     s, rc = _settings_or_refuse(app)
@@ -407,7 +388,8 @@ def install(a, app):
     problem = python_problem(python)
     if problem:
         return _refuse(problem)
-    project, config = _project(), Path(a.config or _default_config(app)).resolve()
+    from .management.base import default_config  # noqa: PLC0415
+    project, config = _project(), Path(a.config or default_config(app)).resolve()
     problem = _ready(config)
     if problem:
         return _refuse(problem)
@@ -440,8 +422,6 @@ def install(a, app):
         print(f"schedule: the definition read back differs: {', '.join(diff)}", file=sys.stderr)
         return 3
     print("  definition read back: as registered")
-    if a.run_now:
-        return _start(s)
     return 0
 
 
@@ -506,20 +486,23 @@ def _runs(path):
 
 
 def last_run(data_root):
-    """What task.log (after task.log.1, the log it rolled over from) says about the newest run that finished a step:
+    """What task.log (with task.log.1, the log it rolled over from, when task.log itself holds no run that finished a
+    step) says about the newest run that finished a step:
     {"steps": [(line, step, rc)], "complete": it reached the capture command's last step, "newer_started": a later run has
     started and finished no step yet}, or {"error": type} when a log cannot be read, or None when there is none.
     Only the step lines are kept, never the children's output under them."""
     reports = Path(data_root) / "reports"
     runs, found = [], False
-    for p in (reports / "task.log.1", reports / "task.log"):
+    for p in (reports / "task.log", reports / "task.log.1"):
         try:
-            runs += _runs(p)
+            runs = _runs(p) + runs
             found = True
         except FileNotFoundError:
             continue
         except OSError as e:
             return {"error": type(e).__name__}
+        if any(runs):               # a run that finished a step: the older log adds nothing
+            break
     if not found:
         return None
     with_steps = [r for r in runs if r]
@@ -531,10 +514,9 @@ def last_run(data_root):
 def _data_root(config):
     """The config's data_root as a Path, when it is an absolute path, else None (the config, a path or its text, is
     only read)."""
+    from .capture import fsio  # noqa: PLC0415
     try:
-        # open() of the config as given, not Path(config): Path drops a trailing separator open() refuses
-        with open(config, encoding="utf-8") as fh:
-            d = json.load(fh).get("data_root")
+        d = fsio.read_json(config).get("data_root")
     except (OSError, ValueError, AttributeError):
         return None
     if not isinstance(d, str):
@@ -573,6 +555,29 @@ def _task_log(data_root):
     return any(rc != 0 for _ln, _step, rc in info["steps"])
 
 
+def definition_state(s, app, back, config=None):
+    """A registered task's definition (XML `back`) against this checkout's schedule of `app`: {"enabled", "python",
+    "args", "config", "definition": "current" | "differs" | "foreign"[, "differs": the field names]}. foreign: its
+    action is not `manage.py capture <app> --config <config>`. `config` replaces the registered one in the
+    comparison (status --config)."""
+    exec_ = _root(back).find(f"{{{NS}}}Actions/{{{NS}}}Exec")
+    python = (exec_.findtext(f"{{{NS}}}Command") if exec_ is not None else None) or ""
+    args = (exec_.findtext(f"{{{NS}}}Arguments") if exec_ is not None else None) or ""
+    project = _project()
+    out = {"enabled": fields(back)["enabled"] == "true", "python": python, "args": args, "config": config,
+           "definition": "foreign"}
+    if registered_config(project, app, args) is None:
+        return out
+    # the registered --config as its text, not str() of a Path: a relative one written with "/" or a "." part
+    # would no longer match the definition read back (only an absolute token is compared as a path)
+    out["config"] = config or _argv(args)[6]
+    diff = differences(back, task_xml(s, python, project, app, out["config"]))
+    out["definition"] = "differs" if diff else "current"
+    if diff:
+        out["differs"] = diff
+    return out
+
+
 def status(a, app):
     s, rc = _settings_or_refuse(app)
     if s is None:
@@ -582,33 +587,18 @@ def status(a, app):
         print(f"schedule: {s.task} is not registered, or not readable from this prompt ({err})")
         print(f"  register it with: python -s -B manage.py schedule install {app}   (elevated)")
         return 3
-    attention = False
-    project = _project()
-    f = fields(back)
-    exec_ = _root(back).find(f"{{{NS}}}Actions/{{{NS}}}Exec")
-    registered_python = (exec_.findtext(f"{{{NS}}}Command") if exec_ is not None else None) or ""
-    registered_args = (exec_.findtext(f"{{{NS}}}Arguments") if exec_ is not None else None) or ""
-    registered = registered_config(project, app, registered_args)
-    # the registered --config as its text, not str() of a Path: a relative one written with "/" or a "." part
-    # would no longer match the definition read back (only an absolute token is compared as a path)
-    t = _argv(registered_args)
-    config = Path(a.config).resolve() if a.config else (
-        t[6] if registered is not None else None)
-    python = Path(os.path.abspath(a.python)) if a.python else registered_python     # as install, not resolve()
-    print(f"schedule: {s.task} registered ({'enabled' if f['enabled'] == 'true' else 'DISABLED'})")
-    print(f"  runs: {registered_python} {registered_args}")
-    if registered is None:
-        attention = True
+    d = definition_state(s, app, back, Path(a.config).resolve() if a.config else None)
+    config, attention = d["config"], d["definition"] != "current"
+    print(f"schedule: {s.task} registered ({'enabled' if d['enabled'] else 'DISABLED'})")
+    print(f"  runs: {d['python']} {d['args']}")
+    if d["definition"] == "foreign":
         print(f"  definition: its action is not this project's `manage.py capture {app} --config <config>` "
               f"(re-run install)")
+    elif d["definition"] == "differs":
+        given = " and the --config given" if a.config else ""
+        print(f"  definition: differs from {app}'s schedule{given}: {', '.join(d['differs'])}  (re-run install)")
     else:
-        diff = differences(back, task_xml(s, python, project, app, config))
-        if diff:
-            attention = True
-            given = " and the options given" if a.config or a.python else ""
-            print(f"  definition: differs from {app}'s schedule{given}: {', '.join(diff)}  (re-run install)")
-        else:
-            print(f"  definition: current ({describe(s)}, as SYSTEM)")
+        print(f"  definition: current ({describe(s)}, as SYSTEM)")
     info = _run_info(s.task)
     if info is None:
         attention = True
@@ -685,8 +675,7 @@ def _every(a, apps):
     for i, app in enumerate(found):
         if a.action == "install":
             argv = [sys.executable, "-s", "-B", str(project / "manage.py"), "schedule", "install", app]
-            argv += (["--python", a.python] if a.python else []) + (["--run-now"] if a.run_now else []) + \
-                (["--dry-run"] if a.dry_run else [])
+            argv += (["--python", a.python] if a.python else []) + (["--dry-run"] if a.dry_run else [])
             print(f"schedule: == {app}", flush=True)
             rc = worst(rc, subprocess.run(argv, cwd=project).returncode)
         else:
@@ -704,13 +693,10 @@ def main(argv=None):
     p.add_argument("app", nargs="?", help="the app (default: every app that has a schedule)")
     p.add_argument("--config", help="the config.json capture runs with (default: <DATA_PARENT>\\raw\\<app>\\config.json)")
     p.add_argument("--python", help="the interpreter the task starts (default: this one)")
-    g = p.add_mutually_exclusive_group()
-    g.add_argument("--run-now", action="store_true", help="start the task once after registering it")
-    g.add_argument("--dry-run", action="store_true", help="print the definition; register nothing")
+    p.add_argument("--dry-run", action="store_true", help="print the definition; register nothing")
     p = sub.add_parser("status", help="the registered task, its last run, and task.log (of every app by default)")
     p.add_argument("app", nargs="?")
     p.add_argument("--config", help="also compare the registered config path with this one")
-    p.add_argument("--python", help="also compare the registered interpreter with this one")
     for action, text in (("run", "start the app's task once now; elevated"), ("remove", "unregister it; elevated")):
         sub.add_parser(action, help=text).add_argument("app", nargs="?")
     a = ap.parse_args(argv)

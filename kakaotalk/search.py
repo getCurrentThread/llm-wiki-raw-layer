@@ -53,7 +53,6 @@ Names and room titles are printed as they are -- this tool does no masking or ps
 """
 import hashlib
 import re
-from collections import Counter
 
 from rawlayer.capture.canon import as_int, as_str
 from rawlayer.capture.model import OPS
@@ -62,7 +61,6 @@ from rawlayer.search import driver as drv
 from rawlayer.search import fts
 
 NAME = "kakaotalk"
-HELP = "search KakaoTalk messages (index: <data_root>/index/kakaotalk.sqlite)"
 RANK = {"edb": 0, "backup_decrypted": 2}   # text, best first; bit 1 is retired, the index on disk uses these values
 ORIGIN_OF = {r: o for o, r in RANK.items()}
 TITLE_ORDER = ("edb", "backup_decrypted")  # ties within seq
@@ -204,10 +202,9 @@ class _Labels:
         return self._t.get(chat, "")
 
 
-class KakaoApplier:
+class KakaoApplier(index.SimpleApplier):
     def __init__(self, con, full):
-        self.con, self.full = con, full
-        self.counts = Counter()
+        super().__init__(con, full)
         self.touched = set()
         self.title_chats = set()
         self.authors_changed = set()
@@ -330,11 +327,8 @@ class KakaoApplier:
             self.title_chats.add(chat)
 
     # ---- derive
-    def end_manifest(self, seq):
-        index.bump_counts(self.con, self.counts)
-        self.counts.clear()
-        if self.full:
-            return
+    def derive(self):
+        """A catch-up: the rows, labels and facets of what the manifest touched."""
         con = self.con
         labels = _Labels(con)
         chats = set()
@@ -410,31 +404,12 @@ class KakaoApplier:
                     "VALUES(?,?,?,?,?,?,?,?)", (chat, labels.title(chat), n, senders, first, last, nd, ngone))
 
 
-class KakaoIndex(index.SourceIndex):
+class KakaoIndex(index.SimpleIndex):
     name = NAME
-    origins = frozenset(RANK)
+    origins = frozenset(RANK)         # two origins fold into one table (SimpleIndex's default is the applier's one)
     schema_version = "kakao-4"        # kakao-4: the kakatok exports (merged_out/live_out/decrypted_live) left
     extractor_version = "kakao-4"     # kakao-4: names from the client's TalkUserDB (edb, backup_decrypted)
-    fts_tables = ("kakao_fts",)
-
-    def create_tables(self, con):
-        con.executescript(SCHEMA)
-        con.execute(fts.fts_ddl("kakao"))
-
-    def create_triggers(self, con):
-        index.create_triggers(con, "kakao", "kakao_fts")
-
-    def applier(self, con, full):
-        return KakaoApplier(con, full)
-
-    def stats(self, con):
-        rows, deleted, gone = con.execute(
-            "SELECT count(*), coalesce(sum(deleted), 0), coalesce(sum(gone), 0) FROM kakao").fetchone()
-        out = {"rows": rows, "deleted": deleted, "gone": gone,
-               "rooms": con.execute("SELECT count(*) FROM rooms").fetchone()[0],
-               "authors": con.execute("SELECT count(*) FROM authors").fetchone()[0]}
-        out.update(index.read_counts(con))
-        return out
+    schema, table, applier_class = SCHEMA, "kakao", KakaoApplier
 
 
 SPEC = KakaoIndex()
@@ -474,10 +449,7 @@ class _Filters(drv.Filters):
                     ors.append(sql)
                     self.params += ps
             self.where.append("(" + " OR ".join(ors) + ")")
-        if a.sender:
-            sql, ps = index.like("t.sender", a.sender)
-            self.where.append(f"({sql} OR t.author_id = ?)")
-            self.params += ps + [a.sender.strip()]
+        self.like_any(self.where, self.params, "t.sender", [a.sender] if a.sender else [], "t.author_id = ?", str.strip)
 
     def summary(self, a):
         out = {"room": list(a.room)}
@@ -597,11 +569,3 @@ class KakaoSearch(drv.SearchDriver):
              **index.day_span(r["first_ts"], r["last_ts"], tz)} for r in rows]}
 
 DRIVER = KakaoSearch(SPEC)
-
-
-def add_arguments(p):
-    DRIVER.add_arguments(p)
-
-
-def run(a):
-    return DRIVER.run(a)

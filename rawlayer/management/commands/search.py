@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-from ...search import steps
+from ...search import driver
 from ..base import BaseCommand
 
 
@@ -10,4 +10,4 @@ class Command(BaseCommand):
     config = True
 
     def run(self, app, argv):
-        return steps.main(["search", app] + argv)
+        return driver.main(["search", app] + argv)

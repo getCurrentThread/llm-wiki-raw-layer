@@ -5,7 +5,7 @@ from rawlayer.capture.canon import pk_text
 from rawlayer.search import driver as drv, fts, index
 from .origins import gm_id, MAX_MS
 
-NAME, HELP, ORIGIN = "gmail", "search Gmail messages, labels and threads", "gm_archive"
+NAME, ORIGIN = "gmail", "gm_archive"
 SCHEMA = """
 CREATE TABLE msgs(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, msg_id TEXT NOT NULL UNIQUE,
  thread_id TEXT NOT NULL, rev INTEGER NOT NULL, seq INTEGER NOT NULL, held INTEGER NOT NULL,
@@ -191,11 +191,3 @@ class GmailSearch(drv.SearchDriver):
 
 
 DRIVER = GmailSearch(SPEC)
-
-
-def add_arguments(p):
-    DRIVER.add_arguments(p)
-
-
-def run(a):
-    return DRIVER.run(a)

@@ -70,9 +70,9 @@ no command can read anywhere else, the root key:
 - **Root provisioning.** Every room DEK is wrapped under the 32-byte root, and on-disk artifacts do not hold it
   (`profile.dat`'s plaintext is a stray value; the live root comes out of the client's Themida-VM transform —
   the kakatok research). Setup installs it in three steps, each verified against the client's own store, unwrap
-  success being the root's only honest oracle (`keychain.root_status`): an installed
-  `<DATA_ROOT>/keys/root_v2.hex` stays while it unwraps the store; a copy on this machine
-  (`Documents\kakatok\root_v2.hex`, …) is adopted only after it verifies; and the running client's memory is
+  success being the root's only honest oracle (`keychain.root_status`): a `--root <hex file>` the operator
+  names is installed only after it verifies (and then is the root); otherwise an installed
+  `<DATA_ROOT>/keys/root_v2.hex` stays while it unwraps the store; and the running client's memory is
   scanned for a 32-byte value that unwraps it — the same candidate walk the DEK scan uses, with the unwrap
   oracle in place of the page-1 header (`--restart-client` restarts KakaoTalk.exe and waits out its auto-login
   to rescan a freshly started client). Residency is version-dependent (the research observed 26.8.1 wiping the
@@ -104,7 +104,7 @@ python -s -B -m kakaotalk.admin listen    --template <...> [--prefix !!] [--life
 
 - The template (captured client bytes identifying the account, as JSON: `v`, `captured_at`, `chatId`, `msgId`,
   `roomVtable`, `sender_id`, `template_hex` (the 0x1d0-byte message object) and `texthdr_hex` (32 bytes of its
-  string header)) and its `state.json` live under the data parent, like the token files; `--template` must be an absolute path there. `check` runs before
+  string header)) and its `state.json` (always beside the template) live under the data parent, like the token files; `--template` must be an absolute path there, not under an `archive` or `raw` folder. `check` runs before
   `calibrate` too: with no template yet it reports `"template": "missing"` (exit 0) beside the client
   guards. `calibrate` writes both, seeding the message-id counter `0x200` past the captured id (an offset
   the server accepts; `check` reports the counter and its headroom against the newest known live id). It
@@ -143,15 +143,11 @@ python -s -B -m kakaotalk.admin listen    --template <...> [--prefix !!] [--life
   `rooms` and `send` answer `no_room` when the running client holds no TalkChatRoom for the id — opening the
   chat materialises it. A send whose WRITE response never arrives — or only other rooms' responses —
   reports `unconfirmed` (exit 1) with `err_code` null and an `outcome_basis` naming the case; the write
-  happened, the result is unknown, judge those by the room. When the client's WRITE response provides
-  them, the send result also carries `log_id` — an exact 64-bit decimal string (never through a JS number),
-  the msg id of the ledger key `kakao:<chatId>:msg:<logId>` — and `sent_at` (a unix timestamp, decimal
-  string); fields the response does not carry are absent keys, never guesses. Neither is extracted yet: a
+  happened, the result is unknown, judge those by the room. The send result carries no logId or sendAt: a
   PC-side re-observation (2026-11-02) saw the WRITE response handler fire — the earlier empty captures had
-  watched phone-app sends the PC hook can never see — but neither logId nor sendAt appeared in the
-  handler's first-level arguments or registers (they sit in second-level objects), so those keys stay
-  absent until a deeper read-only capture pins them. With the handler confirmed firing, a response (and
-  `err_code`) can be expected on ordinary sends.
+  watched phone-app sends the PC hook can never see — but neither appeared in the handler's first-level
+  arguments or registers (they sit in second-level objects). With the handler confirmed firing, a response
+  (and `err_code`) can be expected on ordinary sends.
 - `listen` reacts only to the owner's own plain-text sends starting with the prefix (the calibrated sender
   id; a non-plain capture is skipped with a `[SKIP] not plain` event), echoes them prefix-stripped 0.3s later
   into the same room — built by the same shared clone builder and readback gates `send` uses — and each

@@ -49,7 +49,7 @@ def build(rounds=1):
 
 def parser():
     p = index.Parser(prog="manage.py search kakaotalk")
-    kakao.add_arguments(p)
+    kakao.DRIVER.add_arguments(p)
     return p
 
 

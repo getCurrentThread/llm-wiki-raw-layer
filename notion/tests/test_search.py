@@ -65,6 +65,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(result["total"], 3)
         self.assertEqual(self.query("--list-pages")["total"], 2)
         self.assertEqual(self.query("--list-pages", "--page", PID)["total"], 1)
+        self.assertEqual(self.query("--list-pages", "--page", PID.replace("-", "").upper())["total"], 1)  # any spelling
 
     def test_deleted_missing_order_and_gone(self):
         self.fx.write(page(order=[]))

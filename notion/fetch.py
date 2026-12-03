@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-import uuid
 from appkit.archive import FetchError, atomic, inside, load, locked, now
 from .origins import nt_id
 from .origins import project
@@ -143,7 +142,6 @@ def sync(root, source, selected=(), max_items=0):
              "crdt_only_blocks": crdt_only, "pages_written": 0, "pages_scanned": 0, "missing_children": 0,
              "unsupported_pages": 0, "errors": 0, "limited": False}
     with locked(root):
-        man = load(root / "manifest.json", {"version": 1, "pages": {}, "data_sources": {}})
         users = load(root / "users.json", {})
         for uid, raw in cached_users.items():
             name = raw.get("name") or " ".join(v for v in (raw.get("given_name"), raw.get("family_name")) if isinstance(v, str))
@@ -226,12 +224,6 @@ def sync(root, source, selected=(), max_items=0):
             if old is None or project(old) != project(value):
                 atomic(root, path, value)
                 stats["pages_written"] += 1
-            man["pages"][pid] = {"path": path.relative_to(root).as_posix(), "title": "".join(t["plain_text"] for t in page_native["properties"]["Name"]["title"]),
-                                  "parent": page_native["parent"], "last_edited_time": page_native.get("last_edited_time"),
-                                  "in_trash": page_native["in_trash"], "fetched_at": stamp, "source": "desktop",
-                                  "cache_complete": missing == 0 and not unsupported and not raw.get("_crdt_only")}
-        man["generation"] = uuid.uuid4().hex
-        atomic(root, root / "manifest.json", man)
     return stats
 
 

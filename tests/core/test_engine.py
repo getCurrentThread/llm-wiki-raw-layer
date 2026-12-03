@@ -10,7 +10,6 @@ from collections import Counter
 from unittest import mock
 
 from rawlayer.capture import canon, ledger as ledger_mod, run
-from rawlayer.capture.config import ConfigError
 from rawlayer.capture.origins import Guard
 from tests.core import toyfix as T
 from tests.core.toyapp import origins as readers
@@ -170,15 +169,6 @@ class TestPlainOrigin(Case):
         with mock.patch.object(run.shutil, "disk_usage", return_value=usage):
             self.assertEqual(capture(self.fx), 75)
         self.assertEqual(manifests(self.fx), [])
-
-    def test_system_only_origin(self):
-        self.fx.set_cfg(toy_system=True)
-        with self.assertRaises(ConfigError):
-            capture(self.fx, ["toy_a"])
-        self.assertEqual(capture(self.fx, ["toy_b"]), 0)
-        with mock.patch.object(run, "is_system", return_value=True):
-            self.assertEqual(capture(self.fx, ["toy_a"]), 0)
-        self.assertEqual(len(manifests(self.fx)), 2)
 
     def test_partial_run_leaves_the_other_origins_out_of_its_manifest(self):
         """Q5: a run of some origins writes no entry for the others; each origin's newest manifest is its own."""

@@ -1,19 +1,22 @@
 # -*- coding: utf-8 -*-
 """The query half of an app's search.py: an app subclasses SearchDriver for its row model (its facts as class
-attributes, its row shape as the hit/context/... hooks) and delegates its module-level run()/add_arguments() to an
-instance (DRIVER = <App>Search(SPEC)). The base owns the shared arguments, the run() skeleton and the JSON envelope,
+attributes, its row shape as the hit/context/... hooks) and names an instance DRIVER (DRIVER = <App>Search(SPEC)); a
+search.py without one supplies add_arguments(p) and run(a) itself. The base owns the shared arguments, the run() skeleton and the JSON envelope,
 the hits/browse/aggregate queries and filters, and the group rows of the aggregate modes; an app adds its own
-dispatch (mattermost's --thread) through check_args/extra_result."""
+dispatch (mattermost's --thread) through check_args/extra_result. The index and search steps (main) are at the end."""
+import argparse
 import json
 import sqlite3
 import sys
 from typing import NamedTuple
 
+from .. import registry
+from ..management.base import wants_json
 from . import dense
 from . import fts
 from . import index
 from . import normalize
-from .index import UsageError
+from .index import Busy, LedgerDefect, UsageError
 
 WINDOW_TERM_ROWS = 2000              # a term in more rows than this is too common to pair across rows
 
@@ -43,6 +46,18 @@ class Filters:
             self.where.append(self.deleted_sql)
         self.selector = bool(a.sender or self.since is not None or self.until is not None)
 
+    @staticmethod
+    def like_any(where, params, col, values, alt="", arg=str):
+        """AND to where/params: any of `values` a substring of col (wildcards escaped), each one also matching
+        `alt` (an "<id col>=?" bound to arg(value)) when given. Nothing when values is empty."""
+        ors = []
+        for value in values:
+            sql, ps = index.like(col, value)
+            ors.append(f"({sql} OR {alt})" if alt else sql)
+            params += ps + [arg(value)] if alt else ps
+        if ors:
+            where.append("(" + " OR ".join(ors) + ")")
+
     def summary(self, a):
         return {"sender": a.sender, "since": self.since, "until": self.until,
                 "include_deleted": bool(a.include_deleted)}
@@ -71,6 +86,7 @@ class SearchDriver:
     sender_help = "substring of the sender name (or an exact user id)"       # what --sender matches here
     cursor_form = ""                 # the shape of a --before/--after cursor, for --help: "<ts_ms>.<post_id>"
     context_col = ""                 # --context shows the neighbours of a hit in this column (a session, a thread)
+    text_col = "message"             # the column a literal (verify) term is checked against, as the n-grams see it
     Filters = Filters                # the WHERE parts of --since / --until / --include-deleted; an app subclasses it
     list_flag = ""                   # the --list-... argparse attr, "" when the source has no list mode
     in_page_key = ""                 # browse JSON key: how many groups the page spans (rooms_in_page, ...)
@@ -173,6 +189,13 @@ class SearchDriver:
         """The mode check_args() named."""
         raise NotImplementedError
 
+    def unit_note(self, a, query, flag, attrs):
+        """The note of a whole-unit retrieval (flag: --session, --thread, ...) given a query or selection it ignores:
+        the shared ones, a --mode other than hits, or one of the source's own `attrs`."""
+        if query or a.mode != "hits" or any(getattr(a, x) for x in ("sender", "since", "until", "before", "after",
+                                                                     *attrs)):
+            index.note(f"query and selection filters are not applied to {flag}")
+
     # ---- the dense retrieval hooks (dense.py)
     def rec_key(self, r):
         """A row's stable key (a str) -- what the sidecar stores."""
@@ -235,7 +258,7 @@ class SearchDriver:
 
     def body(self, q, flt, extra_where=(), extra_params=()):
         if q is not None:
-            frm, where, params = fts.sql_parts(q, self.table, self.fts_table, alias="t")
+            frm, where, params = fts.sql_parts(q, self.table, self.fts_table, text_col=self.text_col)
         else:
             frm, where, params = f"{self.table} t", [], []
         where = list(where) + flt.where + list(extra_where)
@@ -261,7 +284,8 @@ class SearchDriver:
 
     def rows_by_key(self, con, keys, q, flt):
         """{rec_key: row} of the rows with these stable keys that pass the filters and q's excluded terms."""
-        frm, where, params = fts.sql_parts(q._replace(fts="", verify=[], weak=[]), self.table, self.fts_table, alias="t")
+        frm, where, params = fts.sql_parts(q._replace(fts="", verify=[], weak=[]), self.table, self.fts_table,
+                                            text_col=self.text_col)
         keys, out = list(keys), {}
         for i in range(0, len(keys), 400):
             kw, kp = self.key_where(keys[i:i + 400])
@@ -415,6 +439,13 @@ class SearchDriver:
 
     # ---- entry point (what the module-level run() delegates to)
     def run(self, a):
+        index._NOTES = [] if a.json else None       # --json: stdout is one object, the notes inside it
+        try:
+            return self._run(a)
+        finally:
+            index._NOTES = None
+
+    def _run(self, a):
         data_root = index.load_data_root(a.config)
         tz = index.parse_tz(a.tz)
         index.check_numbers(a)
@@ -449,11 +480,6 @@ class SearchDriver:
                 if cursor and a.mode != "hits":
                     raise UsageError(f"--before/--after page through {self.hits_noun} (--mode hits) only")
                 if q is not None:
-                    if a.explain and not a.json:
-                        print(f"# normalized query: {normalized or '(as typed)'}")
-                        print(f"# fts5 index expr : {index.show_fts(q.fts) or '(none -- full scan)'}")
-                        print(f"# literal verify  : {q.verify or '-'}   exclude: {q.exclude or '-'}   "
-                              f"weak: {q.weak or '-'}   exclude expr: {index.show_fts(q.exclude_fts) or '-'}")
                     if q.weak:
                         index.note(f"{', '.join(q.weak)}: a single character cannot use the n-gram index; "
                                     f"falling back to a slower substring scan")
@@ -497,14 +523,11 @@ class SearchDriver:
                     res = self.aggregate(con, a, q, flt, tz)
             if a.json:
                 env = {"source": self.name, "mode": res["mode"], "query": query, "normalized_query": normalized,
-                       "relaxed": relaxed, "window": window,
-                       "fts": index.show_fts(q.fts) if q else None,
-                       "exclude_fts": index.show_fts(q.exclude_fts) if q else None,
-                       "weak": q.weak if q else [], "verify": q.verify if q else [], "exclude": q.exclude if q else [],
-                       "filters": flt.summary(a), "tz": index.tz_label(tz)}
+                       "relaxed": relaxed, "window": window, "filters": flt.summary(a), "tz": index.tz_label(tz)}
                 env.update({k: v for k, v in res.items() if k != "mode"})
-                env.update(built_at=meta.get("built_at"), updated_at=meta.get("updated_at"),
-                           index={"seq": fresh["seq"], "ledger_seq": fresh["ledger_seq"], "stale": fresh["stale"]})
+                env.update(updated_at=meta.get("updated_at"),
+                           index={"seq": fresh["seq"], "ledger_seq": fresh["ledger_seq"], "stale": fresh["stale"]},
+                           notes=index._NOTES)
                 print(index.dumps(env))
             else:
                 self.render(res, a, tz)
@@ -546,3 +569,128 @@ class SearchDriver:
         print(f"{self.name}: {res['total']} {res['mode']} result(s)")
         for row in res["rows"]:
             print(json.dumps(row, ensure_ascii=False))
+
+
+# ------------------------------------------------------------------------------------------------ steps
+
+_SEVERITY = {0: 0, 2: 1, 75: 2, 1: 3}
+
+
+def _parser(mods):
+    ap = index.Parser(prog="manage.py", description="Full-text search over the raw ledger, one index per app.")
+    sub = ap.add_subparsers(dest="command", required=True, metavar="{index,search}")
+    ix = sub.add_parser("index", help="build or catch up the search indexes")
+    ix.add_argument("--config", required=True, help="config file (only data_root is read)")
+    # one app per process, so its one index; several installed apps (the core tests' toy apps) index one by one
+    ix.add_argument("--source", choices=tuple(mods) + ("all",), default="all", help=argparse.SUPPRESS)
+    ix.add_argument("--rebuild", action="store_true", help="rebuild from the whole ledger")
+    ix.add_argument("--json", action="store_true")
+    se = sub.add_parser("search", help="search one app's index")
+    by_label = se.add_subparsers(dest="source", required=True, metavar="{" + ",".join(mods) + "}")
+    for name, mod in mods.items():
+        p = by_label.add_parser(name, description=(mod.__doc__ or "").split("\n\n")[0],
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+        _driver(mod).add_arguments(p)
+    return ap
+
+
+def _driver(mod):
+    """What parses and runs a search of the app: its DRIVER, or the module itself (add_arguments(p), run(a))."""
+    return getattr(mod, "DRIVER", mod)
+
+
+def _worst(a, b):
+    return a if _SEVERITY.get(a, 3) >= _SEVERITY.get(b, 3) else b
+
+
+def _fmt_report(name, r):
+    parts = [f"{name}: {r['action']}"]
+    if r.get("reason"):
+        parts.append(f"reason={r['reason']}")
+    for k in ("seq", "ledger_seq", "manifests", "records", "rows", "deleted", "seconds"):
+        if k in r:
+            parts.append(f"{k}={r[k]}")
+    if r.get("blocked") == "mid_commit":
+        parts.append(f"behind: manifest {r['blocked_seq']} is still being committed by capture")
+    elif r.get("blocked") == "defect":
+        parts.append(f"STOPPED: manifest {r['blocked_seq']} or one of its segments cannot be read")
+    elif r.get("behind"):
+        parts.append("behind")
+    return " ".join(parts)
+
+
+def cmd_index(a, mods):
+    data_root = index.load_data_root(a.config)
+    names = tuple(mods) if a.source == "all" else (a.source,)
+    reports, rc = {}, index.EXIT_OK
+    if not names and not a.json:
+        print("index: the app has no search source")
+    for name in names:
+        mod = mods[name]
+        try:
+            r = index.update(data_root, mod.SPEC, rebuild=a.rebuild)
+        except Busy:
+            r = {"source": name, "action": "busy", "reason": "another index update holds the lock"}
+            rc = _worst(rc, index.EXIT_BUSY)
+        except LedgerDefect:
+            r = {"source": name, "action": "failed", "reason": "a committed ledger file cannot be read"}
+            rc = _worst(rc, index.EXIT_ERR)
+        except Exception as e:  # noqa: BLE001 -- one source's failure must not keep the other from catching up
+            r = {"source": name, "action": "failed", "reason": f"error {type(e).__name__}: {e}"}
+            print(f"search: {name}: error {type(e).__name__}: {e}", file=sys.stderr)
+            rc = _worst(rc, index.EXIT_ERR)
+        if r.get("blocked") == "defect":
+            rc = _worst(rc, index.EXIT_ERR)
+        reports[name] = r
+    if a.json:
+        print(index.dumps(reports))
+    else:
+        for name, r in reports.items():
+            print(_fmt_report(name, r))
+    return rc
+
+
+def main(argv=None):
+    """The index and search steps, run in-process: `manage.py capture` runs `index` as its index step and
+    `manage.py search` runs `search` (rawlayer.management.commands.capture, .search); not a command surface.
+
+      index <app>     --config CFG [--rebuild] [--json]
+                      bring <data_root>/index/<app>.sqlite up to the committed ledger (incremental; a full rebuild
+                      when the index is missing, outdated, or the ledger was reset)
+      search <app>    --config CFG [QUERY] ...    search the app's index (<app>/search.py; --help for its options)
+
+    The selected app's search.py is its source (rawlayer.registry); an app without one has no index. A data root
+    whose ledger belongs to another app is refused (exit 2). Exit codes: 0 ok (0 hits included) |
+    2 usage, bad query, missing or outdated index | 75 index lock busy | 1 unexpected error (also: a committed
+    ledger file the index needs cannot be read). A failure is a line on stderr; with --json it is also one object
+    on stdout, {"error": usage|busy|ledger_defect|error, "message", "rc"}, so stdout always parses."""
+    index.setup_stdio()
+    argv = sys.argv[1:] if argv is None else argv
+    busy = "the index is being updated by another process (lock busy)"
+
+    def fail(kind, msg, rc, shown=None):
+        print(f"search: {msg}", file=sys.stderr)
+        if wants_json(argv):
+            print(index.dumps({"error": kind, "message": shown or msg, "rc": rc}))
+        return rc
+    try:
+        mods = dict(registry.search_modules())
+        a = _parser(mods).parse_args(argv)
+        if a.command == "index":
+            return cmd_index(a, mods)
+        return _driver(mods[a.source]).run(a)
+    except SystemExit as e:                 # --help
+        return e.code if isinstance(e.code, int) else index.EXIT_USAGE
+    except UsageError as e:
+        return fail("usage", str(e), index.EXIT_USAGE)
+    except Busy:
+        return fail("busy", busy, index.EXIT_BUSY)
+    except LedgerDefect as e:
+        return fail("ledger_defect", f"ledger defect: {e}", index.EXIT_ERR)
+    except KeyboardInterrupt:
+        return 130
+    except Exception as e:  # noqa: BLE001
+        if index.is_locked(e):         # a query statement waited out an index write
+            return fail("busy", busy, index.EXIT_BUSY)
+        # the exception's text may quote data: stdout names its type only
+        return fail("error", f"error {type(e).__name__}: {e}", index.EXIT_ERR, f"error {type(e).__name__}")

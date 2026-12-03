@@ -130,4 +130,4 @@ python -s -B -m mattermost.admin post   (--spec <spec.json> --key <key> | --chan
 - **Labels.** The sender is the username from the user records (first/last name and nickname are kept too).
   The channel label and team come from the channel records. Renames relabel old rows.
 - **Threads.** `--thread <post_id>` takes any post of a thread and prints the root and every reply.
-  Selection filters do not apply to a thread; each one that was given is reported on stderr.
+  Selection filters do not apply to a thread; each one that was given is reported in a note.

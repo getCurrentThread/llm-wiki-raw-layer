@@ -5,7 +5,6 @@ from rawlayer.search import driver as drv, fts, index
 from .origins import snowflake_ms
 
 NAME = "discord"
-HELP = "search Discord messages and threads"
 ORIGIN = "dc_archive"
 SCHEMA = """
 CREATE TABLE msgs(
@@ -162,21 +161,13 @@ class Filters(drv.Filters):
     def __init__(self, a, tz):
         super().__init__(a, tz)
         self.selector |= bool(a.channel or a.guild)
-        for values, label, ident in ((a.channel, "channel", "channel_id"),
-                                     ([a.guild] if a.guild else [], "guild", "guild_id"),
-                                     ([a.sender] if a.sender else [], "sender", "user_id")):
-            if values:
-                ors = []
-                for value in values:
-                    sql, ps = index.like("t." + label, value)
-                    if label == "sender":
-                        nick, ns = index.like("nicks", value)
-                        ors.append(f"({sql} OR t.{ident}=? OR t.user_id IN (SELECT user_id FROM users WHERE {nick}))")
-                        self.params += ps + [value] + ns
-                    else:
-                        ors.append(f"({sql} OR t.{ident}=?)")
-                        self.params += ps + [value]
-                self.where.append("(" + " OR ".join(ors) + ")")
+        self.like_any(self.where, self.params, "t.channel", a.channel, "t.channel_id=?")
+        self.like_any(self.where, self.params, "t.guild", [a.guild] if a.guild else [], "t.guild_id=?")
+        if a.sender:
+            sql, ps = index.like("t.sender", a.sender)
+            nick, ns = index.like("nicks", a.sender)
+            self.where.append(f"({sql} OR t.user_id=? OR t.user_id IN (SELECT user_id FROM users WHERE {nick}))")
+            self.params += ps + [a.sender] + ns
 
     def summary(self, a):
         return {**super().summary(a), "channel": a.channel, "guild": a.guild}
@@ -224,17 +215,8 @@ class DiscordSearch(drv.SearchDriver):
 
     def list_all(self, con, a, tz):
         where, params = [], []
-        if a.channel:
-            ors = []
-            for value in a.channel:
-                sql, ps = index.like("label", value)
-                ors.append(f"({sql} OR channel_id=?)")
-                params += ps + [value]
-            where.append("(" + " OR ".join(ors) + ")")
-        if a.guild:
-            sql, ps = index.like("guild", a.guild)
-            where.append(f"({sql} OR guild_id=?)")
-            params += ps + [a.guild]
+        Filters.like_any(where, params, "label", a.channel, "channel_id=?")
+        Filters.like_any(where, params, "guild", [a.guild] if a.guild else [], "guild_id=?")
         clause = " WHERE " + " AND ".join(where) if where else ""
         rows = con.execute("SELECT * FROM channels" + clause + " ORDER BY n DESC,channel_id LIMIT ?", params + [a.limit]).fetchall()
         return {"mode": "list", "total": con.execute("SELECT count(*) FROM channels" + clause, params).fetchone()[0],
@@ -257,18 +239,9 @@ class DiscordSearch(drv.SearchDriver):
         hide = "" if a.include_deleted else " AND deleted=0"
         rows = con.execute("SELECT * FROM msgs WHERE (msg_id=? OR channel_id=? OR reference_id=?)" + hide +
                            " ORDER BY ts_ms,sid,channel_id", (root, root, root)).fetchall()
-        if query or a.channel or a.guild or a.sender or a.since or a.until or a.before or a.after or a.mode != "hits":
-            index.note("query and selection filters are not applied to --thread")
+        self.unit_note(a, query, "--thread", ("channel", "guild"))
         return {"mode": "thread", "root_id": root, "total": len(rows), "rows": [self.hit(r, tz, [], a.width) for r in rows]}
 
 
 
 DRIVER = DiscordSearch(SPEC)
-
-
-def add_arguments(p):
-    DRIVER.add_arguments(p)
-
-
-def run(a):
-    return DRIVER.run(a)

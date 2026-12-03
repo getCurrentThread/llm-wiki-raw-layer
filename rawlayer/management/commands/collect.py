@@ -11,12 +11,11 @@ files, whose wiki pages then cite a missing source: only on the owner's explicit
 
 Exit codes: 0 ok | 2 refused (config, project, app, index, LocalSystem) | 75 busy | 1 error."""
 import argparse
-import json
 import sys
 
 from ... import collect as C
 from ... import registry
-from ...capture import paths, publicout
+from ...capture import fsio, paths, publicout
 from ...capture import run as capture_run
 from ...capture.publicout import lit
 from ...search import index
@@ -53,8 +52,7 @@ def main(argv=None):
             raise C.Refused(f"{a.app} has no search driver that chunks its index (search.DRIVER.chunk_units)")
         config = a.config or default_config(a.app)
         data_root = index.load_data_root(config)
-        with open(config, encoding="utf-8") as fh:
-            cfg = json.load(fh)
+        cfg = fsio.read_json(config)
         project, include, exclude, since = C.settings(cfg, prefix, a.project, a.include, a.exclude, a.since)
         root = C.target(project, paths.DATA_PARENT, f"{prefix}_wiki_project" if prefix else "--project")
         con, _meta, fresh = index.open_search(data_root, drv.spec)

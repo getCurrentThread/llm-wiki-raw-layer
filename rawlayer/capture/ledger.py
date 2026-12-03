@@ -9,8 +9,7 @@ import re
 from pathlib import Path
 
 from .. import registry
-from . import fsio, publicout
-from .publicout import lit
+from . import fsio
 
 # the values a manifest may record: capture writes "live"; T1/T2 were the frozen input sets (removed 2026-11-14)
 INPUT_SETS = ("live", "T1", "T2")
@@ -34,13 +33,11 @@ class Ledger:
         self.man_dir = self.raw / "manifests"
         self.state_dir = self.raw / ".state"
         self.work_root = self.raw / ".work"
-        self.verify_root = self.raw / ".verify"
-        self.log_md = self.raw / "log.md"
         self.inflight = self.state_dir / "inflight.json"
         self.denylist_path = self.raw / "denylist.json"
 
     def ensure_dirs(self):
-        for d in (self.raw, self.ledger_dir, self.man_dir, self.state_dir, self.work_root, self.verify_root):
+        for d in (self.raw, self.ledger_dir, self.man_dir, self.state_dir, self.work_root):
             d.mkdir(parents=True, exist_ok=True)
 
     # ---- manifests
@@ -60,9 +57,6 @@ class Ledger:
 
     def read_manifest(self, path):
         return json.loads(Path(path).read_bytes())
-
-    def manifest_path(self, seq, run):
-        return self.man_dir / f"{seq:08d}-{run}.json"
 
     def iter_records(self, manifest):
         for seg in manifest.get("segments", []):
@@ -106,12 +100,12 @@ class Ledger:
         return frozenset((e["origin"], e["key"]) for e in d.get("keys", []))
 
     # ---- recovery
-    def part_files(self, seq=None):
+    def part_files(self):
         out = []
         # os.walk, not Path.walk: Path.walk enters no junction and files a link to a directory as a file
         for dp, _d, fs in os.walk(self.ledger_dir):
             for f in fs:
-                if f.endswith(".part") and (seq is None or f.startswith(f"seg-{seq:08d}-")):
+                if f.endswith(".part"):
                     out.append(Path(dp, f))
         return sorted(out, key=str)         # text order (a Windows Path sorts case-blind)
 
@@ -165,7 +159,6 @@ class Ledger:
                     fsio.replace_retry(p, final)
                 if final.exists():
                     fsio.make_readonly(final)       # a crash may fall between the rename and the chmod
-            self.backfill_log(committed)
             result = "finished"
         else:
             for p in parts:
@@ -174,17 +167,6 @@ class Ledger:
             result = "discarded"
         fsio.remove_file(self.inflight)
         return result
-
-    def backfill_log(self, manifest):
-        """log.md line of a committed capture whose run died before writing it (recovery)."""
-        run = manifest.get("run")
-        try:
-            with self.log_md.open(encoding="ascii", errors="replace") as fh:
-                if any(f" run={run} " in ln for ln in fh):
-                    return
-        except FileNotFoundError:
-            pass
-        log_capture(self, manifest)
 
 
 def _unpart(part: Path) -> Path:
@@ -265,14 +247,6 @@ def foreign_origins(raw_dir):
     return sorted(named - set(registry.origin_order()))
 
 
-def log_capture(ledger, manifest):
-    """One log.md line per committed capture (written by commit, or by recovery when the run died first)."""
-    publicout.append_line(ledger.log_md, lit("-"), manifest["finished_at"], run=manifest["run"],
-                          seq=manifest["seq"], input_set=manifest["input_set"],
-                          records=sum(s["records"] for s in manifest.get("segments", [])),
-                          suspect=sum(1 for o in manifest["origins"].values() if o["status"] == "suspect"))
-
-
 class OriginSpill:
     """Sorted (key, rev) record lines for one origin in one run, spilled to .work when large.
 
@@ -341,6 +315,19 @@ class OriginSpill:
                 f.close()
 
 
+class _Tee:
+    """A .part file as GzipFile's fileobj: the bytes are hashed and counted on their way to the file, so a new
+    segment is not read back for its manifest entry (seal() reads it whenever the chain is verified)."""
+
+    def __init__(self, fh):
+        self.fh, self.sha, self.size = fh, hashlib.sha256(), 0
+
+    def write(self, data):
+        self.sha.update(data)
+        self.size += len(data)
+        return self.fh.write(data)
+
+
 def write_segments(ledger: Ledger, spill: OriginSpill, seq: int, year: int, on_part=None):
     """Write spill as gzip parts (.part). Returns [{path, part_path, origin, records, bytes, sha256}]: path is the
     raw-relative '/' text the manifest holds, part_path the Path of the .part file.
@@ -351,9 +338,8 @@ def write_segments(ledger: Ledger, spill: OriginSpill, seq: int, year: int, on_p
     d.mkdir(parents=True, exist_ok=True)
     infos = []
     part = -1
-    gz = raw = None
+    gz = raw = tee = None
     used = 0
-    n = 0
 
     def close():
         nonlocal gz, raw
@@ -363,20 +349,21 @@ def write_segments(ledger: Ledger, spill: OriginSpill, seq: int, year: int, on_p
         raw.flush()
         os.fsync(raw.fileno())
         raw.close()
+        infos[-1].update(bytes=tee.size, sha256=tee.sha.hexdigest())
         gz = raw = None
 
     def open_next():
-        nonlocal gz, raw, part, used, n
+        nonlocal gz, raw, tee, part, used
         part += 1
         used = 0
-        n = 0
         name = f"seg-{seq:08d}-{spill.origin}-{part:03d}.jsonl.gz"
         rel = f"ledger/{spill.origin}/{year:04d}/{name}"
         pp = d / (name + ".part")
         if on_part is not None:
             on_part(rel + ".part")
         raw = pp.open("wb")
-        gz = gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=6, mtime=0)
+        tee = _Tee(raw)
+        gz = gzip.GzipFile(filename="", mode="wb", fileobj=tee, compresslevel=6, mtime=0)
         infos.append({"path": rel, "part_path": pp, "origin": spill.origin, "records": 0})
 
     open_next()
@@ -391,6 +378,6 @@ def write_segments(ledger: Ledger, spill: OriginSpill, seq: int, year: int, on_p
         infos[-1]["records"] += 1
     close()
     for info in infos:
-        info["bytes"] = info["part_path"].stat().st_size
-        info["sha256"] = fsio.sha256_file(info["part_path"])
+        if info["part_path"].stat().st_size != info["bytes"]:      # the file is not the bytes that were hashed
+            raise OSError("segment size")
     return infos

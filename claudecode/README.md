@@ -23,7 +23,7 @@ Paths are relative to `cc_claude_dir`:
 | source | container id | kind |
 |---|---|---|
 | `projects/<project>/<sessionId>.jsonl` | `<sessionId>` | `session` |
-| `projects/<project>/<sessionId>/subagents/<stem>.jsonl` (with `<stem>.meta.json` beside it) | `<sessionId>.<stem>` | `subagent` |
+| `projects/<project>/<sessionId>/subagents/<stem>.jsonl` (a `<stem>.meta.json` beside it is not read) | `<sessionId>.<stem>` | `subagent` |
 | `projects/<project>/<sessionId>/subagents/workflows/<run>/agent-*.jsonl` (Workflow agents, meta beside it; a resumed run's copy of the same agent shares its container, and `journal.jsonl` is not read) | `<sessionId>.<stem>` | `subagent` |
 | `history.jsonl` | `history` | `history` |
 
@@ -93,12 +93,11 @@ exports/<container id>/<YYYYMMDDTHHMMSSffffffZ>.json     immutable partitions, n
  "files": {"<source path relative to cc_claude_dir, posix>": {"size": 0, "mtime_ns": 0, "container": "<id>"}},
  "containers": {"<id>": {"id": "<id>", "kind": "session|subagent|history", "session": "<sessionId or ''>",
                          "agent": "<stem or ''>", "project": "<projects/ folder name or ''>",
-                         "agent_type": "<meta agentType or ''>", "description": "<meta description or ''>",
                          "files": ["exports/<id>/<stamp>.json"]}}}
 ```
 
-A partition is `{"container": "<id>", "exportedAt": "<ISO now>", "rows": [<row>...], "rowCount": <len(rows)>}`,
-at most 10000 rows. A container's `files` list is in ascending (stamp) order without duplicates; a new partition's
+A partition is `{"container": "<id>", "rows": [<row>...], "rowCount": <len(rows)>}`, at most 10000 rows (an
+older fetch step also wrote `exportedAt`, and `agent_type` and `description` per container: they are ignored). A container's `files` list is in ascending (stamp) order without duplicates; a new partition's
 stamp is later than the container's last one. Within a container a `uuid` appears once: a run writes only rows
 whose `uuid` is not in the container's existing partitions. Rows are immutable once archived.
 

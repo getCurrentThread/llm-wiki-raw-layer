@@ -112,7 +112,7 @@ class TestSend(unittest.TestCase):
         if state is None:
             state = {"msg_id_next": 0x1200}
         try:
-            a = SimpleNamespace(template="t.json", state=os.path.join(state_dir, "s.json"), chat_id=0x10,
+            a = SimpleNamespace(template=os.path.join(state_dir, "t.json"), chat_id=0x10,
                                 message_file="m.txt", dry_run=dry_run)
             state_patches = [] if real_state else \
                 [mock.patch.object(admin, "read_state", lambda p: dict(state)),
@@ -143,7 +143,7 @@ class TestSend(unittest.TestCase):
 
     def test_outcome_after_the_marker(self):
         """After [CALLED] a failure may follow a write; only the target room's (0x10 = "16") WRITE response
-        decides sent or server_rejected, anything else is unconfirmed and claims no log_id."""
+        decides sent or server_rejected, anything else is unconfirmed."""
         def window(resp):
             return ["[READY]", "[CALLED]", "[OK]", "[WINDOW-END] " + resp]
         for lines, status, err, basis, code in (
@@ -160,29 +160,6 @@ class TestSend(unittest.TestCase):
                 self.assertEqual((body["status"], code_got), (status, code))
                 if status != "failed_after_write":
                     self.assertEqual((body["err_code"], body.get("outcome_basis")), (err, basis))
-                if status == "unconfirmed":
-                    self.assertNotIn("log_id", body)
-
-    def test_log_id_comes_exact_or_not_at_all(self):
-        big = str(2 ** 53 + 7)               # an exact 64-bit id, beyond a JS double's exact integers
-        for resp, extra in (
-                ('{"err": 0, "msg": "", "room": "16", "logId": "%s", "sendAt": "1762000000123"}' % big,
-                 {"log_id": big, "sent_at": "1762000000123"}),
-                ('{"err": 0, "msg": "", "room": "16", "sendAt": 1762000000123}',      # a plain int is fine
-                 {"sent_at": "1762000000123"}),
-                ('{"err": 0, "msg": "", "room": "16", "logId": "9007199254740992.5"}', {}),  # not exact
-                ('{"err": 0, "msg": "", "room": "16", "logId": 9007199254740992}', {}),      # a JS number
-                ('{"err": 0, "msg": "", "room": "17", "logId": "%s"}' % big, {}),    # another room's
-                ('{"err": 0, "msg": "", "room": "16", "logId": "-5", "sendAt": "0"}', {})):
-            with self.subTest(resp=resp):
-                body, code = self.run_send(["[READY]", "[CALLED]", "[OK]", "[WINDOW-END] " + resp])
-                if '"17"' in resp:                     # only another room answered: unknown, nothing claimed
-                    self.assertEqual((body["status"], code, "log_id" in body, "sent_at" in body),
-                                     ("unconfirmed", 1, False, False))
-                    continue
-                self.assertEqual((code, body["status"]), (0, "sent"))
-                for key in ("log_id", "sent_at"):
-                    self.assertEqual(body.get(key), extra.get(key))   # absent fields stay absent keys
 
     def test_an_attach_or_load_error_may_follow_a_write(self):
         """script.load() runs the script up to the client's send call: a frida error there is not a refusal."""
@@ -202,7 +179,7 @@ class TestSend(unittest.TestCase):
         for content in (None, '{"msg_id_next": "5"}', "{not json"):   # the real reader: missing -> invalid -> {}
             with self.subTest(content=content), tempfile.TemporaryDirectory() as folder:
                 if content is not None:
-                    Path(folder, "s.json").write_text(content, encoding="utf-8")
+                    Path(folder, "state.json").write_text(content, encoding="utf-8")
                 with self.assertRaises(FetchError) as cm:
                     self.run_send(["[READY]"], state_dir=folder, real_state=True)
                 self.assertEqual(cm.exception.category, "bad_state")
@@ -270,7 +247,7 @@ class TestListen(unittest.TestCase):
                 mock.patch.object(admin, "_teardown", lambda s, sc: None), \
                 mock.patch.object(admin, "time", clock or self.Clock()), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out:
-            a = SimpleNamespace(template="t.json", state=os.path.join(folder, "s.json"),
+            a = SimpleNamespace(template=os.path.join(folder, "t.json"),
                                 prefix="!!", lifetime=lifetime)
             body, code = admin.cmd_listen(a)
         return body, code, out.getvalue(), script
@@ -391,6 +368,18 @@ class TestClient(unittest.TestCase):
                     with self.assertRaises(FetchError) as cm:
                         admin.client_pid()
                     self.assertEqual(cm.exception.category, result)
+
+    def test_a_template_under_an_archive_or_raw_folder_is_unsafe(self):
+        from rawlayer.capture import paths, precheck
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(paths, "DATA_PARENT", Path(folder)), \
+                mock.patch.object(precheck, "check"):
+            good = Path(folder) / "raw" / "kakaotalk" / "t.json"
+            self.assertEqual(admin.data_path(str(good)), good)
+            for rel in ("raw/kakaotalk/archive/t.json", "raw/kakaotalk/raw/t.json", "t.json"):
+                with self.subTest(rel=rel):
+                    with self.assertRaises(FetchError) as cm:
+                        admin.data_path(str(Path(folder) / rel) if "/" in rel else rel)
+                    self.assertEqual(cm.exception.category, "unsafe_path")
 
 
 if __name__ == "__main__":

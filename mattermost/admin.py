@@ -204,16 +204,26 @@ def outside_team(client, team_id, users):
     return out
 
 
-def hooks_of(client, team_id, channel_id):
-    out, page = [], 0
-    while True:
-        rows = client.request("GET", "/hooks/incoming", {"team_id": team_id, "page": page, "per_page": PER_PAGE})
-        if not isinstance(rows, list):
-            bad("bad_response")
-        out += [h for h in rows if isinstance(h, dict) and h.get("channel_id") == channel_id and not h.get("delete_at")]
-        if len(rows) < PER_PAGE:
-            return out
-        page += 1
+def hook_lister(client, team_id):
+    """hooks_of(channel_id): a channel's live incoming hooks, from the team's hook list read once per run (on first
+    use; a failed read is tried again on the next use)."""
+    team = []
+
+    def hooks_of(channel_id):
+        if not team:
+            out, page = [], 0
+            while True:
+                rows = client.request("GET", "/hooks/incoming", {"team_id": team_id, "page": page,
+                                                                 "per_page": PER_PAGE})
+                if not isinstance(rows, list):
+                    bad("bad_response")
+                out += [h for h in rows if isinstance(h, dict) and not h.get("delete_at")]
+                if len(rows) < PER_PAGE:
+                    break
+                page += 1
+            team.append(out)
+        return [h for h in team[0] if h.get("channel_id") == channel_id]
+    return hooks_of
 
 
 def members_of(client, channel_id):
@@ -269,7 +279,7 @@ def cmd_plan(a):
                   unknown_users=len(unknown), not_in_team=len(missing))
 
 
-def apply_item(client, team_id, me, users, c, entry, st):
+def apply_item(client, team_id, me, users, c, entry, st, hooks_of):
     """Ensure one channel; `entry` (the RESULT row) is filled as soon as each id is known. Returns the status."""
     ch, changed = channel_by_name(client, team_id, c["name"]), False
     if ch is None:
@@ -288,14 +298,15 @@ def apply_item(client, team_id, me, users, c, entry, st):
     if patch:
         client.write("PUT", f"/channels/{cid}/patch", patch)
         changed = True
-    for name in c["members"]:
-        uid = users[name]
-        if uid != me and client.find(f"/channels/{cid}/members/{uid}") is None:
+    others = [uid for uid in (users[name] for name in c["members"]) if uid != me]
+    present = members_of(client, cid) if others else ()     # one read per channel, not one per member
+    for uid in others:
+        if uid not in present:
             client.write("POST", f"/channels/{cid}/members", {"user_id": uid})
             st["members_added"] += 1
             changed = True
     if "webhook" in c:
-        hooks = hooks_of(client, team_id, cid)
+        hooks = hooks_of(cid)
         if len(hooks) > 1:
             bad("several_hooks")
         if hooks and not hooks[0].get("channel_locked"):
@@ -326,11 +337,12 @@ def cmd_apply(a):
     res.update(team_id=team_id)
     rows = res.setdefault("channels", {})
     items, st = {}, {"created": 0, "members_added": 0, "hooks_created": 0}
+    hooks_of = hook_lister(client, team_id)     # a hook this run creates belongs to its own channel only
     try:
         for key, c in channels.items():
             entry, before = {}, st["created"]
             try:
-                status = apply_item(client, team_id, client.user_id, users, c, entry, st)
+                status = apply_item(client, team_id, client.user_id, users, c, entry, st, hooks_of)
                 items[key] = "created" if st["created"] > before else status
             except FetchError as e:
                 if e.category == "auth_required":
@@ -354,6 +366,7 @@ def cmd_verify(a):
     users, _unknown = lookup_users(client, channels)
     res = read_result(out)
     items, problems = {}, {}
+    hooks_of = hook_lister(client, team_id)
     for key, c in channels.items():
         found, row = [], res.get("channels", {}).get(key)
         ch = channel_by_name(client, team_id, c["name"])
@@ -371,7 +384,7 @@ def cmd_verify(a):
             elif members_of(client, ch["id"]) != want:
                 found.append("members")
             if "webhook" in c:
-                hooks = hooks_of(client, team_id, ch["id"])
+                hooks = hooks_of(ch["id"])
                 if len(hooks) != 1:
                     found.append("hook_count")
                 else:

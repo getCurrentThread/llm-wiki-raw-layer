@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 from contextlib import closing
 from rawlayer.search import fts, index
-from claudecode.search import SPEC, DRIVER, ClaudeCodeApplier, add_arguments
+from claudecode.search import SPEC, DRIVER, ClaudeCodeApplier
 from .fixtures import Fixture, CID, MID, row
 from tests.core import appfix as h
 
@@ -67,6 +67,9 @@ class SearchTests(unittest.TestCase):
                                   ts="2024-10-01T00:00:01Z")]],
                      "other": [[row("other", session="other")]]})
         result = self.query("--session", CID, "--limit", "1")
+        note = "query and selection filters are not applied to --session"
+        self.assertNotIn(note, result.get("notes") or [])
+        self.assertIn(note, self.query("--session", CID, "--project", "x").get("notes") or [])    # an own filter too
         self.assertEqual(result["mode"], "session")
         self.assertEqual(result["total"], 3)
         self.assertEqual([r["key"] for r in result["rows"]],
@@ -138,7 +141,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(DRIVER.chunk_units(con, CID)[1], [])
         self.assertEqual(con.execute("SELECT count(*) FROM sessions").fetchone()[0], 0)
         parser = index.Parser()
-        add_arguments(parser)
+        DRIVER.add_arguments(parser)
         for flags, expected in (([], 0), (["--include-deleted"], 1)):
             args = parser.parse_args(["--config", str(self.fx.config_path), "--role", "user", *flags])
             body, params = DRIVER.body(fts.build_fts_query("deployment"), DRIVER.filters(args, index.parse_tz("+00:00")))

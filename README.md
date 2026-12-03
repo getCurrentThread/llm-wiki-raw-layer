@@ -94,7 +94,6 @@ Every data root has the same layout:
   raw/ledger/<origin>/<YYYY>/    committed records, as gzipped JSONL segments
   raw/manifests/                 one manifest per capture commit
   raw/.state/state.sqlite        capture's fold of the ledger
-  raw/log.md                     one line per committed capture
   index/<app>.sqlite             the search index (<app>.vec.sqlite: the optional dense sidecar, llm.md 12)
   reports/task.log               the step log of `capture` (llm.md section 3)
 ```
@@ -116,7 +115,7 @@ and `setup`, not as commands of their own.
 | `embed <app> [--config CFG] [--model M] [--dims N] [--url U] [--limit N] [--dry-run] [--rebuild]` | build or refresh the optional dense sidecar that `search --hybrid` reads; needs Ollama on a loopback address and sqlite-vec's windows-x86_64 build (llm.md 12) |
 | `check [<app>] [--config CFG] [--rebuild-state] [--traceback]` | validate settings, app contracts and collisions; with an app, load its config and verify the ledger's hash chain and segments and the folded state against the ledger; `--rebuild-state` rebuilds the state from the ledger |
 | `test [core\|<app> ...] [-k PATTERN] [-v] [-f]` | run core and app suites, each in its own process; defaults to all suites |
-| `schedule install\|status\|run\|remove [<app>] [--config CFG] [--python EXE] [--run-now\|--dry-run]` | register, inspect, start once or unregister the app's Windows task; status compares the registered definition, reports the last result and the task log, and returns 3 when attention is needed |
+| `schedule install\|status\|run\|remove [<app>] [--config CFG] [--python EXE] [--dry-run]` | register, inspect, start once or unregister the app's Windows task; status compares the registered definition, reports the last result and the task log, and returns 3 when attention is needed |
 
 `setup` creates a protected data parent when missing; it checks an existing parent's permissions and Windows
 Search exclusion rather than changing them. It names the source placeholders it could not resolve: fill them in
@@ -135,7 +134,9 @@ a row is and where its labels come from; AGENTS.md says how to search. How the i
 (incremental, rebuilt, crash-safe, one writer) is `rawlayer/search/index.py`'s header, and how text matches (Korean
 as a substring, the n-gram rules and why each exists) is `rawlayer/search/fts.py`'s, checked against an independent
 model by a property test in `tests/core/test_fts.py`. `--json` prints one envelope: the query as given and as run,
-`total`, `rows` and `index{seq, ledger_seq, stale}`, plus `page` when browsing; large ids are strings. Output
+`total`, `rows`, `index{seq, ledger_seq, stale}` and `notes` (what a text search prints as `# note:` lines on
+stderr), plus `page` when browsing; large ids are strings. A search that fails prints `{"error", "message", "rc"}`
+there instead, next to its stderr line and exit code, so stdout always parses. Output
 is not masked: whoever uses it applies their own privacy rules (AGENTS.md).
 
 ## Scheduled tasks

@@ -15,8 +15,7 @@ from pathlib import Path
 import json
 from rawlayer.capture import canon, fsio
 from rawlayer.capture.model import Container, ContainerError, Obs
-from rawlayer.capture.multiver import OriginRead
-from rawlayer.capture.origins import Guard, MultiVersionMixin, Origin, PendingAbsentMixin, Unstable
+from rawlayer.capture.origins import Guard, MultiVersionMixin, Origin, OriginRead, PendingAbsentMixin, Unstable
 
 
 def resolve(cfg):
@@ -101,7 +100,6 @@ def read_versions(origin, root, denylist):
     for i, name in enumerate(sorted(listed)):
         rel = "m/" + name + ".jsonl"
         sid = canon.source_id(rel)
-        rd.srcmap[sid] = rel
         path = root / (name + ".jsonl")
         if not path.exists():
             rd.containers[sid] = {"status": "missing"}
@@ -137,9 +135,6 @@ class ToyA(Origin):
     def estimate_peak(self, inputs):
         root = inputs.toy_a
         return sum(fsio.size(p) for p in root.iterdir()) if root.is_dir() else 0
-
-    def requires_system(self, cfg):
-        return cfg.toy_system
 
 
 class ToyB(PendingAbsentMixin, Origin):

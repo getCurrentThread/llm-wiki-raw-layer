@@ -8,6 +8,7 @@ errors, the tokenizer and query compiler) are tested in tests/core. All data is 
 import json
 import sqlite3
 import unittest
+from collections import Counter
 from pathlib import Path
 
 from rawlayer.capture import fsio
@@ -93,10 +94,15 @@ class Scenario(unittest.TestCase):
         cls.sc = L.MatterScenario()
         cls.cfg, cls.dr = cls.sc.config, cls.sc.data_root
         cls.clones = []
-        for _rnd in (1, 2, 3):
+        for rnd in (1, 2, 3):
             assert cls.sc.next_round() == 0
             rc, out, err = rs("index", "--config", cls.cfg, "--source", "mattermost", "--json")
             assert rc == 0, err
+            if rnd == 2:                # cd's rename, read before round 3's user rename relabels the same post
+                con = ro(cls.dr)
+                cls.cd_round2 = [tuple(r) for r in con.execute("SELECT DISTINCT channel, team FROM matter "
+                                                               "WHERE channel_id='cd'")]
+                con.close()
         cls.dump3 = dump(cls.dr)
 
     @classmethod
@@ -165,6 +171,7 @@ class TestBuild(Scenario):
             users = {r["user_id"]: r for r in con.execute("SELECT * FROM users")}
         finally:
             con.close()
+        self.assertEqual(self.cd_round2, [("webXdev 잡담", "team-a")])      # in the round that renamed the channel
         self.assertEqual(sorted(chans), ["ca", "cb", "cc", "cd"])
         ca = chans["ca"]
         self.assertEqual((ca["label"], ca["name"], ca["team"], ca["ch_type"], ca["n"], ca["senders"], ca["n_deleted"],
@@ -493,7 +500,7 @@ class TestApplier(unittest.TestCase):
         self.assertEqual(pt({"message": "", "_files": [{"name": "slim.txt"}, {"name": ""}]}), ("slim.txt", "files"))
         self.assertEqual(pt({"metadata": {"files": [{"name": "a.png"}, {"name": "b.png"}]}}), ("a.png b.png", "files"))
         self.assertEqual(pt({"props": [], "metadata": "x"}), ("", ""))
-        c = matter.Counter()
+        c = Counter()
         self.assertEqual(pt({"message": ["x"]}, c), ("", ""))
         self.assertEqual(c["body_other"], 1)
 

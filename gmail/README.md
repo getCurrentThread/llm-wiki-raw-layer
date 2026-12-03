@@ -63,15 +63,15 @@ archive/
 ```
 
 The manifest and archive are private inputs, separate from the core's public capture manifests. The archive
-manifest holds only file paths, generation and account binding hash; no
-address, subject or label name is written there. Example (invented IDs and content):
+manifest holds only file paths and generation (the account binding hash is `_collector_identity.json`); no
+address, subject or label name is written there. Keys an older fetch step wrote are kept and ignored. Example
+(invented IDs and content):
 
 ```json
 {
   "version": 1, "generation": "0123456789abcdef0123456789abcdef",
   "files": ["exports/20241001T000000000000Z.json"],
-  "state_files": ["state/ab.json"],
-  "binding_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  "state_files": ["state/ab.json"]
 }
 ```
 

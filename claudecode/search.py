@@ -3,7 +3,6 @@ from rawlayer.search import driver as drv, fts, index
 from rawlayer.capture.canon import iso_ms, str_key as cc_id
 
 NAME = "claudecode"
-HELP = "search Claude Code prompts, replies and tool calls"
 ORIGIN = "cc_archive"
 SCHEMA = """
 CREATE TABLE msgs(
@@ -106,10 +105,7 @@ class Filters(drv.Filters):
     def __init__(self, a, tz):
         super().__init__(a, tz)
         self.selector |= bool(a.project or a.role)
-        if a.project:
-            clauses = [index.like("t.project", value) for value in a.project]
-            self.where.append("(" + " OR ".join(sql for sql, _ in clauses) + ")")
-            self.params += [p for _, ps in clauses for p in ps]
+        self.like_any(self.where, self.params, "t.project", a.project)
         if a.role:
             self.where.append("t.role=?")
             self.params.append(a.role)
@@ -131,30 +127,13 @@ class ClaudeCodeSearch(drv.SearchDriver):
     sender_help, cursor_form = "substring of the role: user, assistant or prompt", "ts_ms.sid.container"
     list_flag, in_page_key, page_group = "list_sessions", "sessions_in_page", "session_id"
     hits_noun, browse_hint, Filters = "messages", "give a query or --project/--role/--sender/--since/--until", Filters
-    key_col, container_col, context_col = "key", "session_id", "session_id"
+    key_col, container_col, context_col, text_col = "key", "session_id", "session_id", "search_text"
 
     def arguments(self, p):
         p.add_argument("--project", action="append", default=[], help="substring of the working folder")
         p.add_argument("--role", choices=("user", "assistant", "prompt"))
         p.add_argument("--session", metavar="ID", help="show the whole session, including subagents, in order")
         p.add_argument("--list-sessions", action="store_true")
-
-    def body(self, q, flt, extra_where=(), extra_params=()):
-        # Literal verification must see the same tool summaries as the n-gram index.
-        if q is None:
-            frm, where, params = f"{self.table} t", [], []
-        else:
-            frm, where, params = fts.sql_parts(q, self.table, self.fts_table, text_col="search_text")
-        where = list(where) + flt.where + list(extra_where)
-        return f"FROM {frm} WHERE " + (" AND ".join(where) or "1"), list(params) + flt.params + list(extra_params)
-
-    def rows_by_key(self, con, keys, q, flt):
-        keys, out = list(keys), {}
-        for i in range(0, len(keys), 400):
-            kw, kp = self.key_where(keys[i:i + 400])
-            body, ps = self.body(q._replace(fts="", verify=[], weak=[]), flt, [kw], kp)
-            out.update((r["key"], r) for r in con.execute(f"SELECT t.* {body}", ps))
-        return out
 
     def chunk_units(self, con, container):
         rows = con.execute("SELECT * FROM msgs WHERE session_id=? AND held=1 AND (message!='' OR tools!='') "
@@ -195,19 +174,10 @@ class ClaudeCodeSearch(drv.SearchDriver):
                            (a.session,)).fetchall()
         if not rows:
             raise index.UsageError("session not in Claude Code index")
-        if query or a.project or a.role or a.sender or a.since or a.until or a.before or a.after or a.mode != "hits":
-            index.note("query and selection filters are not applied to --session")
+        self.unit_note(a, query, "--session", ("project", "role"))
         return {"mode": "session", "session_id": a.session, "total": len(rows),
                 "rows": [self.hit(r, tz, [], a.width) for r in rows]}
 
 
 
 DRIVER = ClaudeCodeSearch(SPEC)
-
-
-def add_arguments(p):
-    DRIVER.add_arguments(p)
-
-
-def run(a):
-    return DRIVER.run(a)

@@ -1,14 +1,11 @@
 # -*- coding: utf-8 -*-
 """The capture command: lock -> sweep -> recover -> preconditions -> read+diff -> commit (SPEC 9.1).
 
-main(): the capture-side steps, run in-process by `manage.py capture` (capture) and `manage.py check` (replay
-[--check]); not a command surface of their own:
-  <step> --config <path> [--origins a,b]   (SPEC 13)
-
-step = capture | replay [--check]. --origins defaults to every
-origin of the app. A data root whose ledger belongs to another app is refused (ledger.foreign_origins). Exit codes:
-0 ok, 3 suspect, 75 busy or skipped, 2 refused, 1 error."""
-import argparse
+main(command, config, origins=None, check=False): the capture-side steps, run in-process by `manage.py capture`
+(capture) and `manage.py check` (replay, with check=True unless it rebuilds); not a command surface of their own
+(SPEC 13). origins is --origins as given (comma-separated); None is every origin of the app. A data root whose
+ledger belongs to another app is refused (ledger.foreign_origins). Exit codes: 0 ok, 3 suspect, 75 busy or skipped,
+2 refused, 1 error."""
 import datetime as _dt
 import hashlib
 import json
@@ -24,9 +21,10 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from .. import registry
-from . import engine, fsio, paths, publicout, state
+from . import fsio, paths, publicout, state
 from .config import Config, ConfigError, InputSet
-from .ledger import Ledger, LedgerCorrupt, foreign_origins, log_capture, write_segments
+from .ledger import Ledger, LedgerCorrupt, foreign_origins, write_segments
+from .origins import origin_manifest
 from .publicout import lit
 
 HARD_FLOOR = 10 * 1024 ** 3
@@ -99,17 +97,18 @@ def repo_info():
     another user unless safe.directory names its work tree; if git still fails, HEAD is read from .git directly
     and dirty is reported as true
     (unknown is never reported as clean). --no-optional-locks: `status` must not refresh the index (a write
-    outside the data root, and as SYSTEM a SYSTEM-owned index.lock in the user's repo)."""
+    outside the data root, and as SYSTEM a SYSTEM-owned index.lock in the user's repo). One `status` gives both:
+    --branch adds the "# branch.oid <sha>" header, and every line that is not a "#" header is a change."""
     repo = paths.REPO
     top = work_tree(repo) or repo
     git = ["git", "--no-optional-locks", "-c", "safe.directory=" + str(top).replace("\\", "/"), "-C", str(repo)]
     try:
-        h = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True, timeout=60)
-        st = subprocess.run(git + ["status", "--porcelain", "--", *code_paths()], capture_output=True, text=True,
-                            timeout=60)
-        head = h.stdout.strip()
-        if h.returncode == 0 and st.returncode == 0 and _SHA.fullmatch(head):
-            return head, bool(st.stdout.strip())
+        st = subprocess.run(git + ["status", "--porcelain=v2", "--branch", "--", *code_paths()],
+                            capture_output=True, text=True, timeout=60)
+        lines = st.stdout.splitlines()
+        head = next((ln[len("# branch.oid "):] for ln in lines if ln.startswith("# branch.oid ")), "")
+        if st.returncode == 0 and _SHA.fullmatch(head):
+            return head, any(not ln.startswith("#") for ln in lines)
     except (OSError, subprocess.SubprocessError):
         pass
     return _head_from_files(repo), True
@@ -248,8 +247,6 @@ def capture(cfg, origins, skip_precheck=False):
     try:
         if not skip_precheck:
             precheck.check(cfg.data_root)              # step 4
-        if any(o.requires_system(cfg) for o in selected(origins)) and not is_system():
-            raise ConfigError("an origin is read as SYSTEM only")   # SPEC 10.2 / 16
         run = new_run_id()
         run_start = time.time()
         work = Path(ledger.work_root, run)
@@ -284,7 +281,7 @@ def capture(cfg, origins, skip_precheck=False):
             "impl": {"name": cfg.impl, "git_head": head, "dirty": dirty,
                      "python": sys.version.split()[0], "pycryptodome": pycryptodome_version()},
             "segments": [],
-            "origins": {o: engine.origin_manifest(r) for o, r in oruns.items()},
+            "origins": {o: origin_manifest(r) for o, r in oruns.items()},
         }
         commit(ctx, oruns, manifest)
         total_put = sum(r.counts.get("put", 0) for r in oruns.values())
@@ -298,7 +295,7 @@ def capture(cfg, origins, skip_precheck=False):
         if suspect:
             return EXIT_SUSPECT
         # an origin that could not be read was skipped this run (SPEC 13: 75 = skipped)
-        return EXIT_BUSY if any(engine.not_read(r) for r in oruns.values()) else EXIT_OK
+        return EXIT_BUSY if any(r.spec.blocks_run(r) for r in oruns.values()) else EXIT_OK
     finally:
         fsio.clear_dir(ledger.work_root)
         con.close()
@@ -355,55 +352,24 @@ def commit(ctx, oruns, manifest):
         _step("finalize_one")
     state.apply_manifest(ctx.state, ledger, json.loads(data))
     _step("state")
-    update_srcmap(ledger, oruns)
-    log_capture(ledger, manifest)
-    _step("log")
     fsio.remove_file(ledger.inflight)
 
 
-def update_srcmap(ledger, oruns):
-    """Flat {source_id: relpath} (SPEC 3), private to .state (relpaths of MM files carry display names).
-    A source_id is sha256(relpath)[:12], so one relpath has one id whichever origin saw it."""
-    path = Path(ledger.state_dir, "srcmap.json")
+def main(command, config, origins=None, check=False):
     try:
-        with path.open(encoding="utf-8") as fh:
-            old = json.load(fh)
-    except (OSError, ValueError):
-        old = {}
-    m = {k: v for k, v in old.items() if isinstance(v, str)} if isinstance(old, dict) else {}
-    for _o, r in sorted(oruns.items()):
-        m.update(r.srcmap)
-    fsio.atomic_write(path, json.dumps(m, ensure_ascii=False, sort_keys=True).encode("utf-8"))
-
-
-COMMANDS = ("capture", "replay")
-
-
-def _parser():
-    ap = argparse.ArgumentParser(prog="manage.py")
-    ap.add_argument("command", choices=COMMANDS)
-    ap.add_argument("--config", required=True)
-    ap.add_argument("--origins", default=None, help="comma-separated (default: every installed origin)")
-    ap.add_argument("--check", action="store_true")
-    return ap
-
-
-def main(argv=None):
-    a = _parser().parse_args(argv)
-    try:
-        cfg = Config(a.config)
+        cfg = Config(config)
         installed = registry.origin_order()
-        origins = list(installed) if a.origins is None else [o for o in a.origins.split(",") if o]
+        origins = list(installed) if origins is None else [o for o in origins.split(",") if o]
         if any(o not in installed for o in origins):
             raise ConfigError("unknown origin")
         if not origins:
             raise ConfigError("the app has no origin")
         if foreign_origins(cfg.raw):
             raise ConfigError("ledger belongs to another app")
-        if a.command == "capture":
+        if command == "capture":
             return capture(cfg, origins)
-        if a.command == "replay":
-            return replay(cfg, a.check)
+        if command == "replay":
+            return replay(cfg, check)
     except ConfigError:
         publicout.say(lit("refused: precondition or configuration"))
         return EXIT_CFG

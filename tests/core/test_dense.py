@@ -292,7 +292,9 @@ class HybridEndToEnd(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertEqual(DRIVER.run(parser().parse_args(["--config", str(self.cfg), "--json", *argv])), 0)
-        return json.loads(out.getvalue()), err.getvalue()
+        self.assertEqual(err.getvalue(), "")                # --json: stdout is one object, the notes in it
+        env = json.loads(out.getvalue())
+        return env, " | ".join(env["notes"])
 
     def side(self, sql, params=()):
         with contextlib.closing(sqlite3.connect(dense.sidecar_path(self.root, "dt"))) as con:
@@ -325,13 +327,13 @@ class HybridEndToEnd(unittest.TestCase):
     def test_stale_only_when_rows_changed(self):
         self.embed()
         change(self.root, "UPDATE rows SET seq=seq WHERE 0", (), 5)            # the ledger moved, no row did
-        env, err = self.search("회의 일정", "--hybrid")
+        env, notes = self.search("회의 일정", "--hybrid")
         self.assertEqual((env["hybrid"]["vec_seq"], env["index"]["seq"], env["hybrid"]["stale"]), (1, 5, False))
-        self.assertNotIn("behind the index", err)
+        self.assertNotIn("behind the index", notes)
         change(self.root, "UPDATE rows SET message=?, ng=?, seq=6 WHERE key='b2'", ("장애 원인은 메모리", fts.ng_text("장애 원인은 메모리")), 6)
-        env, err = self.search("회의 일정", "--hybrid")
+        env, notes = self.search("회의 일정", "--hybrid")
         self.assertTrue(env["hybrid"]["stale"])
-        self.assertIn("behind the index", err)
+        self.assertIn("behind the index", notes)
         self.embed()
         self.assertFalse(self.search("회의 일정", "--hybrid")[0]["hybrid"]["stale"])
         with contextlib.closing(sqlite3.connect(dense.sidecar_path(self.root, "dt"))) as con:
@@ -363,10 +365,10 @@ class HybridEndToEnd(unittest.TestCase):
                 self.assertEqual((env["hybrid"]["retrievers"]["sem"], env["rows"]), (0, []))
 
     def test_hybrid_fuses_filters_and_falls_back(self):
-        env, err = self.search("회의 일정", "--hybrid")                   # no sidecar yet
+        env, notes = self.search("회의 일정", "--hybrid")                   # no sidecar yet
         self.assertFalse(env["hybrid"]["available"])
         self.assertIn("manage.py embed dt", env["hybrid"]["reason"])
-        self.assertIn("--hybrid unavailable", err)
+        self.assertIn("--hybrid unavailable", notes)
         self.assertEqual([r["key"] for r in env["rows"]], ["a1"])
         self.embed()
         env, _ = self.search("회의 일정", "--hybrid")
@@ -388,7 +390,7 @@ class HybridEndToEnd(unittest.TestCase):
         self.assertEqual((env["rows"][0]["key"], env["rows"][0]["sources"]), ("a2", {"kw": None, "sem": 1}))
         self.assertEqual([(c["key"], c["hit"]) for c in env["rows"][0]["context"]], [("a1", False), ("a2", True)])
         # no row holds both terms: the keyword list relaxes to either, as plain hits do
-        env, err = self.search("회의 장애", "--hybrid")
+        env, notes = self.search("회의 장애", "--hybrid")
         self.assertEqual((env["total"], env["relaxed"]), (3, True))
         kw = [r for r in env["rows"] if r["sources"]["kw"]]
         self.assertEqual(len(kw), 2)                                        # b1 and b2 share a chunk: one unit
@@ -397,7 +399,7 @@ class HybridEndToEnd(unittest.TestCase):
             s = r["sources"]
             rest = r["score"] - (1 - dense.CC_ALPHA) * dense.RELAXED_KW * (1 - (s["kw"] - 1) / dense.KW_N)
             self.assertTrue(-1e-6 <= rest <= dense.CC_ALPHA + 1e-6 if s["sem"] else abs(rest) < 1e-6, (s, rest))
-        self.assertIn("(relaxed)", err)
+        self.assertIn("(relaxed)", notes)
         # filters and exclusions reach the semantic side through the main index
         env, _ = self.search("회의일정 -점심", "--hybrid")
         self.assertNotIn("a2", {c["key"] for r in env["rows"] for c in r["context"]})
@@ -416,17 +418,17 @@ class HybridEndToEnd(unittest.TestCase):
         self.assertEqual([r["key"] for r in env["rows"]], ["a3"])
 
     def test_a_window_holds_terms_no_single_row_holds(self):
-        env, err = self.search("회의 메뉴", "--hybrid")                     # no sidecar: relaxed hits, as before
+        env, notes = self.search("회의 메뉴", "--hybrid")                     # no sidecar: relaxed hits, as before
         self.assertEqual((env["relaxed"], env["window"]), (True, False))
         self.embed()
-        env, err = self.search("회의 메뉴")                                 # plain hits never pair rows
+        env, notes = self.search("회의 메뉴")                                 # plain hits never pair rows
         self.assertEqual((env["relaxed"], env["window"]), (True, False))
-        env, err = self.search("회의 메뉴", "--hybrid")                     # a1 and a2 share room A's first chunk
+        env, notes = self.search("회의 메뉴", "--hybrid")                     # a1 and a2 share room A's first chunk
         self.assertEqual((env["total"], env["relaxed"], env["window"]), (1, False, True))
         top = env["rows"][0]
         self.assertEqual((top["key"], top["sources"]["kw"]), ("a1", 1))
         self.assertGreaterEqual(top["score"], 1 - dense.CC_ALPHA)           # full keyword weight
-        self.assertIn("(window)", err)
+        self.assertIn("(window)", notes)
         for argv in (["회의 메뉴 -점심"], ["회의 메뉴", "--sender", "nobody"], ["회의 장애"], ["회의 OR 메뉴"],
                      ["회의 메뉴", "--literal"]):
             with self.subTest(argv=argv):                                   # an excluded or filtered row, two

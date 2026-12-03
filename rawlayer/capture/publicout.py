@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""The only writer of the capture pipeline's public outputs (SPEC 11): manifests, log.md and console lines.
+"""The only writer of the capture pipeline's public outputs (SPEC 11): manifests and console lines.
 
 Allowed leaves: int, bool, None, finite float, and strings that fully match one of the patterns
 below. Bare words must be code literals registered with words(); a string that came from data is
@@ -12,9 +12,7 @@ registry (install()); the first check loads it.
 """
 import json
 import math
-import os
 import re
-from pathlib import Path
 
 _VOCAB = set()
 _APP_WORDS = frozenset()
@@ -124,7 +122,7 @@ def cell(v) -> str:
 
 
 def _kw(k):
-    """A keyword argument name of say()/append_line(): an identifier written in this package's source
+    """A keyword argument name of say(): an identifier written in this package's source
     (tests/core/test_literals.py checks no call site passes **mapping)."""
     if not _WORD.fullmatch(k):
         raise LeakError("keyword shape")
@@ -136,15 +134,6 @@ def say(*parts, **kv):
     out = [cell(x) for x in parts] + [f"{_kw(k)}={cell(v)}" for k, v in kv.items()]
     line = " ".join(out)
     print(line, flush=True)
-
-
-def append_line(path, *parts, **kv):
-    out = [cell(x) for x in parts] + [f"{_kw(k)}={cell(v)}" for k, v in kv.items()]
-    data = (" ".join(out) + "\n").encode("ascii")
-    with Path(path).open("ab") as fh:
-        fh.write(data)
-        fh.flush()
-        os.fsync(fh.fileno())
 
 
 # Vocabulary of the core (the apps add theirs through the registry).

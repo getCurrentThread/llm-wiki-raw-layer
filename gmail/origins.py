@@ -90,8 +90,6 @@ def containers(root, origin="gm_archive"):
                 path = root / rel
                 if not path.resolve().is_relative_to(root.resolve()):
                     raise ValueError("path")
-                if fsio.read_shared(manifest) != before:
-                    raise ValueError("unstable")
                 data = fsio.read_shared(path)
                 c.asof_s = fsio.mtime_s(path)
                 obs = []
@@ -129,6 +127,7 @@ def containers(root, origin="gm_archive"):
                                 raise ValueError("label")
                             native, kind = {k: value[k] for k in ("id", "name", "type", "_removedAt") if k in value}, "label"
                         obs.append(Obs(kind, f"gm:{kind}:{ident}", native, {}, src_asof_s=c.asof_s))
+                # one check, after the data: a fetch that ran at any time since `before` was read is caught here
                 if fsio.read_shared(manifest) != before:
                     raise ValueError("unstable")
                 if folder == "exports":

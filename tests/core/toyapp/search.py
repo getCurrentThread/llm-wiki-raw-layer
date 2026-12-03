@@ -9,7 +9,6 @@ from rawlayer.search import fts
 from rawlayer.search.index import UsageError
 
 NAME = "toy"
-HELP = "search the toy index"
 ORIGINS = ("toy_a", "toy_b", "toy_m")
 OPS = ("put", "absent", "purged")
 

@@ -7,8 +7,7 @@ from pathlib import Path
 from appkit.archive import strict_json
 from rawlayer.capture import canon, fsio
 from rawlayer.capture.model import Obs
-from rawlayer.capture.multiver import OriginRead
-from rawlayer.capture.origins import Unstable
+from rawlayer.capture.origins import OriginRead, Unstable
 from rawlayer.capture.canon import iso_ms, str_key as cc_id
 from appkit.archive import ArchiveOrigin
 from rawlayer.capture.origins import MultiVersionMixin
@@ -37,7 +36,6 @@ def read_once(root, denylist, origin):
 
     def container(rel, status="ok", path=None):
         sid = canon.source_id(rel)
-        rd.srcmap[sid] = rel
         rd.containers[sid] = {"status": status}
         if status == "ok":
             rd.asof[sid] = fsio.mtime_s(path or manifest)

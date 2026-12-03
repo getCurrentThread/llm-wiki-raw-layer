@@ -13,6 +13,9 @@ Apps here: {{APPS}}.
   `{{RUN}} search <app> ... --json`
   Its `--help` (`search <app> --help`) documents an app's modes, filters and query language: trust it over memory
   and over this file.
+- Stdout is always one JSON object, so never add `2>&1`. Check the exit code first: 0 is a result (zero hits
+  included, its remarks in `notes`); any other code (2 usage or no index, 75 busy, 1 error) comes with
+  `{"error", "message", "rc"}`: fix the command from `message` instead of reading it as a result.
 - Turn the request into terms yourself. Korean particles and common endings are stripped automatically (송금을 →
   송금, 회의에서 → 회의, 보냈다 → 보냈 OR 보내): the envelope's `normalized_query` shows what ran, and rows with
   the terms as typed come first. For a verb whose stem changes in other ways, still give both forms. Quote a term,
@@ -25,7 +28,7 @@ Apps here: {{APPS}}.
   conversation window or section around it. `window: true` means no single row held every term, so the keyword
   ranks went to stretches of one conversation or page whose rows hold them all between them: read the `context`.
   When `hybrid.available` is false the result is keyword hits only: say
-  so (and why) if it matters. `hybrid.stale: true` (a warning too) means rows changed since the embeddings were
+  so (and why) if it matters. `hybrid.stale: true` (a note too) means rows changed since the embeddings were
   made rank by keyword only. Never run `embed` unless the owner asks.
 - Zero hits: widen before concluding. A hits search that matches nothing retries with its terms OR-ed (quoted and
   one-character terms dropped) and says `relaxed: true` (those rows hold some of the terms, not all; counts never

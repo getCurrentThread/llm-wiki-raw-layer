@@ -225,9 +225,11 @@ class TestApply(Base):
         self.assertEqual((code, report["new"], report["exists"], report["items"]["team-01"]), (0, 2, 0, "new"))
         self.assertEqual((self.fake.writes, self.fake.channels), ([], {}))
 
+        self.fake.seen.clear()
         code, report = self.apply()
         self.assertEqual((code, report["created"], report["members_added"], report["hooks_created"], report["errors"]),
                          (0, 2, 4, 2, 0))
+        self.assertEqual(self.member_and_hook_gets(), (2, 1))   # one member list per channel, the hooks once a run
         self.assertEqual(report["items"], {"team-01": "created", "team-02": "created"})
         res = self.stored()
         for key in ("team-01", "team-02"):
@@ -240,6 +242,15 @@ class TestApply(Base):
             self.assertEqual(row["webhook_url"], f"{URL}/hooks/{row['hook_id']}")
         self.assertEqual(res["team_id"], TEAM)
         self.assertEqual(self.run_admin("plan", "--spec", self.spec())[1]["exists"], 2)
+        self.fake.seen.clear()
+        code, report = self.run_admin("verify", "--spec", self.spec(), "--out", str(self.result))
+        self.assertEqual((code, report["status"], self.member_and_hook_gets()), (0, "ok", (2, 1)))
+
+    def member_and_hook_gets(self):
+        """(channel member GETs, team hook list GETs) the fake saw."""
+        gets = [parse.urlsplit(r.full_url).path for r in self.fake.seen if r.get_method() == "GET"]
+        return (sum(p.startswith("/api/v4/channels/") and "/members" in p for p in gets),
+                gets.count("/api/v4/hooks/incoming"))
 
     def test_same_name_with_another_display_name_is_never_adopted(self):
         cid = self.fake.new("c")

@@ -368,7 +368,9 @@ class TestFiles(Base):
     def test_keeps_files_under_the_cap_and_captures_their_pointers(self):
         cid = self.srv.channel(1, posts=1)
         small, big, _gone = self.srv.upload(cid, 10), self.srv.upload(cid, 101), self.srv.upload(cid, 5, delete_at=1)
-        stats = self.sync(files_cap=100)
+        with patch.object(fetch, "_archived", wraps=fetch._archived) as walk:
+            stats = self.sync(files_cap=100)
+        self.assertEqual(walk.call_count, 1)                    # authors and kept files: one pass over the archive
         self.assertEqual((stats["files_stored"], stats["files_failed"], stats["errors"]), (1, 0, 0))
         self.assertEqual(self.file_calls(), [small])            # over the cap or deleted: never requested
         data = self.srv.files[small]

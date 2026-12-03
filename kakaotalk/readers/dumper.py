@@ -10,6 +10,7 @@ TABLE_KIND = {"chatLogs": "msg", "chatLogHistory": "hist", "chatLogMeta": "meta"
 KNOWN_TABLES = frozenset((
     "chatLogs", "chatLogHistory", "chatLogMeta", "chatLog_attachment", "chatLogDrafts", "chatLogOutdated",
     "chatLogTagMapping", "chatLogTagRevision", "chatLogMetaPendingRestoreRanges", "messages", "rooms", "cursors"))
+assert KNOWN_TABLES.issuperset(TABLE_KIND)      # iter_room_obs reads table_counts (keyed by table_label) by name
 
 
 def qi(name):
@@ -50,23 +51,25 @@ def make_row_native(cols, row, base, defaults):
     return out
 
 
-def iter_room_obs(con, chat_id, base_for, notes, asof_s, check_counts=True, names=None):
+def iter_room_obs(con, chat_id, base_for, notes, asof_s, names=None, counts=None):
     """Yield schema + row observations of one room DB. `base_for(schema_key)` returns the rev-1 column
     names (or None). `names`, when given ({str(authorId): account display name}, from the client's user
-    database), labels each message's sender. Raises ContainerError('error'|'unreadable', ...) when COUNT(*)
-    disagrees."""
+    database), labels each message's sender. `counts`, when given (table_counts of the same frozen
+    connection), is each table's expected row count; otherwise COUNT(*) runs just before the table's rows
+    are read. Raises ContainerError('count_mismatch', ...) when the rows read disagree with it."""
     tables = list_tables(con)
+    infos = {}
     for t in tables:
         if t not in TABLE_KIND:
             continue
-        info = table_info(con, t)
+        info = infos[t] = table_info(con, t)
         skey = f"kakao:{chat_id}@{t}"
         yield Obs("schema", skey, schema_native(t, info), {}, None, asof_s)
     for t in tables:
         kind = TABLE_KIND.get(t)
         if kind is None:
             continue
-        info = table_info(con, t)
+        info = infos[t]
         pk = [name for _cid, name, _ty, _nn, _d, p in sorted(info, key=lambda r: r[5]) if p > 0]
         if not pk:
             notes["no_pk"] += 1
@@ -74,7 +77,7 @@ def iter_room_obs(con, chat_id, base_for, notes, asof_s, check_counts=True, name
         defaults = {name: d for _cid, name, _ty, _nn, d, _p in info}
         base = base_for(f"kakao:{chat_id}@{t}")
         base = set(base) if base is not None else None
-        expected = con.execute(f"SELECT COUNT(*) FROM {qi(t)}").fetchone()[0]
+        expected = counts[t] if counts is not None else con.execute(f"SELECT COUNT(*) FROM {qi(t)}").fetchone()[0]
         cur = con.execute(f"SELECT * FROM {qi(t)} ORDER BY " + ", ".join(qi(c) for c in pk))
         cols = [d[0] for d in cur.description]
         idx = [cols.index(c) for c in pk]
@@ -98,7 +101,7 @@ def iter_room_obs(con, chat_id, base_for, notes, asof_s, check_counts=True, name
                     nm = names.get(canon.as_str(raw.get("authorId")))
                     derived = {"sender": nm} if isinstance(nm, str) and nm.strip() else {}
             yield Obs(kind, key, native, derived, ts, asof_s)
-        if check_counts and seen != expected:
+        if seen != expected:
             raise ContainerError("count_mismatch", "count_mismatch")
 
 

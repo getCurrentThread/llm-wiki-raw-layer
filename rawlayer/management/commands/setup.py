@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 from ... import conf, registry
+from ...capture import fsio
 from ..base import BaseCommand
 
 SYSTEM, ADMINISTRATORS = "S-1-5-18", "S-1-5-32-544"
@@ -44,11 +45,10 @@ def protect(folder):
     if os.name != "nt":
         Path(folder).chmod(0o700)
         return
-    from ... import schedule  # noqa: PLC0415
     sid = conf.profile_sid(getattr(conf.settings(), "HOME_DIR", None) or conf.user_home())
     if sid is None:
         raise OSError("the home's user profile was not found")
-    icacls = schedule.system_dir() / "icacls.exe"
+    icacls = conf.system_dir() / "icacls.exe"
     p = subprocess.run([str(icacls), str(folder), "/inheritance:r", "/grant:r", f"*{SYSTEM}:(OI)(CI)F",
                         f"*{ADMINISTRATORS}:(OI)(CI)F", f"*{sid}:(OI)(CI)F"], capture_output=True, timeout=60)
     if p.returncode != 0:
@@ -61,14 +61,11 @@ def acl_problem(folder):
         return None if (Path(folder).stat().st_mode & 0o077) == 0 else "readable by other users (mode is not 0700)"
     from ...capture import precheck  # noqa: PLC0415
     try:
-        info = precheck.acl_info([str(folder)]).get(str(folder)) or {}
+        defect, info = precheck.acl_defect(str(folder))
     except Exception as e:  # noqa: BLE001
         return f"ACL unreadable (error {type(e).__name__})"
-    rules = info.get("rules") or []
-    if not rules:
-        return "ACL unreadable"
-    if any("ContainerInherit" not in r["inh"] or "ObjectInherit" not in r["inh"] for r in rules):
-        return "an ACL entry without (OI)(CI)"
+    if defect:
+        return "ACL unreadable" if defect == "unreadable" else "an ACL entry without (OI)(CI)"
     if not info.get("protected"):
         return "the ACL inherits from the folder above (not protected)"
     return None
@@ -79,18 +76,8 @@ def search_problem(folder):
     if os.name != "nt":
         return None
     from ...capture import precheck  # noqa: PLC0415
-    from ... import schedule  # noqa: PLC0415
-    sc = schedule.system_dir() / "sc.exe"
-    if "RUNNING" not in subprocess.run([str(sc), "query", "WSearch"], capture_output=True, text=True).stdout:
-        return None
-    t = str(folder).lower().rstrip("\\")
-    best = None
-    for _sub, p, inc in precheck.search_rules():
-        if t == p or t.startswith(p + "\\"):
-            if best is None or len(p) > len(best[0]):
-                best = (p, inc)
-    return None if best is not None and best[1] == 0 else \
-        "not excluded from Windows Search (Indexing Options > Modify: untick it)"
+    return "not excluded from Windows Search (Indexing Options > Modify: untick it)" \
+        if precheck.indexed(str(folder)) else None
 
 
 def placeholders(value, key=""):
@@ -141,9 +128,10 @@ class Command(BaseCommand):
                       "(manage.py setup " + app + " [--from ...] writes one)", file=sys.stderr)
                 return 2
             try:
-                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                print("setup: refused: the config.json that is there is unreadable (not JSON)", file=sys.stderr)
+                cfg = fsio.read_json(cfg_path)
+            except (OSError, ValueError) as e:
+                print("setup: refused: the config.json that is there is unreadable "
+                      f"({e if isinstance(e, ValueError) else 'not JSON'})", file=sys.stderr)
                 return 2
             if not isinstance(cfg, dict):
                 print("setup: refused: the config.json that is there is not a JSON object", file=sys.stderr)
@@ -173,7 +161,7 @@ class Command(BaseCommand):
             if a.source == "-":
                 base = json.loads(sys.stdin.read())
             elif a.source:
-                base = json.loads(Path(a.source).read_text(encoding="utf-8"))
+                base = fsio.read_json(a.source)
             else:
                 base = json.loads((Path(conf.PROJECT_DIR) / app / "config.example.json").read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:

@@ -5,7 +5,6 @@ from rawlayer.capture.canon import iso_ms
 from .origins import nt_id
 
 NAME = "notion"
-HELP = "search Notion blocks, page titles/properties and comments"
 ORIGIN = "nt_archive"
 SCHEMA = """
 CREATE TABLE nrows(
@@ -249,23 +248,18 @@ class NotionIndex(index.SimpleIndex):
 SPEC = NotionIndex()
 
 
+def _id_or(value):
+    return nt_id(value) or value
+
+
 class Filters(drv.Filters):
     range_col, range_scale, until_pad = "ts_ms", 1000, 999
 
     def __init__(self, a, tz):
         super().__init__(a, tz)
         self.selector |= bool(a.page)
-        if a.page:
-            ors = []
-            for value in a.page:
-                sql, ps = index.like("t.page_title", value)
-                ors.append(f"({sql} OR t.page_id=?)")
-                self.params += ps + [nt_id(value) or value]
-            self.where.append("(" + " OR ".join(ors) + ")")
-        if a.sender:
-            sql, ps = index.like("t.sender", a.sender)
-            self.where.append(f"({sql} OR t.user_id=?)")
-            self.params += ps + [nt_id(a.sender) or a.sender]
+        self.like_any(self.where, self.params, "t.page_title", a.page, "t.page_id=?", _id_or)
+        self.like_any(self.where, self.params, "t.sender", [a.sender] if a.sender else [], "t.user_id=?", _id_or)
 
     def summary(self, a):
         return {**super().summary(a), "page": a.page}
@@ -336,13 +330,7 @@ class NotionSearch(drv.SearchDriver):
         where, params = [], []
         if not a.include_deleted:
             where.append("deleted=0")
-        if a.page:
-            ors = []
-            for value in a.page:
-                sql, ps = index.like("title", value)
-                ors.append(f"({sql} OR page_id=?)")
-                params += ps + [nt_id(value) or value]
-            where.append("(" + " OR ".join(ors) + ")")
+        Filters.like_any(where, params, "title", a.page, "page_id=?", _id_or)
         clause = " WHERE " + " AND ".join(where) if where else ""
         rows = con.execute("SELECT * FROM pages" + clause + " ORDER BY n DESC,page_id LIMIT ?", params + [a.limit]).fetchall()
         return {"mode": "list", "total": con.execute("SELECT count(*) FROM pages" + clause, params).fetchone()[0],
@@ -355,19 +343,10 @@ class NotionSearch(drv.SearchDriver):
         hide = "" if a.include_deleted else " AND deleted=0"
         rows = con.execute("SELECT * FROM nrows WHERE page_id=?" + hide +
                            " ORDER BY CASE kind WHEN 'page' THEN 0 WHEN 'block' THEN 1 ELSE 2 END,ord,key", (pid,)).fetchall()
-        if query or a.page or a.sender or a.since or a.until or a.before or a.after or a.mode != "hits":
-            index.note("query and selection filters are not applied to --page-text")
+        self.unit_note(a, query, "--page-text", ("page",))
         return {"mode": "page-text", "page_id": pid, "breadcrumb": self.breadcrumb(con, pid),
                 "total": len(rows), "rows": [self.hit(r, tz, [], a.width) for r in rows]}
 
 
 
 DRIVER = NotionSearch(SPEC)
-
-
-def add_arguments(p):
-    DRIVER.add_arguments(p)
-
-
-def run(a):
-    return DRIVER.run(a)

@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """The commit (SPEC 9.1) and everything that keeps it whole, on the toy app: a real process kill between every
-commit step; narrow recovery (only what inflight.json names), its path spellings, log.md
-backfill, recovery that is itself killed; ledger defects that stop every command (a seq gap, a flipped segment byte,
+commit step; narrow recovery (only what inflight.json names), its path spellings,
+recovery that is itself killed; ledger defects that stop every command (a seq gap, a flipped segment byte,
 a manifest that parses but lost a field, a record SQLite cannot store); the run lock; a damaged state.sqlite set aside
-and rebuilt; the environment of a SYSTEM run; srcmap.json."""
+and rebuilt; the environment of a SYSTEM run."""
 import contextlib
 import gzip
 import io
@@ -15,11 +15,11 @@ import sys
 import unittest
 from pathlib import Path
 
-from rawlayer.capture import canon, run
+from rawlayer.capture import run
 from rawlayer.capture import ledger as ledger_mod
 from rawlayer.capture.ledger import LedgerCorrupt
 from tests.core import toyfix as T
-from tests.core.toyfix import (capture, cli_main, crash_at, export, invariants, item, ledger, log_runs, manifests,
+from tests.core.toyfix import (capture, cli_main, crash_at, export, invariants, item, ledger, manifests,
                                replay_diff)
 
 
@@ -61,8 +61,7 @@ class Reference(T.ToyCase):
 class TestRealProcessKill(Reference):
     """The process dies (os._exit: no finally, no flush) between commit steps; the next run recovers to the same
     ledger as an uninterrupted run, with no leftovers and state equal to a replay."""
-    STEPS = ("inflight", "segment", "manifest_part", "commit", "renamed", "finalize_one", "finalize_one#2", "state",
-             "log")
+    STEPS = ("inflight", "segment", "manifest_part", "commit", "renamed", "finalize_one", "finalize_one#2", "state")
 
     @staticmethod
     def kill_at(fx, step):
@@ -91,7 +90,6 @@ class TestRealProcessKill(Reference):
                     mans = manifests(fx)
                     committed = step not in ("inflight", "segment", "manifest_part")
                     self.assertEqual(len(mans), 2 if committed else 1)
-                    self.assertEqual(log_runs(fx), [m["run"] for m in mans])
                 finally:
                     T.force_rmtree(fx.base)
 
@@ -157,22 +155,6 @@ class TestRecovery(Reference):
                 finally:
                     T.force_rmtree(fx.base)
 
-    def test_log_line_once_per_run_after_a_crash(self):
-        """A run that died after COMMIT but before its log.md line gets the line on recovery; one that died after
-        the line does not get it twice."""
-        for step in ("state", "log"):
-            with self.subTest(step=step):
-                fx = T.ToyFixture().standard()
-                try:
-                    crash_at(fx, step)
-                    crashed = manifests(fx)[0]["run"]
-                    self.assertEqual(capture(fx), 0)
-                    runs = log_runs(fx)
-                    self.assertEqual(runs, [m["run"] for m in manifests(fx)])
-                    self.assertEqual(runs[0], crashed)
-                finally:
-                    T.force_rmtree(fx.base)
-
     def test_torn_inflight_tmp_is_removed(self):
         lg = ledger(self.fx)
         lg.ensure_dirs()
@@ -191,7 +173,7 @@ class TestRecovery(Reference):
         victim.write_bytes(b"x")
         T.write_json(lg.inflight, {"run": "1700000000000-abcd", "seq": 2, "parts": ["../../victim.part"],
                                    "manifest_part": "manifests/00000002-1700000000000-abcd.json.part"})
-        self.assertEqual(cli_main(self.fx, "capture", "--origins", "toy_a"), 1)
+        self.assertEqual(cli_main(self.fx, "capture", "toy_a"), 1)
         self.assertTrue(victim.exists())
         self.assertEqual(ledger(self.fx).leftovers(), 1)
         self.assertEqual(invariants(self.fx)[0], {"leftover": 1})
@@ -211,7 +193,6 @@ class TestRecovery(Reference):
         self.assertEqual(capture(self.fx), 0)
         lg = ledger(self.fx)
         self.assertEqual((lg.leftovers(), invariants(self.fx)[0]), (0, {}))
-        self.assertEqual(log_runs(self.fx), [m["run"] for m in manifests(self.fx)])
         self.assertEqual(export(self.fx), self.ref)
 
 
@@ -223,7 +204,7 @@ class TestLedgerDefects(T.ToyCase):
         lg = ledger(self.fx)
         lg.manifests()[1][2].unlink()
         self.assertEqual(invariants(self.fx)[0].get("seq_gap"), 1)
-        for argv in (["capture", "--origins", "toy_a"], ["replay", "--check"]):
+        for argv in (("capture", "toy_a"), ("replay", None, True)):
             with self.subTest(command=argv[0]):
                 self.assertEqual(cli_main(self.fx, *argv), 1)
         self.assertEqual(len(T.names(lg.man_dir)), 2)
@@ -241,7 +222,7 @@ class TestLedgerDefects(T.ToyCase):
             fh.write(bytes([b[0] ^ 0xFF]))
         seg.chmod(0o400)
         self.assertEqual(invariants(self.fx)[0].get("sha_mismatch"), 1)
-        self.assertEqual(cli_main(self.fx, "replay", "--check"), 1)
+        self.assertEqual(cli_main(self.fx, "replay", check=True), 1)
 
     def test_seal_catches_what_still_folds(self):
         """A segment recompressed (valid gzip, the same records) or an earlier manifest rewritten (the same JSON, other
@@ -258,14 +239,14 @@ class TestLedgerDefects(T.ToyCase):
                 for _ in range(2):
                     self.assertEqual(capture(self.fx), 0)
                 lg = ledger(self.fx)
-                self.assertEqual(cli_main(self.fx, "replay", "--check"), 0)
+                self.assertEqual(cli_main(self.fx, "replay", check=True), 0)
                 if case == "segment":
                     seg = sorted(lg.ledger_dir.glob("*/*/*.jsonl.gz"), key=str)[0]
                     rewrite(seg, gzip.compress(gzip.decompress(seg.read_bytes()), compresslevel=1, mtime=0))
                 else:
                     first = lg.manifests()[0][2]
                     rewrite(first, json.dumps(json.loads(first.read_bytes()), indent=4).encode("ascii"))
-                self.assertEqual(cli_main(self.fx, "replay", "--check"), 1)
+                self.assertEqual(cli_main(self.fx, "replay", check=True), 1)
 
     def test_a_malformed_last_manifest_is_reported_corrupt(self):
         """No later manifest links to the last one, so seal passes it by and the fold reports it: ledger corrupt, not
@@ -280,7 +261,7 @@ class TestLedgerDefects(T.ToyCase):
         last.write_bytes(json.dumps(m).encode("ascii"))
         out = io.StringIO()
         with T.preserved_env(), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            rc = run.main(["replay", "--check", "--config", str(self.fx.config_path)])
+            rc = run.main("replay", str(self.fx.config_path), check=True)
         self.assertEqual(rc, 1)
         self.assertIn("corrupt", out.getvalue())
         self.assertNotIn("KeyError", out.getvalue())
@@ -321,8 +302,8 @@ class TestLedgerDefects(T.ToyCase):
                     rewrite(first, json.dumps(m, sort_keys=True, indent=1).encode("ascii"))
                     state_p = ledger(fx).state_dir / "state.sqlite"
                     state_before = state_p.read_bytes()
-                    for argv in (["replay", "--check"], ["replay"]):
-                        self.assertEqual(cli_main(fx, *argv), 1, argv[0])
+                    for check in (True, False):
+                        self.assertEqual(cli_main(fx, "replay", check=check), 1, check)
                     self.assertEqual(state_p.read_bytes(), state_before)
                 finally:
                     T.force_rmtree(fx.base)
@@ -336,7 +317,7 @@ class TestLedgerDefects(T.ToyCase):
         m["origins"]["toy_q"] = {"status": m["origins"]["toy_a"]["status"], "counts": {}, "notes": {},
                                  "pending": {"add": [], "drop": []}, "containers": {}}
         rewrite(last, json.dumps(m, sort_keys=True, indent=1).encode("ascii"))
-        self.assertEqual(cli_main(self.fx, "replay", "--check"), 0)
+        self.assertEqual(cli_main(self.fx, "replay", check=True), 0)
         self.assertEqual(replay_diff(self.fx), 0)
         self.assertEqual(invariants(self.fx)[0], {})
         self.assertEqual(ledger_mod.foreign_origins(ledger(self.fx).raw), [])
@@ -361,7 +342,7 @@ class TestLedgerDefects(T.ToyCase):
             capture(self.fx)
         self.assertEqual(set_aside(p), [])
         self.assertEqual(invariants(self.fx)[0].get("op_bad"), 1)
-        self.assertEqual(cli_main(self.fx, "capture", "--origins", "toy_a"), 1)
+        self.assertEqual(cli_main(self.fx, "capture", "toy_a"), 1)
         self.assertEqual(len(manifests(self.fx)), 2)
 
 
@@ -380,7 +361,7 @@ class TestStateDamage(T.ToyCase):
                     with p.open("r+b") as fh:
                         fh.seek(offset)
                         fh.write(data)
-                    rc = capture(fx) if command == "capture" else cli_main(fx, "replay", "--check")
+                    rc = capture(fx) if command == "capture" else cli_main(fx, "replay", check=True)
                     self.assertEqual(rc, 0)
                     self.assertEqual(len(set_aside(p)), 1)
                     self.assertEqual((export(fx), replay_diff(fx)), (ref, 0))
@@ -419,14 +400,6 @@ class TestLockAndEnvironment(T.ToyCase):
         found = [Path(dp, f) for dp, _d, fs in os.walk(fake) for f in fs]
         self.assertEqual(found, [])
         self.assertEqual(T.names(fake / "AppData"), ["Local"])
-
-    def test_srcmap_is_flat(self):
-        """SPEC 3: srcmap.json is {source_id: relpath}."""
-        self.assertEqual(capture(self.fx), 0)
-        m = read_json(ledger(self.fx).state_dir / "srcmap.json")
-        self.assertTrue(m and all(isinstance(v, str) for v in m.values()))
-        self.assertEqual(m[canon.source_id("a/c1.jsonl")], "a/c1.jsonl")
-        self.assertEqual(m[canon.source_id("m/c2.jsonl")], "m/c2.jsonl")
 
 
 if __name__ == "__main__":

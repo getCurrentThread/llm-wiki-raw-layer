@@ -39,6 +39,7 @@ class Fixture:
         self.config_path = self.base / "config.json"
         self.config_path.write_text(json.dumps({"v": 1, "impl": "claude", "data_root": str(self.data_root),
                                               "sources": {"nt_archive": str(self.root)}}), encoding="utf-8")
+        # an older fetch step's manifest, left on disk: the reader must ignore it
         self.save("manifest.json", {"version": 1, "generation": "synthetic", "pages": {}, "data_sources": {}})
         self.save("users.json", {UID: {"id": UID, "name": "Synthetic"}})
         self.write(page())

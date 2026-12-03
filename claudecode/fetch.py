@@ -127,14 +127,6 @@ def _sync(root, claude_dir, max_items=0, full=False, clock=None):
             except (OSError, ValueError, RecursionError):
                 stats["errors"] += 1
                 continue
-            meta = {}
-            if agent:
-                try:
-                    meta = archive.load(path.with_suffix(".meta.json"), {})
-                except (OSError, ValueError, RecursionError):
-                    pass
-                if not isinstance(meta, dict):
-                    meta = {}
             old = man["containers"].get(cid, {"files": []})
             known = set()
             for partition in old["files"]:
@@ -164,18 +156,12 @@ def _sync(root, claude_dir, max_items=0, full=False, clock=None):
                     rows.append(row)
                     known.add(row["uuid"])
             container = {"id": cid, "kind": kind, "session": session, "agent": agent, "project": project,
-                         "agent_type": _text(meta.get("agentType")) or old.get("agent_type", ""),
-                         "description": _text(meta.get("description")) or old.get("description", ""),
                          "files": list(old["files"])}
             for start in range(0, len(rows), 10000):
                 chunk = rows[start:start + 10000]
-                stamp = dt.datetime.now(dt.timezone.utc)
-                if container["files"]:
-                    last = dt.datetime.strptime(Path(container["files"][-1]).stem, "%Y%m%dT%H%M%S%fZ").replace(tzinfo=dt.timezone.utc)
-                    stamp = max(stamp, last + dt.timedelta(microseconds=1))
-                partition = f"exports/{cid}/{stamp.strftime('%Y%m%dT%H%M%S%fZ')}.json"
+                partition = f"exports/{cid}/{archive.partition_stamp(container['files'])}.json"
                 archive.atomic(root, root / partition,
-                               {"container": cid, "exportedAt": archive.now(), "rows": chunk,
+                               {"container": cid, "rows": chunk,
                                 "rowCount": len(chunk)}, immutable=True)
                 container["files"].append(partition)
                 stats["partitions_written"] += 1

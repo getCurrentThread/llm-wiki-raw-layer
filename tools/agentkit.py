@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
 """python -s -B <PROJECT>/tools/bootstrap.py agents <command> ... -- this checkout's agent integration (llm.md 11):
 tools/agent_templates/ rendered into Claude Code's global configuration, i.e. a marked block in .claude/CLAUDE.md (the
-rest of the file kept byte for byte), the raw-search and llm-wiki-setup skills and the raw-retriever subagent. The
-user-scope MCP server llm_wiki_raw that an earlier version registered is removed by install and uninstall. Standard
-library only.
+rest of the file kept byte for byte), the raw-search and llm-wiki-setup skills and the raw-retriever subagent.
+Standard library only.
 
   status [--json]                     each item absent, current, stale (an older version this tool wrote), modified
                                       (changed by hand since), foreign (not written by this tool) or unreadable,
@@ -20,8 +19,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -36,7 +33,6 @@ _BEGIN = re.compile(r"^<!-- llm-wiki-raw-layer:begin\b[^\n]*-->[ \t]*\r?$", re.M
 _END = re.compile(r"^<!-- llm-wiki-raw-layer:end -->[ \t]*(?:\r?\n|\Z)", re.M)
 BOM = b"\xef\xbb\xbf"
 CLAUDE_MD = ".claude/CLAUDE.md"
-MCP_NAME = "llm_wiki_raw"           # the MCP server an earlier version registered: removed when it is ours
 # (template, kind, path): kind picks the frontmatter keys the file keeps (FRONT)
 GLOBAL_FILES = (("raw-search.md", "skill", ".claude/skills/raw-search/SKILL.md"),
                 ("llm-wiki-setup.md", "skill", ".claude/skills/llm-wiki-setup/SKILL.md"),
@@ -158,26 +154,13 @@ def state_dir():
     return Path(base) / "llm-wiki-raw-layer" / "agentkit"
 
 
-def _claude_cli(argv):
-    exe = shutil.which("claude")
-    if not exe:
-        raise RuntimeError("the claude CLI is not on PATH")
-    p = subprocess.run([exe, *argv], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
-    if p.returncode:                    # the CLI's own reason, in the error of the call it belongs to
-        why = (p.stderr or p.stdout).decode("utf-8", "replace").strip().splitlines()
-        raise RuntimeError(f"claude {' '.join(argv[:2])} {MCP_NAME} failed (rc={p.returncode})"
-                           + (f": {why[-1].strip()}" if why else ""))
-    return 0
-
-
 class Kit:
-    """Claude Code's configuration in `home` (its .claude/ folder and .claude.json), with the manifest in `state`.
-    `claude(argv) -> rc` runs the claude CLI; `found` are the apps the templates name."""
+    """Claude Code's configuration in `home` (its .claude/ folder), with the manifest in `state`.
+    `found` are the apps the templates name."""
 
-    def __init__(self, home=None, state=None, claude=None, found=None):
+    def __init__(self, home=None, state=None, found=None):
         self.home = Path(home) if home else Path.home()
         self.state = Path(state) if state else state_dir()
-        self.claude = claude or _claude_cli
         self.found = list(found if found is not None else apps())
         self.vals = values(self.found)
         self.manifest = self._load()
@@ -189,7 +172,7 @@ class Kit:
         try:
             m = json.loads((self.state / "manifest.json").read_text(encoding="utf-8"))
             if isinstance(m, dict) and m.get("v") == 1:
-                # an older version's keys (backups, mcp_pending) are dropped: nothing reads them any more
+                # an older version's keys (backups, mcp_pending, mcp) are dropped: nothing reads them any more
                 return {k: m.get(k, v) for k, v in empty.items()}
         except (OSError, ValueError):
             pass
@@ -197,9 +180,8 @@ class Kit:
 
     @staticmethod
     def _empty():
-        # files: path -> sha256 written; block: {sha256, before, after, created}; mcp: the entry an earlier version
-        # registered; dirs: folders install created
-        return {"v": 1, "project": None, "files": {}, "block": None, "mcp": None, "dirs": []}
+        # files: path -> sha256 written; block: {sha256, before, after, created}; dirs: folders install created
+        return {"v": 1, "project": None, "files": {}, "block": None, "dirs": []}
 
     def _save(self):
         self.state.mkdir(parents=True, exist_ok=True)
@@ -207,23 +189,9 @@ class Kit:
         tmp.write_text(json.dumps(self.manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         tmp.replace(self.state / "manifest.json")
 
-    def _cli(self, argv):
-        rc = self.claude(argv)
-        if rc != 0:
-            raise RuntimeError(f"claude {' '.join(argv[:2])} {MCP_NAME} failed (rc={rc})")
-
     # ---- the wanted state
     def files(self):
         return {rel: artifact(t, kind, self.vals) for t, kind, rel in GLOBAL_FILES}
-
-    def mcp_now(self):
-        """The user-scope llm_wiki_raw entry of .claude.json, or None."""
-        try:
-            d = json.loads((self.home / ".claude.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        s = (d.get("mcpServers") or {}).get(MCP_NAME) if isinstance(d, dict) else None
-        return s if isinstance(s, dict) else None
 
     # ---- states
     def file_state(self, rel, want):
@@ -252,14 +220,6 @@ class Kit:
         known = (self.manifest["block"] or {}).get("sha256")
         return ("stale" if cur == known else "modified" if known else "foreign"), text, span, bom
 
-    def mcp_retired(self):
-        """The llm_wiki_raw entry when an earlier version of this tool registered it (recorded in the manifest, or
-        running tools/mcp_rawsearch.py), else None: someone else's server of that name is left alone."""
-        now = self.mcp_now()
-        if now is not None and (self.manifest["mcp"] is not None or "mcp_rawsearch.py" in json.dumps(now)):
-            return now
-        return None
-
     def status(self):
         self.problems = []
         try:
@@ -270,8 +230,6 @@ class Kit:
         rows = {f"{CLAUDE_MD} (block)": st}
         for rel, want in self.files().items():
             rows[rel] = self.file_state(rel, want)
-        if self.mcp_retired() is not None:
-            rows[f"mcp {MCP_NAME}"] = "retired"
         project = self.manifest["project"]
         mismatch = project is not None and os.path.normcase(project) != os.path.normcase(str(PROJECT))
         return rows, mismatch
@@ -302,7 +260,6 @@ class Kit:
                 plan.append((rel, _shown(self.home / rel), body, lambda rel=rel, body=body: self._write_file(rel, body)))
             elif fst in ("modified", "foreign"):
                 refusals.append(f"{rel}: {fst}; move it away by hand, then install")
-        self._plan_mcp_removal(plan)
         if refusals:
             raise Refused("; ".join(refusals))
         return plan
@@ -344,16 +301,6 @@ class Kit:
         self.manifest["files"][rel] = _sha(body)
         self._save()
 
-    def _plan_mcp_removal(self, plan):
-        now = self.mcp_retired()
-        if now is not None:
-            def apply_mcp():
-                self._cli(["mcp", "remove", "--scope", "user", MCP_NAME])
-                self.manifest["mcp"] = None
-                self._save()
-            plan.append((f"mcp {MCP_NAME} (claude mcp remove --scope user)", json.dumps(now, indent=1) + "\n", None,
-                         apply_mcp))
-
     # ---- uninstall
     def plan_uninstall(self):
         """([(label, old, new, apply)], kept): what this tool wrote and nobody changed since is removed; an item
@@ -392,7 +339,6 @@ class Kit:
                 plan.append((rel, _shown(self.home / rel), None, apply_file))
             elif fst == "modified":
                 kept.append(f"{rel} (modified)")
-        self._plan_mcp_removal(plan)
         return plan, kept
 
     def uninstall(self, dry_run=False):
@@ -407,8 +353,6 @@ class Kit:
                 self.manifest["block"] = None
             for rel in [r for r in self.manifest["files"] if not (self.home / r).is_file()]:
                 self.manifest["files"].pop(rel)
-            if self.mcp_now() is None:
-                self.manifest["mcp"] = None
             for rel in sorted(self.manifest["dirs"], key=len, reverse=True):
                 d = self.home / rel
                 try:
@@ -418,7 +362,7 @@ class Kit:
                         self.manifest["dirs"].remove(rel)
                 except OSError:
                     pass
-            if not self.manifest["files"] and not self.manifest["block"] and not self.manifest["mcp"]:
+            if not self.manifest["files"] and not self.manifest["block"]:
                 self.manifest["project"] = None
         finally:
             self._save()
@@ -437,7 +381,7 @@ def _diff(plan):
     for label, old, new, _apply in plan:
         a = (old or "").replace("\r\n", "\n").splitlines(keepends=True)
         b = (new or "").replace("\r\n", "\n").splitlines(keepends=True)
-        name = label if label.startswith("mcp ") else f"<HOME>/{label}"
+        name = f"<HOME>/{label}"
         for ln in difflib.unified_diff(a, b, fromfile=name if old is not None else "/dev/null",
                                        tofile=name if new is not None else "/dev/null", n=2):
             _out(ln.rstrip("\n"))

@@ -69,6 +69,15 @@ class HardeningTests(unittest.TestCase):
             self.assertIsNone(gm_id(ident))
 
     def test_manifest_stability_per_lazy_container(self):
+        reads, original = [], fsio.read_shared
+        def read(path):
+            reads.append(path.name)
+            return original(path)
+        with patch("gmail.origins.fsio.read_shared", side_effect=read):
+            for c in containers(self.fx.root):
+                reads.clear()
+                list(c.iter_obs())
+                self.assertEqual(reads.count("manifest.json"), 1)     # one check per container, after its data
         cs = containers(self.fx.root)
         man = self.manifest()
         man["generation"] = "changed"

@@ -230,8 +230,7 @@ def write_keystore(path, keys, extra=None):
     """keys: {chat: 32-byte key}. extra: {relpath: entry} added as is (e.g. header_ok false)."""
     d = {}
     for chat, k in keys.items():
-        d[f"chat_data\\chatLogs_{chat}.edb"] = {"chatId": int(chat), "key_hex": k.hex(), "wrapped_hex": "00",
-                                               "integrity": True, "header_ok": True}
+        d[f"chat_data\\chatLogs_{chat}.edb"] = {"chatId": int(chat), "key_hex": k.hex(), "header_ok": True}
     d.update(extra or {})
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(d, fh)
@@ -302,14 +301,12 @@ USERS_REL = "TalkUserDB.edb"            # the store wraps it under the user dire
 
 def write_list_keystore_entry(keys_extra, key):
     """The keystore entry that keys the chat-list database (chatId null: it is not a room)."""
-    keys_extra[LIST_REL] = {"chatId": None, "key_hex": key.hex(), "wrapped_hex": "00",
-                            "integrity": True, "header_ok": True}
+    keys_extra[LIST_REL] = {"chatId": None, "key_hex": key.hex(), "header_ok": True}
 
 
 def write_users_keystore_entry(keys_extra, key):
     """The keystore entry that keys the user database."""
-    keys_extra[USERS_REL] = {"chatId": None, "key_hex": key.hex(), "wrapped_hex": "00",
-                             "integrity": True, "header_ok": True}
+    keys_extra[USERS_REL] = {"chatId": None, "key_hex": key.hex(), "header_ok": True}
 
 
 def place_talk_user(user_dir, key, names, salt=None):

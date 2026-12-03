@@ -1,13 +1,11 @@
 """Read-only Gmail sync over IMAP: immutable content, nonshrinking label state, manifest last."""
 import copy
-import datetime as dt
-import hashlib
 import json
 from pathlib import Path
 import sys
 import time
 import uuid
-from appkit.archive import FetchError, atomic, bind, inside, load, locked, now, read_token
+from appkit.archive import FetchError, atomic, bind, inside, load, locked, now, partition_stamp, read_token
 from .apps import EXCLUDED
 from .imap import ImapClient
 from .origins import gm_id
@@ -115,11 +113,7 @@ class Writer:
     def flush(self):
         if not self.chunk:
             return
-        stamp = dt.datetime.now(dt.timezone.utc)
-        if self.man["files"]:
-            previous = dt.datetime.strptime(Path(self.man["files"][-1]).stem, "%Y%m%dT%H%M%S%fZ").replace(tzinfo=dt.timezone.utc)
-            stamp = max(stamp, previous + dt.timedelta(microseconds=1))
-        rel = "exports/" + stamp.strftime("%Y%m%dT%H%M%S%fZ") + ".json"
+        rel = "exports/" + partition_stamp(self.man["files"]) + ".json"
         atomic(self.root, self.root / rel, {"version": 1, "messages": self.chunk}, immutable=True)
         self.man["files"].append(rel)
         self.stats["partitions_written"] += 1
@@ -144,9 +138,6 @@ def sync(root, client, exclude_labels=EXCLUDED, volatile_labels=("UNREAD",), bod
         man = load(inside(root, root / "manifest.json"), {"version": 1, "files": [], "state_files": []})
         if not isinstance(man, dict) or man.get("version") != 1:
             raise FetchError("bad_archive")
-        for key in ("cursor", "genesis_complete"):  # the Gmail API source's history bookkeeping
-            man.pop(key, None)
-        man["binding_sha256"] = hashlib.sha256(address.encode()).hexdigest()
         known, states = _archive(root, man)
         writer = Writer(root, man, stats, partition_max_messages)
         labels = load(inside(root, root / "labels.json"), {})

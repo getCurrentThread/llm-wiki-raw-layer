@@ -152,8 +152,7 @@ class Check:
         with rebuild=True. A busy
         ledger (a capture is running) is a note, not a problem: there is nothing to verify against yet."""
         from ...capture import run  # noqa: PLC0415
-        argv = ["replay"] + ([] if rebuild else ["--check"]) + ["--config", str(path)]
-        rc = run.main(argv)
+        rc = run.main("replay", str(path), check=not rebuild)
         if rc == run.EXIT_BUSY:
             self.note("ledger busy (a capture holds it); the folded state was not verified")
         elif rc != 0:

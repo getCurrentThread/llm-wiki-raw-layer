@@ -45,6 +45,7 @@ class Fixture:
             files = []
             for i, rows in enumerate(partitions):
                 rel = f"exports/{cid}/20241001T000000{i:06d}Z.json"
+                # exportedAt, agent_type and description: keys an older fetch step wrote, which the reader ignores
                 self.save(rel, {"container": cid, "exportedAt": "2024-10-01T00:00:00Z",
                                 "rows": rows, "rowCount": len(rows)})
                 files.append(rel)

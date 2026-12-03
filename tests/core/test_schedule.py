@@ -200,6 +200,18 @@ class TestDefinition(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(schedule.differences(changed, xml), [name])
 
+    def test_definition_state(self):
+        s, back = schedule.parse(GOOD), read_back(self.xml())
+        other = str(Path(self.CONFIG).with_name("other.json"))
+        with mock.patch.object(schedule, "_project", return_value=Path(self.PROJECT)):
+            d = schedule.definition_state(s, "toy", back)
+            self.assertEqual((d["definition"], d["enabled"], d["python"], config_of(d["config"])),
+                             ("current", True, self.PY, self.CONFIG))
+            d = schedule.definition_state(s, "toy", back, other)            # status --config: against that one
+            self.assertEqual((d["definition"], d["differs"], d["config"]), ("differs", ["arguments"], other))
+            d = schedule.definition_state(s, "toy", back.replace(" capture toy --config", " collect toy --config"))
+            self.assertEqual((d["definition"], d["config"], "differs" in d), ("foreign", None, False))
+
     def test_registered_config(self):
         args = schedule.arguments(self.PROJECT, "toy", self.CONFIG)
         self.assertEqual(config_of(schedule.registered_config(self.PROJECT, "toy", args)), self.CONFIG)
@@ -265,6 +277,16 @@ class TestTaskLog(unittest.TestCase):
         self.write("")
         self.assertEqual(schedule.last_run(self.root), {"steps": [], "complete": False, "newer_started": False})
 
+    def test_the_rolled_over_log_is_read_only_when_the_current_one_has_no_finished_step(self):
+        self.write(self.RUN1, name="task.log.1")
+        self.write("run\n")                              # rolled over, then a run that has finished no step yet
+        info = schedule.last_run(self.root)
+        self.assertEqual((len(info["steps"]), info["complete"], info["newer_started"]), (2, True, True))
+        self.write(self.RUN2)
+        with mock.patch.object(schedule, "_runs", wraps=schedule._runs) as runs:
+            info = schedule.last_run(self.root)
+        self.assertEqual((runs.call_count, [rc for _ln, _s, rc in info["steps"]]), (1, [75, 0]))
+
     def test_a_run_without_its_last_step_is_incomplete(self):
         self.write(self.RUN1 + "run\n2026-10-05T04:00:00Z step=capture rc=0 seconds=8\n  capture done run=2\n")
         info = schedule.last_run(self.root)
@@ -299,8 +321,9 @@ class Case(T.ToyCase):
 
 class TestInstall(Case):
     def test_registers_reads_back_and_starts(self):
-        rc, out, err = self.install("--run-now")
+        rc, out, err = self.install()
         self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(run("run", "toy")[::2], (0, ""))
         self.assertEqual(self.tasks.verbs(), ["/Create", "/Query", "/Run"])
         create = self.tasks.calls[0]
         self.assertEqual((create[1:3], create[-1]), (("/TN", GOOD["task"]), "/F"))
@@ -365,7 +388,7 @@ class TestInstall(Case):
 
     def test_schtasks_failure_is_exit_1_and_leaves_no_file(self):
         self.tasks.fail["/Create"] = (1, "", "ERROR: Access is denied.\r\n")
-        rc, _out, err = self.install("--run-now")
+        rc, _out, err = self.install()
         self.assertEqual(rc, 1)
         self.assertIn("schtasks rc=1: ERROR: Access is denied.", err)
         self.assertEqual(self.tasks.verbs(), ["/Create"])
@@ -373,10 +396,9 @@ class TestInstall(Case):
 
     def test_a_definition_read_back_otherwise_is_exit_3(self):
         self.tasks.edit = lambda x: x.replace("PT3H", "PT4H")
-        rc, _out, err = self.install("--run-now")
+        rc, _out, err = self.install()
         self.assertEqual(rc, 3)
         self.assertIn("differs: interval", err)
-        self.assertNotIn("/Run", self.tasks.verbs())
         self.tasks.edit, self.tasks.fail["/Query"] = None, (1, "", "ERROR: Access is denied.\r\n")
         self.assertEqual(self.install()[0], 3)
 

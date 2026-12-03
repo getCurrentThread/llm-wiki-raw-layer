@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """setup's kakaotalk side (kakaotalk/provision.py): placeholder defaults fill only placeholders, the setup command end
-to end on a throwaway data parent (the example config's placeholders resolve, a verified root copy is adopted, the
+to end on a throwaway data parent (the example config's placeholders resolve, a verified --root file is installed, the
 keystore is written and re-derives), and the ActionLogDB userId lookup decrypting in memory. Nothing here touches the
 real client or the real process: every input is synthetic under a temp directory, and the client lookups are patched
 out."""
@@ -26,16 +26,6 @@ class Notes(list):
         self.append(msg)
 
 
-def fake_home(base: Path, with_research=True) -> Path:
-    """A home holding a root copy where the adoption step looks for one."""
-    home = base / "home"
-    if with_research:
-        p = home / "Documents" / "kakatok" / "root_v2.hex"
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(ROOT.hex())
-    return home
-
-
 class TestDefaults(unittest.TestCase):
     def setUp(self):
         self.fx = Fixture()
@@ -49,8 +39,7 @@ class TestDefaults(unittest.TestCase):
             "keystore": "C:\\elsewhere\\keystore.json",          # the user's own value stays
         }}
         notes = Notes()
-        filled = provision.fill_defaults(cfg, home=fake_home(self.fx.base),
-                                         users=str(self.fx.base / "no-users"), note=notes)
+        filled = provision.fill_defaults(cfg, users=str(self.fx.base / "no-users"), note=notes)
         self.assertEqual(sorted(filled), ["backup_decrypted"])
         self.assertEqual(cfg["sources"]["keystore"], "C:\\elsewhere\\keystore.json")
         self.assertEqual(cfg["sources"]["backup_decrypted"],
@@ -60,7 +49,7 @@ class TestDefaults(unittest.TestCase):
 
 class TestSetupCommand(unittest.TestCase):
     """manage.py setup kakaotalk end to end on a throwaway data parent: the example's placeholders all resolve,
-    the root is adopted and the keystore written, and the config the file holds is the one capture loads."""
+    the --root file is installed and the keystore written, and the config the file holds is the one capture loads."""
 
     def setUp(self):
         self.fx = Fixture()
@@ -69,7 +58,8 @@ class TestSetupCommand(unittest.TestCase):
         wrapped = {f"chat_data\\chatLogs_{c}.edb": wrap_dek(f"chat_data\\chatLogs_{c}.edb", E.key_for(c))
                    for c in (31, 32)}
         write_appstate(self.fx.user_dir, wrapped)
-        self.home = fake_home(self.fx.base)
+        self.root_file = self.fx.base / "root_v2.hex"             # the operator's --root file
+        self.root_file.write_text(ROOT.hex())
         self.parent = self.fx.base / "parent"                     # the throwaway data parent
         from rawlayer import registry
         registry.select("kakaotalk")
@@ -83,7 +73,6 @@ class TestSetupCommand(unittest.TestCase):
         base.write_text(json.dumps(example), encoding="utf-8")
         from rawlayer.capture import paths
         with mock.patch.object(paths, "DATA_PARENT", self.parent), \
-                mock.patch.object(provision, "_home", lambda: self.home), \
                 mock.patch.object(kd, "_find_pid", lambda name="KakaoTalk.exe": None), \
                 mock.patch("rawlayer.management.commands.setup.search_problem", lambda folder: None), \
                 mock.patch.dict("os.environ", {"KATOK_USERS_DIR": str(self.fx.inputs)}), \
@@ -91,7 +80,7 @@ class TestSetupCommand(unittest.TestCase):
             from rawlayer.management.commands.setup import Command
             import contextlib, io
             with contextlib.redirect_stdout(io.StringIO()):
-                rc = Command("setup").run("kakaotalk", ["--from", str(base)])
+                rc = Command("setup").run("kakaotalk", ["--from", str(base), "--root", str(self.root_file)])
         self.assertEqual(rc, 0)
         cfg = json.loads((self.parent / "raw" / "kakaotalk" / "config.json").read_text(encoding="utf-8"))
         self.assertEqual(cfg["sources"]["kakao_user_dir"], str(self.fx.user_dir))

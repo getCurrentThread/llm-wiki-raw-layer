@@ -121,10 +121,10 @@ def unwrap_store(root: bytes, store: dict) -> dict[str, bytes]:
     return out
 
 
-def root_status(root: bytes, store: dict) -> dict:
-    """루트 유효성 요약 — 개수만(키·relpath 원문은 로그 금지)."""
+def root_status(root: bytes, store: dict, deks: dict | None = None) -> dict:
+    """루트 유효성 요약 — 개수만(키·relpath 원문은 로그 금지). deks: 같은 (root, store)의 unwrap_store 결과(재언랩 생략)."""
     total = len(store["map"])
-    ok = len(unwrap_store(root, store))
+    ok = len(deks if deks is not None else unwrap_store(root, store))
     return {"version": store["version"], "entries": total, "unwrapped": ok,
             "alive": ok == total and total > 0,
             "partial": 0 < ok < total}

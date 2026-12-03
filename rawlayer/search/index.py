@@ -45,7 +45,7 @@ SOURCE PLUG-IN CONTRACT (see SourceIndex)
                            end_manifest: incremental mode derives the rows the manifest touched; both modes
                            persist counters here
                            finish: full mode derives every row (called once, after the last manifest)
-  stats(con)              -> {name: int} for reports
+  stats(con)              -> {name: int} for a rebuild's report (a catch-up reports the counts table only)
 The driver owns transactions, the meta and counts tables, the watermark and the swap. SimpleIndex and
 SimpleApplier below are the plumbing of the usual shape (one content table folded from one origin, an FTS5 table
 <table>_fts over it): the app supplies the fold (record), the derivation (finish, derive) and its schema.
@@ -106,11 +106,12 @@ def load_data_root(config_path):
     """data_root, as a Path, from a capture config file; nothing else in it is read. It must be an existing
     absolute directory inside the protected data parent (capture.paths.DATA_PARENT, the ACL'd and Search-excluded
     folder), and <data_root>/index must not lead out of it through a junction: the index holds plaintext."""
-    try:                        # the path as given, as Config opens it: Path() would drop a trailing separator
-        with open(config_path, encoding="utf-8") as fh:
-            d = json.load(fh)
-    except (OSError, ValueError):
+    try:
+        d = fsio.read_json(config_path)
+    except OSError:
         raise UsageError("config file unreadable") from None
+    except ValueError as e:
+        raise UsageError(f"config file unreadable ({e})") from None
     dr = d.get("data_root") if isinstance(d, dict) else None
     root = Path(dr) if isinstance(dr, str) else None
     # is_absolute() before is_dir(): Path("") is ".", an existing directory
@@ -454,7 +455,8 @@ def _head(meta):
         return None
 
 
-def _watermark_ok(view, refs, meta):
+def _watermark_ok(view, refs, meta, sha=True):
+    """The index's head is the ledger's manifest of that seq: the same run id and, with sha, the same bytes."""
     head = _head(meta)
     if head is None or head < 0:
         return False
@@ -463,7 +465,7 @@ def _watermark_ok(view, refs, meta):
     if head > len(refs):
         return False
     ref = refs[head - 1]
-    return ref.run == meta.get("head_run") and view.file_sha(ref) == meta.get("head_sha256")
+    return ref.run == meta.get("head_run") and (not sha or view.file_sha(ref) == meta.get("head_sha256"))
 
 
 def update(data_root, spec, rebuild=False, clock=time.time):
@@ -554,7 +556,7 @@ def _catch_up(view, path, spec, plan, clock):
                 raise
             applied += 1
         head = _head(dict(con.execute("SELECT k, v FROM meta").fetchall()))
-        stats = spec.stats(con)
+        stats = read_counts(con)        # not spec.stats: its row totals scan the content table on every run
     finally:
         con.close()
     return {"action": "updated" if applied else "current", "reason": None, "seq": head, "manifests": applied,
@@ -642,12 +644,14 @@ def open_ro(path):
 
 
 def freshness(data_root, meta):
-    """{"seq", "ledger_seq", "stale"} of an index's watermark against the ledger as it is now."""
+    """{"seq", "ledger_seq", "stale"} of an index's watermark against the ledger as it is now. A search reads no
+    manifest for it: the run id in the head manifest's file name tells a reset ledger apart (update() also
+    compares the bytes before it writes)."""
     view = LedgerView(data_root)
     refs = view.manifests()
     head = _head(meta)
     return {"seq": head, "ledger_seq": len(refs),
-            "stale": head is None or head != len(refs) or not _watermark_ok(view, refs, meta)}
+            "stale": head is None or head != len(refs) or not _watermark_ok(view, refs, meta, sha=False)}
 
 
 def open_search(data_root, spec):
@@ -677,7 +681,7 @@ def open_search(data_root, spec):
 
 
 def warn_if_stale(spec, fresh):
-    """stderr note when a search runs on an index that is not at the ledger's head."""
+    """A note when a search runs on an index that is not at the ledger's head."""
     if not fresh["stale"]:
         return
     seq, led = fresh["seq"], fresh["ledger_seq"]
@@ -840,8 +844,14 @@ def dumps(obj):
     return json.dumps(obj, ensure_ascii=False, indent=1)
 
 
+_NOTES = None       # a list while a --json search runs (driver.run): its notes go into the envelope
+
+
 def note(msg):
-    print("# note: " + msg, file=sys.stderr)
+    if _NOTES is not None:
+        _NOTES.append(msg)
+    else:
+        print("# note: " + msg, file=sys.stderr)
 
 
 def setup_stdio():
@@ -854,11 +864,6 @@ def setup_stdio():
                 rc(encoding="utf-8", errors="replace")
             except (ValueError, OSError):
                 pass
-
-
-def show_fts(expr):
-    """An FTS5 expression with the SEP token made visible."""
-    return (expr or "").replace(ti.SEP, "<S>")
 
 
 def like(col, value):
@@ -886,7 +891,6 @@ def add_search_arguments(p, modes, sender_help="substring of the sender name (or
     p.add_argument("--width", type=int, default=140, help="snippet width in characters (default 140)")
     p.add_argument("--include-deleted", action="store_true", help="also show deleted messages (hidden by default)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
-    p.add_argument("--explain", action="store_true", help="print the translated FTS5 expression")
     p.add_argument("--literal", action="store_true",
                    help="match the terms as typed: no Korean particle/ending stripping, no verb forms, no relaxing "
                         "a query that matched nothing")

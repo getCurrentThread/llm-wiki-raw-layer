@@ -4,6 +4,7 @@
 Every function takes a path as str or os.PathLike. The Windows APIs (kernel32, advapi32, msvcrt) are loaded on
 first use, so the module imports on any OS."""
 import hashlib
+import json
 import os
 import shutil
 import sqlite3
@@ -246,3 +247,15 @@ def setup_process(work_dir):
             ctypes.windll.kernel32.WerSetFlags(1)  # WER_FAULT_REPORTING_FLAG_NOHEAP
         except Exception:  # noqa: BLE001
             pass
+
+
+def read_json(path):
+    """The value of a JSON file read as UTF-8, with or without a BOM (Windows editors add one). OSError as it comes;
+    a ValueError says where the text stops being JSON (line and column), never what is there."""
+    with open(path, encoding="utf-8-sig") as fh:        # the path as given: Path() would drop a trailing separator
+        try:
+            return json.load(fh)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"not JSON at line {e.lineno} column {e.colno}") from None
+        except UnicodeDecodeError:
+            raise ValueError("not UTF-8 text") from None

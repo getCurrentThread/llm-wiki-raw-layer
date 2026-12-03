@@ -27,15 +27,13 @@ python -s -B -m notion.fetch --max-items 3 --capture
 
 ```
 archive/
-  manifest.json
   users.json
   pages/<page_id[:2]>/<page_id>.json
   ds/<data_source_id>.json
 ```
 
-The informational manifest is `{version:1,generation,pages,data_sources}`. Page metadata includes path, title,
-parent, last_edited_time, in_trash and fetched_at; data source metadata includes path, title and parent.
-The reader enumerates files directly and does not use manifest membership to delete records.
+There is no manifest: the reader enumerates `pages/`, `ds/` and `users.json` directly (a `manifest.json` left by an
+older fetch step is ignored).
 
 Each page file:
 

@@ -5,7 +5,7 @@ from ..base import BaseCommand
 
 class Command(BaseCommand):
     help = "the apps' scheduled tasks (capture as SYSTEM, through schtasks.exe): install | status | run | remove"
-    args = ("install [<app>] [--config CFG] [--python EXE] [--run-now | --dry-run] | status [<app>] [--config CFG] "
+    args = ("install [<app>] [--config CFG] [--python EXE] [--dry-run] | status [<app>] [--config CFG] "
             "| run <app> | remove <app>")
 
     def run(self, app, argv):

@@ -19,7 +19,7 @@ from rawlayer.capture import paths, run
 from rawlayer.capture.config import Config
 from rawlayer.capture.ledger import Ledger
 from tests.core.appfix import (by_key, export, force_rmtree, invariants, manifests,  # noqa: F401
-                              preserved_env, records, replay_diff)
+                              no_git, preserved_env, records, replay_diff)
 
 REPO = Path(__file__).resolve().parent.parent.parent       # the project directory, found as conf.PROJECT_DIR is
 TOY = "tests.core.toyapp"
@@ -155,24 +155,20 @@ class ToyFixture:
 
 def capture(fx, origins=ORIGINS):
     """One capture run (precheck skipped). Returns its exit code."""
-    with preserved_env(), contextlib.redirect_stdout(io.StringIO()):
+    with preserved_env(), no_git(), contextlib.redirect_stdout(io.StringIO()):
         return run.capture(fx.cfg(), list(origins), skip_precheck=True)
 
 
-def cli_main(fx, *argv):
-    """The internal capture CLI in-process (its replay action included), with --config; returns the
-    exit code. A path in argv is passed as its text, as a command line passes it."""
-    with preserved_env(), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        return run.main([os.fspath(a) for a in argv] + ["--config", os.fspath(fx.config_path)])
+def cli_main(fx, command, origins=None, check=False):
+    """run.main in-process (its replay action included) on the fixture's config, passed as its text, as a command
+    line passes it; returns the exit code."""
+    with preserved_env(), no_git(), contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(io.StringIO()):
+        return run.main(command, os.fspath(fx.config_path), origins, check)
 
 
 def ledger(fx):
     return Ledger(fx.cfg().raw)
-
-
-def log_runs(fx):
-    with ledger(fx).log_md.open(encoding="ascii") as fh:
-        return [w[len("run="):] for ln in fh for w in ln.split() if w.startswith("run=")]
 
 
 class Crash(Exception):
@@ -212,10 +208,10 @@ def child_capture(fx, before=""):
 
 def run_search(*argv):
     """The internal index/search CLI in-process -> (exit code, stdout, stderr). A path in argv is its text."""
-    from rawlayer.search import steps as search_steps  # noqa: PLC0415
+    from rawlayer.search import driver  # noqa: PLC0415
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        rc = search_steps.main([os.fspath(a) for a in argv])
+        rc = driver.main([os.fspath(a) for a in argv])
     return rc, out.getvalue(), err.getvalue()
 
 

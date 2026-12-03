@@ -516,22 +516,29 @@ def _archived(root, man):
                 yield st, post
 
 
-def _authors(root, man):
-    """Every post author in the archive's channel files."""
-    return {uid for _st, p in _archived(root, man)
-            if isinstance(uid := p.get("user_id"), str) and _ID.fullmatch(uid)}
+def _scan(root, man):
+    """One pass over the archive's channel files: every post author, and (channel state, post) of every post that
+    lists files (store_files' input)."""
+    authors, with_files = set(), []
+    for st, p in _archived(root, man):
+        if isinstance(uid := p.get("user_id"), str) and _ID.fullmatch(uid):
+            authors.add(uid)
+        md = p.get("metadata")
+        if isinstance(md, dict) and md.get("files"):
+            with_files.append((st, p))
+    return authors, with_files
 
 
-def store_files(root, client, man, patterns, cap, deadline, stats):
-    """Keep every archived file of at most `cap` bytes not kept yet (or gone from disk), newest first, until the
-    deadline or the disk floor. A failed or short download counts in files_failed, not errors: a file must not
-    hold back the capture of posts."""
+def store_files(root, client, archived, patterns, cap, deadline, stats):
+    """Keep every file of the `archived` (channel state, post) pairs of at most `cap` bytes not kept yet (or gone
+    from disk), newest first, until the deadline or the disk floor. A failed or short download counts in
+    files_failed, not errors: a file must not hold back the capture of posts."""
     from rawlayer.capture.run import HARD_FLOOR
     stored = load(root / "files.json", {})
     if not isinstance(stored, dict):
         raise FetchError("bad_archive")
     todo = {}
-    for st, post in _archived(root, man):
+    for st, post in archived:
         if st.get("error") == "unavailable" or excluded(patterns, st.get("display"), st.get("channel_name")):
             continue
         md = post.get("metadata")
@@ -659,7 +666,8 @@ def sync(root, client, patterns=(), max_items=0, time_budget=TIME_BUDGET, files_
         if attempted and stats["unavailable"] == attempted:
             stats["errors"] += 1                            # every channel refused: the token, not the channels
         # users.json: refresh this run's authors and resolve every author the archive still lacks; never shrink
-        wanted = {u for u in authors if _ID.fullmatch(u)} | (_authors(root, man) - set(users))
+        archived_authors, with_files = _scan(root, man)
+        wanted = {u for u in authors if _ID.fullmatch(u)} | (archived_authors - set(users))
         try:
             client.fetch_users(wanted)
         except FetchError:
@@ -672,7 +680,7 @@ def sync(root, client, patterns=(), max_items=0, time_budget=TIME_BUDGET, files_
         atomic(root, root / "users.json", users)
         save()
         if files_cap:
-            store_files(root, client, man, patterns, files_cap, deadline, stats)
+            store_files(root, client, with_files, patterns, files_cap, deadline, stats)
     stats["requests"] = client.requests
     return stats
 
