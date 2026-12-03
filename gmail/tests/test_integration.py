@@ -27,7 +27,7 @@ class IntegrationTests(unittest.TestCase):
         index.update(self.fx.data_root, SPEC)
 
     def query(self, *args):
-        rc, out, err = h.run_rawsearch(["gmail", "--config", self.fx.config_path, "--json", *args])
+        rc, out, err = h.run_rawsearch(["gmail", "--config", self.fx.config_path, "--json", "--fields", "all", *args])
         self.assertEqual(rc, 0, err)
         return json.loads(out)
 

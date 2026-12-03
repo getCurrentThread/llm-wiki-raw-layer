@@ -119,6 +119,7 @@ class Filters(drv.Filters):
 
 class ClaudeCodeSearch(drv.SearchDriver):
     name, table, fts_table = NAME, "search_msgs", "msgs_fts"
+    fields = ("date", "project", "session_id", "role", "agent", "text", "tools")
     sort_cols = ("ts_ms", "sid", "id")       # the row id makes the key unique: history rows can share ts_ms, n, session
     group_modes = {"senders": drv.Group("t.role", "role"),
                    "sessions": drv.Group("t.session_id", "session_id", "sessions", "label"),

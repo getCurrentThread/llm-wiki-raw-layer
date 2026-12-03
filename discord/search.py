@@ -173,6 +173,7 @@ class Filters(drv.Filters):
 
 class DiscordSearch(drv.SearchDriver):
     name, table, fts_table = NAME, "msgs", "msgs_fts"
+    fields = ("date", "guild", "channel", "sender", "text", "msg_id", "deleted", "edited")
     # Channel disambiguates duplicated parent/thread starter snowflakes for paging.
     sort_cols = ("ts_ms", "sid", "channel_id")
     group_modes = {"senders": drv.Group("t.user_id", "user_id", "users", "name"),

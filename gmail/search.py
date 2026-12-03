@@ -141,6 +141,7 @@ def mail_paragraphs(body):
 
 class GmailSearch(drv.SearchDriver):
     name, table, fts_table = NAME, "msgs", "msgs_fts"
+    fields = ("date", "subject", "sender", "recipients", "attachments", "text", "thread_id", "deleted")
     sort_cols = ("ts_ms", "msg_id")
     group_modes = {"senders": drv.Group("t.sender", "id"),
                    "labels": drv.Group("m.label_id", "id", "labels", "name", "label_id", keep_empty=True),

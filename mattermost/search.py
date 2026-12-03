@@ -448,6 +448,8 @@ class _Filters(drv.Filters):
 
 class MatterSearch(drv.SearchDriver):
     name = NAME
+    fields = ("date", "team", "channel", "sender", "text", "files", "post_id", "root_id", "reply_count", "deleted",
+              "edited", "system", "gone")
     table = "matter"
     fts_table = "matter_fts"
     sort_cols = ("ts_ms", "post_id")

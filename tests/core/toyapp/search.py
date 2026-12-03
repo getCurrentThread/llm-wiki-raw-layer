@@ -121,6 +121,7 @@ class ToySearch(drv.SearchDriver):
     group_modes = {"origins": drv.Group("t.origin", "origin")}
     cursor_form = "<ts>.<ts_ms>.<id>"
     context_col = "origin"
+    fields = ("date", "origin", "text", "deleted")
     Filters = ToyFilters
     browse_hint = "give a query, --sender or --since/--until"
 

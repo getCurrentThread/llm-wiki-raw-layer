@@ -25,7 +25,7 @@ def rs(*argv):
 
 
 def search(cfg, *args):
-    rc, out, err = rs("mattermost", "--config", cfg, "--json", *args)
+    rc, out, err = rs("mattermost", "--config", cfg, "--json", "--fields", "all", *args)
     assert rc == 0, err
     return json.loads(out)
 

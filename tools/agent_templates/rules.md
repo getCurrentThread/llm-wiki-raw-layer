@@ -10,7 +10,9 @@ Checkout: `{{PROJECT}}`. Append-only raw ledgers with FTS5 search over the owner
 - The tool is this command, whose `--help` is the documentation:
   `{{RUN}} search <app> ... --json`
   Its stdout is one JSON object (no `2>&1`): a result, its hits in `rows` with `total` and its remarks (strings) in
-  `notes`, or on a non-zero exit code `{"error", "message", "rc"}`.
+  `notes`, or on a non-zero exit code `{"error", "message", "rc"}`. The JSON is compact: a row holds only the keys
+  to read it by, and an empty or false value is left out of the rows and of the envelope (no `deleted`, no
+  `relaxed`: false); `--fields all` prints every key (the other ids, cursors).
 - To skim, `--format lines --sort oldest` (one line per row: date | place | sender | snippet) with `--width`; to
   trim JSON rows, `--fields date,room,text`; one day: `--since D --until D` with no query; a whole text:
   `--max-text 0` with a small `--limit`.

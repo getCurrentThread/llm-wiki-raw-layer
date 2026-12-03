@@ -265,6 +265,7 @@ class Filters(drv.Filters):
 
 class NotionSearch(drv.SearchDriver):
     name, table, fts_table = NAME, "nrows", "nrows_fts"
+    fields = ("date", "page_title", "page_id", "kind", "sender", "text", "deleted")
     sort_cols = ("ts_ms", "key")
     group_modes = {"senders": drv.Group("t.user_id", "user_id", "users", "name"),
                    "pages": drv.Group("t.page_id", "page_id", "pages", "title")}

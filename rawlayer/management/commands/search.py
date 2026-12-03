@@ -66,8 +66,12 @@ def search_all(apps, argv):
         print(p.stdout if p else "no apps")
         return p.returncode if p else 1
 
+    # without --fields each app answers compact (driver.compact_rows), which the merge and --dedup read as well
+    # shortcut: --max-text under --width cuts a text that kept no snippet, compact here instead if it matters
+    full = ["--fields", "all"] if own.fields or own.format == "lines" else []
+
     def one(app):
-        p = subprocess.run([sys.executable, "-s", "-B", str(project / "manage.py"), "search", app, *rest,
+        p = subprocess.run([sys.executable, "-s", "-B", str(project / "manage.py"), "search", app, *rest, *full,
                             "--limit", str(own.limit), "--sort", own.sort, "--width", own.width, "--json",
                             "--max-text", str(min(own.max_text, 0))],      # a negative one is the app's to refuse
                            cwd=project, capture_output=True, encoding="utf-8", errors="replace")
@@ -80,7 +84,10 @@ def search_all(apps, argv):
         envs = dict(zip(apps, pool.map(one, apps)))
     index.setup_stdio()
     env = merge(envs, own.limit, own.sort, own.dedup,
-                [f.strip() for f in own.fields.split(",")] if own.fields else None, own.max_text)
+                [f.strip() for f in own.fields.split(",")] if own.fields and own.fields != "all" else None,
+                own.max_text)
+    if not full:
+        env = driver.compact_env(env)
     print(driver.lines(env, int(own.width) if own.width.isdigit() else 140) if own.format == "lines"
           else index.dumps(env))
     rcs = [e.get("rc", 0) for e in envs.values()]

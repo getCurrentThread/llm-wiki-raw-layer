@@ -85,6 +85,7 @@ class SearchDriver:
     sender_help = "substring of the sender name (or an exact user id)"       # what --sender matches here
     cursor_form = ""                 # the shape of a --before/--after cursor, for --help: "<ts_ms>.<post_id>"
     context_col = ""                 # --context shows the neighbours of a hit in this column (a session, a thread)
+    fields = ()                      # the keys of a hit row that the JSON shows without --fields (compact_rows)
     text_col = "message"             # what a verified term is checked against, as the n-grams see it: a column
                                      # of t, or a parenthesised SQL expression over t
     Filters = Filters                # the WHERE parts of --since / --until / --include-deleted; an app subclasses it
@@ -549,7 +550,7 @@ class SearchDriver:
                 index.note(f"{shown} of {res['total']} rows shown: raise --limit for the rest")
             if folded:
                 index.note(f"{folded} row(s) with the text of an earlier row were folded into it (also)")
-            if a.fields:
+            if a.fields and a.fields != "all":
                 keep_fields(res["rows"], {f.strip() for f in a.fields.split(",")})
             env = {"source": self.name, "mode": res["mode"], "query": query, "normalized_query": normalized,
                    "relaxed": relaxed, "window": window, "filters": flt.summary(a), "tz": index.tz_label(tz)}
@@ -557,6 +558,9 @@ class SearchDriver:
             env.update(updated_at=meta.get("updated_at"),
                        index={"seq": fresh["seq"], "ledger_seq": fresh["ledger_seq"], "stale": fresh["stale"]},
                        notes=index._NOTES)
+            if a.fields is None and a.format == "json":
+                compact_rows(env["rows"], self.fields, a.width if q is not None else 0, env)
+                env = compact_env(env)
             print(lines(env, a.width) if a.format == "lines" else index.dumps(env))
         finally:
             con.close()
@@ -605,6 +609,44 @@ def keep_fields(rows, fields):
         rows[i] = {k: v for k, v in row.items() if k in fields or k in ("context", "also")}
         if isinstance(rows[i].get("context"), list):
             keep_fields(rows[i]["context"], fields)
+
+
+MARKS = ("snippet", "cut", "hit", "root", "sources", "context", "also", "app")      # what a mode adds to a hit row
+# the container a row shares with what is above it: the envelope of a whole unit, the hit of a context row
+SHARED = ("room", "channel", "team", "guild", "page_title", "page_id", "subject", "thread_id", "project", "session_id")
+ECHO = ("source", "tz", "updated_at")                               # what the caller chose, and the index's build time
+QUIET = ("normalized_query", "relaxed", "window", "filters", "notes")       # in the envelope only when they say something
+
+
+def compact_rows(rows, fields, width, of):
+    """The JSON rows without --fields: a hit row (one with "text") keeps the app's `fields` and the marks a mode
+    adds, minus every empty value (false, null, 0, "", []), the container that `of` (the envelope; for a context
+    row, its hit) already names, and the snippet that repeats its text: of a whole text of at most `width`
+    characters, or of any text when no query ran (`width` 0: it is the text's head). Group, list and timeline rows
+    stay as they are."""
+    for i, row in enumerate(rows):
+        if "text" not in row:
+            continue
+        if isinstance(row.get("context"), list):
+            compact_rows(row["context"], fields, width, row)
+        body = len(row["text"] or "") + len(row.get("tools") or "")
+        repeats = body and (not width or (body <= width and not row.get("cut")))
+        rows[i] = {k: v for k, v in row.items()
+                   if v and (not fields or k in fields or k in MARKS) and not (k == "snippet" and repeats)
+                   and not (k in SHARED and of.get(k) == v)}
+
+
+def compact_env(env):
+    """The JSON envelope without --fields: no echo of the call (source, tz) and no build time of the index; the
+    rewritten query, the flags, the filters and the notes only when they say something; of "hybrid" whether it ran,
+    why not, and stale when true. Everything else (total, rows, index, page, a mode's own keys) stays."""
+    out = {k: v for k, v in env.items() if k not in ECHO}
+    if "filters" in out:
+        out["filters"] = {k: v for k, v in out["filters"].items() if v}
+    if "hybrid" in out:
+        out["hybrid"] = {k: v for k, v in out["hybrid"].items()
+                         if k in ("available", "reason") or (k == "stale" and v)}
+    return {k: v for k, v in out.items() if v or k not in QUIET}
 
 
 PLACE_KEYS = ("room", "channel", "page_title", "subject", "project")    # where a row is from, by app
@@ -656,9 +698,13 @@ def lines(env, width=140):
 _SEVERITY = {0: 0, 2: 1, 75: 2, 1: 3}
 
 _EPILOG = """output (--json): one object -- "rows" the hits or group rows (cut at --limit), "total" all matches,
-"notes" remarks (strings), "index" {seq, ledger_seq, stale}, "normalized_query" the rewritten query (null when
-unchanged), "relaxed" true when a zero-hit search retried its terms OR-ed; on a non-zero exit code {"error",
-"message", "rc"}.
+"notes" remarks (strings), "index" {seq, ledger_seq, stale}, "normalized_query" the rewritten query, "relaxed" true
+when a zero-hit search retried its terms OR-ed; on a non-zero exit code {"error", "message", "rc"}.
+Without --fields the object is compact: a hit row holds the keys to read it by (date, place, sender, text, the id
+that --thread / --session / --page-text takes), a key whose value is empty or false is left out of the row and of
+the envelope (no "deleted": not deleted; no "relaxed": false; no "notes": none), a row does not repeat the channel,
+page or session the envelope names (nor a context row its hit's), and "snippet" comes only where a query matched in a
+text longer than --width. --fields all prints every key (the other ids, cursors, ts_ms, flags) and the whole envelope.
 --format lines prints the rows as text, one line per row, instead of the object."""
 
 

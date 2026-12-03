@@ -18,6 +18,12 @@ Apps here: {{APPS}}.
 - Stdout is always one JSON object, so never add `2>&1`. Check the exit code first: 0 is a result (zero hits
   included, its remarks in `notes`); any other code (2 usage or no index, 75 busy, 1 error) comes with
   `{"error", "message", "rc"}`: fix the command from `message` instead of reading it as a result.
+- The JSON is compact. A hit row holds what it is read by: its date, place, sender and `text`, and the id that the
+  app's `--thread`, `--session` or `--page-text` takes. A key whose value is empty or false is left out of the row and
+  of the envelope (no `deleted`: not deleted; no `relaxed`: false; no `notes`: none). A context row does not repeat
+  its hit's room, channel or page, nor a row what the envelope names (`--session`'s `session_id`), and `snippet`
+  comes only where a query matched in a text longer than `--width`. `--fields all` prints every key (the other ids,
+  cursors, `ts_ms`) when you need one.
 - A row's `text`, `tools` and `recipients` are cut at `--max-text` characters (default 2000): a row that was cut says `cut: true`.
   When the whole text matters, run the search that found the row again with `--max-text 0` and a small `--limit`
   (`--limit` does not bound `--session`, `--thread` or `--page-text`, which print every row of the unit).

@@ -885,7 +885,8 @@ def add_search_arguments(p, modes, sender_help="substring of the sender name (or
     p.add_argument("--sort", choices=("rank", "newest", "oldest"), default="rank",
                    help="order of a query's hits: best match first (default), or by date")
     p.add_argument("--fields", metavar="A,B",
-                   help="keep only these keys of each row (and of its context rows), e.g. date,room,text")
+                   help="keep only these keys of each row (and of its context rows), e.g. date,room,text; all: every "
+                        "key and the whole envelope (default: the keys a row is read by, empty values left out)")
     p.add_argument("--dedup", action="store_true",
                    help="fold the rows whose text is the same (the same notice posted in several places) into the "
                         "first of them, which lists the others in also")

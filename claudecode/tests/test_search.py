@@ -43,7 +43,7 @@ class PropertyTests(unittest.TestCase):
         return fx
 
     def browse(self, fx, *args):
-        rc, out, err = h.run_rawsearch(["claudecode", "--config", fx.config_path, "--json", "--project", "synthetic",
+        rc, out, err = h.run_rawsearch(["claudecode", "--config", fx.config_path, "--json", "--fields", "all", "--project", "synthetic",
                                         *args])
         self.assertEqual(rc, 0, err)
         return json.loads(out)
@@ -104,7 +104,7 @@ class SearchTests(unittest.TestCase):
         index.update(self.fx.data_root, SPEC)
 
     def query(self, *args):
-        rc, out, err = h.run_rawsearch(["claudecode", "--config", self.fx.config_path, "--json", *args])
+        rc, out, err = h.run_rawsearch(["claudecode", "--config", self.fx.config_path, "--json", "--fields", "all", *args])
         self.assertEqual(rc, 0, err)
         return json.loads(out)
 

@@ -131,6 +131,8 @@ a row is and where its labels come from; AGENTS.md says how to search. How the i
 (incremental, rebuilt, crash-safe, one writer) is `rawlayer/search/index.py`'s header, and how text matches (Korean
 as a substring, the n-gram rules and why each exists) is `rawlayer/search/fts.py`'s, checked against an independent
 model by a property test in `tests/core/test_fts.py`. Browsing adds `page` to the envelope; large ids are strings.
+Without `--fields` the JSON is compact: a hit row keeps the keys its app's `fields` names (`<app>/search.py`), empty
+values are left out of the rows and of the envelope, and `--fields all` prints every key.
 `search all ...` runs the same search in every app and merges the envelopes: each row names its `app`, and
 `apps` holds every app's own total, index and notes (or its error). Output is not masked: whoever uses it applies
 their own privacy rules (AGENTS.md).

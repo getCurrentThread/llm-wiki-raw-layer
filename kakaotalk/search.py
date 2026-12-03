@@ -451,6 +451,7 @@ class _Filters(drv.Filters):
 
 class KakaoSearch(drv.SearchDriver):
     name = NAME
+    fields = ("date", "room", "sender", "text", "deleted", "edited", "gone")
     table = "kakao"
     fts_table = "kakao_fts"
     sort_cols = ("ts", "log_no", "id")

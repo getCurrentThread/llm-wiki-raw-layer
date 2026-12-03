@@ -101,7 +101,7 @@ def write_manifest(data_root, seq, recs, run=None):
 
 
 def search(cfg, *args):
-    rc, out, err = run_search("search", "toy", "--config", cfg, "--json", *args)
+    rc, out, err = run_search("search", "toy", "--config", cfg, "--json", "--fields", "all", *args)
     if rc != 0:
         raise AssertionError(f"rc={rc} err={err}")
     return json.loads(out)
@@ -837,6 +837,50 @@ class TestRunCommand(T.ToyCase):
     def index(self, texts):
         write_manifest(self.fx.data_root, 1, [rec(f"toy:{i}", 1, v=t, ts=T.T0 + i) for i, t in enumerate(texts)])
         index.update(self.fx.data_root, toy.SPEC)
+
+    def test_json_is_compact_without_fields(self):
+        """Without --fields a hit row keeps the app's fields and the marks a mode adds, minus its empty values, the
+        container the envelope (for a context row, its hit) names and the snippet that repeats its text (a whole
+        text of at most --width characters; without a query, any text), and a group row stays whole; the envelope
+        loses the echo of the call and its empty flags, filters and notes, never total or rows; --fields all prints
+        every key of both."""
+        hit = {"id": 7, "date": "d", "room": "r", "sender": "", "deleted": False, "reply_count": 0, "text": "short",
+               "snippet": "short", "cursor": "c", "sources": {"kw": 1, "sem": None},
+               "context": [{"id": 6, "date": "d0", "room": "r", "text": "x" * 30, "snippet": "x" * 20, "hit": False},
+                           {"id": 7, "date": "d", "room": "other", "text": "", "snippet": "(photo)", "hit": True}]}
+        rows = [hit, {"id": 8, "date": "d", "text": "y" * 21, "snippet": "y" * 20, "deleted": True},
+                {"id": 9, "date": "d", "room": "top", "text": "cut…", "snippet": "…y…", "cut": True}, {"label": "g", "n": 0}]
+        fields = ("date", "room", "sender", "text", "deleted", "reply_count")
+        drv.compact_rows(rows, fields, 20, {"room": "top"})
+        self.assertEqual(rows, [
+            {"date": "d", "room": "r", "text": "short", "sources": {"kw": 1, "sem": None},
+             "context": [{"date": "d0", "text": "x" * 30, "snippet": "x" * 20},
+                         {"date": "d", "room": "other", "snippet": "(photo)", "hit": True}]},
+            {"date": "d", "text": "y" * 21, "snippet": "y" * 20, "deleted": True},
+            {"date": "d", "text": "cut…", "snippet": "…y…", "cut": True}, {"label": "g", "n": 0}])
+        rows = [{"date": "d", "text": "y" * 30, "snippet": "y" * 20, "cut": True}, {"date": "d", "text": "", "snippet": "(photo)"}]
+        drv.compact_rows(rows, fields, 0, {})                                   # no query: a snippet is its text's head
+        self.assertEqual(rows, [{"date": "d", "text": "y" * 30, "cut": True}, {"date": "d", "snippet": "(photo)"}])
+        env = {"source": "toy", "mode": "hits", "query": "q", "normalized_query": None, "relaxed": False,
+               "window": False, "filters": {"sender": None, "since": 5, "include_deleted": False}, "tz": "+09:00",
+               "total": 0, "rows": [], "hybrid": {"available": True, "model": "m", "stale": False}, "updated_at": "u",
+               "index": {"seq": 1, "ledger_seq": 1, "stale": False}, "notes": []}
+        self.assertEqual(drv.compact_env(env), {
+            "mode": "hits", "query": "q", "filters": {"since": 5}, "total": 0, "rows": [],
+            "hybrid": {"available": True}, "index": {"seq": 1, "ledger_seq": 1, "stale": False}})
+        said = {"relaxed": True, "filters": {"sender": None}, "notes": ["n"], "hybrid": {"available": False, "reason": "r"}}
+        self.assertEqual(drv.compact_env(said), {k: v for k, v in said.items() if k != "filters"})
+        self.index(["회의 안내", "회의 " + "가" * 200])
+        rc, out, _err = run_search("search", "toy", "--config", self.fx.config_path, "--json", "회의", "--sort", "oldest")
+        env = json.loads(out)
+        self.assertEqual((rc, [sorted(r) for r in env["rows"]]),
+                         (0, [["date", "origin", "text"], ["date", "origin", "snippet", "text"]]))
+        self.assertFalse({"source", "tz", "updated_at", "relaxed", "normalized_query", "filters"} & set(env))
+        rc, out, _err = run_search("search", "toy", "--config", self.fx.config_path, "--json", "--since", "2000")
+        self.assertEqual((rc, [sorted(r) for r in json.loads(out)["rows"]]), (0, [["date", "origin", "text"]] * 2))
+        full = search(self.fx.config_path, "회의", "--sort", "oldest")          # the helper asks for --fields all
+        self.assertLessEqual({"source", "tz", "updated_at", "relaxed", "filters", "notes"}, set(full))
+        self.assertLessEqual({"id", "key", "cursor", "snippet", "deleted", "ts_ms"}, set(full["rows"][0]))
 
     def test_dedup_compares_whole_texts(self):
         """For --max-text N from 1 to past the longest text: search --dedup --max-text N folds exactly the rows that

@@ -249,7 +249,7 @@ class HybridEndToEnd(unittest.TestCase):
         p.add_argument("--after")
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            self.assertEqual(DRIVER.run(p.parse_args(["--config", str(self.cfg), "--json", *argv])), 0)
+            self.assertEqual(DRIVER.run(p.parse_args(["--config", str(self.cfg), "--json", "--fields", "all", *argv])), 0)
         self.assertEqual(err.getvalue(), "")                # --json: stdout is one object, the notes in it
         return json.loads(out.getvalue())
 
