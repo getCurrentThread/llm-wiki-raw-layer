@@ -406,6 +406,19 @@ class TestEdges(T.ToyCase):
         self.assertEqual((env["total"], env["index"]["stale"]), (0, False))
         self.assertEqual(run_search("index", "--config", cfg, "--source", "toy")[0], 0)
 
+    def test_a_query_that_starts_with_a_dash(self):
+        cfg = self.bare_config(self.fx.data_root)
+        for args in (["-회의"], ["-q", "-회의"]):                # argparse reads it as an option: the hint says how
+            rc, _out, err = run_search("search", "toy", "--config", cfg, *args)
+            self.assertEqual(rc, 2)
+            self.assertIn("after -- (-- -word) or as -q=QUERY / --query=QUERY", err)
+        for args in (["--", "-회의"], ["-q=-회의"], ["--query=-회의"]):     # these reach the query compiler
+            rc, _out, err = run_search("search", "toy", "--config", cfg, *args)
+            self.assertEqual(rc, 2)
+            self.assertIn("bad query", err)
+        self.assertIn("--max-text must not be negative", run_search("search", "toy", "--config", cfg, "x",
+                                                                    "--max-text", "-1")[2])
+
     def test_data_root_outside_parent_refused(self):
         cfg = self.bare_config(T.TEST_PARENT.parent)        # outside the data parent wherever the checkout is
         self.assertEqual(run_search("index", "--config", cfg)[0], 2)
@@ -438,6 +451,16 @@ class Fake(drv.SearchDriver):
 
     def hit(self, r, tz, marks, width):
         return {"id": r["id"]}
+
+
+class CutTexts(unittest.TestCase):
+    def test_text_and_tools_cut_with_their_context_rows(self):
+        rows = [{"text": "abcdef", "tools": "ab", "context": [{"text": "ab"}, {"text": "abcdefg", "hit": True}]},
+                {"text": "abc", "n": 1}, {"bucket": "2024-10", "n": 2}]
+        self.assertEqual(drv.cut_texts(rows, 3), 2)
+        self.assertEqual(rows, [{"text": "abc…", "tools": "ab", "cut": True,
+                                 "context": [{"text": "ab"}, {"text": "abc…", "hit": True, "cut": True}]},
+                                {"text": "abc", "n": 1}, {"bucket": "2024-10", "n": 2}])
 
 
 class Context(unittest.TestCase):

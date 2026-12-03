@@ -83,7 +83,7 @@ def t_squeeze(m):
 def t_term_matches(body, text, quoted, prefix):
     m, t = t_norm(body), t_norm(text)
     if t_is_literal(t, quoted):
-        return t_edge_find(m, t, False)
+        return t_edge_find(m, t, prefix)
     if t_is_pair(t, quoted):
         return t in m
     return t_edge_find(t_squeeze(m), t, prefix)
@@ -273,6 +273,10 @@ class QueryLanguage(unittest.TestCase):
         self.assertEqual(hits(["회의 vc++", "회의 c++"], "회의 -C++"), {"회의 vc++"})
         self.assertEqual((fts.contains("latest", "test"), fts.contains("a test", "test"), fts.contains("x", None)),
                          (0, 1, 0))
+        bodies = ["AES-256", "AES-25", "xAES-256", "sha"]
+        self.assertEqual(hits(bodies, "AES-25*"), {"AES-256", "AES-25"})      # the star opens a literal term's right edge
+        self.assertEqual(hits(bodies, "AES-25"), {"AES-25"})
+        self.assertEqual(hits(bodies + ["sha AES-256"], "sha -AES-25*"), {"sha"})
 
     def test_two_character_terms_do_not_span_a_space(self):
         bodies = ["3회 의무", "회의 시작", "회 의", "회의실 예약", "공지 3회 의무", "공지 회의", "회의실예약"]

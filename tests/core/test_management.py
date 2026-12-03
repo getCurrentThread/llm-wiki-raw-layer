@@ -107,6 +107,12 @@ class TestDispatch(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("bad: does not load (error ModuleNotFoundError not_a_module_anywhere", out)
 
+    def test_the_default_config_goes_before_the_arguments(self):
+        with Project({"a1": app_files("a1")}), mock.patch("rawlayer.search.driver.main", return_value=0) as main:
+            self.assertEqual(run("search", "a1", "--", "-x")[0], 0)        # "--" ends the options: --config before it
+            argv = main.call_args.args[0]
+            self.assertEqual((argv[:3], argv[4:]), (["search", "a1", "--config"], ["--", "-x"]))
+
     def test_collect_refuses_an_app_without_a_wiki_declaration(self):
         """`collect` exports an app's index to the wiki vault: an app that declares no AppConfig.wiki is refused,
         exit 2, and nothing is read or written."""

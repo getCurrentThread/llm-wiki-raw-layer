@@ -16,6 +16,8 @@ Apps here: {{APPS}}.
 - Stdout is always one JSON object, so never add `2>&1`. Check the exit code first: 0 is a result (zero hits
   included, its remarks in `notes`); any other code (2 usage or no index, 75 busy, 1 error) comes with
   `{"error", "message", "rc"}`: fix the command from `message` instead of reading it as a result.
+- A row's `text` and `tools` are cut at `--max-text` characters (default 2000): a row that was cut says `cut: true`.
+  When the whole text matters, run that search again with `--max-text 0` and a small `--limit`.
 - Turn the request into terms yourself. Korean particles and common endings are stripped automatically (송금을 →
   송금, 회의에서 → 회의, 보냈다 → 보냈 OR 보내): the envelope's `normalized_query` shows what ran, and rows with
   the terms as typed come first. For a verb whose stem changes in other ways, still give both forms. Quote a term,

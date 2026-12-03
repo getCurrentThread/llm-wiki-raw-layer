@@ -512,6 +512,9 @@ class SearchDriver:
                         res["hybrid"] = hy
                 else:
                     res = self.aggregate(con, a, q, flt, tz)
+            if a.max_text and (cut := cut_texts(res["rows"], a.max_text)):
+                index.note(f"{cut} row(s) had a text or tools longer than --max-text {a.max_text}: cut there "
+                           f"(cut: true); --max-text 0 prints them whole")
             env = {"source": self.name, "mode": res["mode"], "query": query, "normalized_query": normalized,
                    "relaxed": relaxed, "window": window, "filters": flt.summary(a), "tz": index.tz_label(tz)}
             env.update({k: v for k, v in res.items() if k != "mode"})
@@ -522,6 +525,18 @@ class SearchDriver:
         finally:
             con.close()
         return index.EXIT_OK
+
+
+def cut_texts(rows, n):
+    """Cut the "text" and "tools" of rows (and of their "context" rows) longer than n characters to n + "…",
+    setting "cut": true on that row; -> how many rows were cut."""
+    cut = 0
+    for row in rows:
+        for k in ("text", "tools"):
+            if isinstance(row.get(k), str) and len(row[k]) > n:
+                row[k], row["cut"] = row[k][:n] + "…", True
+        cut += bool(row.get("cut")) + cut_texts(row["context"] if isinstance(row.get("context"), list) else (), n)
+    return cut
 
 
 # ------------------------------------------------------------------------------------------------ steps

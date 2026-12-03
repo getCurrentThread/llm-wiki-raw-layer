@@ -116,6 +116,10 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(set(hit), {"id", "key", "session_id", "agent", "role", "project", "branch", "model",
                                        "ts", "ts_ms", "date", "text", "snippet", "tools", "cursor"})
         self.assertEqual(self.query('Bash -"run checks"')["total"], 0)
+        cut = self.query("verify", "--max-text", "4")
+        self.assertEqual((cut["rows"][0]["tools"], cut["rows"][0]["cut"]), ("Bash…", True))
+        self.assertIn("--max-text 0 prints them whole", cut["notes"][-1])
+        self.assertNotIn("cut", self.query("verify", "--max-text", "0")["rows"][0])
 
     def fold(self, full=False):
         con = sqlite3.connect(":memory:")

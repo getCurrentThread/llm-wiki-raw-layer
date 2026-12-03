@@ -106,7 +106,8 @@ def main(argv=None):
             return _err(f"app {app} does not load (error {type(e).__name__}; manage.py check {app} --traceback)", 1,
                         rest)
         if cmd.config and not has_option(rest, "--config"):
-            rest = rest + ["--config", str(default_config(app))]        # argv is text
+            # before the user's arguments: a "--" among them ends the options
+            rest = ["--config", str(default_config(app))] + rest        # argv is text
     return cmd.run(app, rest)
 
 

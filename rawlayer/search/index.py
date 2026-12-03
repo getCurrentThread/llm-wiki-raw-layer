@@ -879,7 +879,8 @@ def add_search_arguments(p, modes, sender_help="substring of the sender name (or
     p.add_argument("query", nargs="?", default=None, metavar="QUERY",
                    help="search terms: words AND-ed, \"exact phrase\", a OR b, -exclude, prefix*")
     p.add_argument("-q", "--query", dest="query_opt", default=None, metavar="QUERY",
-                   help="the query as an option (use this when it starts with '-')")
+                   help="the query as an option; one that starts with '-' is given as -q=QUERY or --query=QUERY "
+                        "(-q -x is read as two options), or as QUERY after --")
     p.add_argument("--sender", help=sender_help)
     p.add_argument("--since", metavar="DATE", help="YYYY-MM-DD, YYYY-MM, YYYY, 'YYYY-MM-DD HH:MM' or 3d/12h")
     p.add_argument("--until", metavar="DATE", help="inclusive: 2024-10 ends with the last second of October")
@@ -889,6 +890,9 @@ def add_search_arguments(p, modes, sender_help="substring of the sender name (or
     p.add_argument("--context", type=int, default=0, metavar="N", help="N messages before and after each hit")
     p.add_argument("--limit", type=int, default=20, help="rows (default 20); timeline: newest N months")
     p.add_argument("--width", type=int, default=140, help="snippet width in characters (default 140)")
+    p.add_argument("--max-text", type=int, default=2000, metavar="N",
+                   help="cut a row's text and tools at N characters, marking the row cut: true (default 2000; "
+                        "0 = whole texts)")
     p.add_argument("--include-deleted", action="store_true", help="also show deleted messages (hidden by default)")
     p.add_argument("--json", action="store_true",
                    help="a failure is one object on stdout too (the result always is one)")
@@ -914,10 +918,17 @@ def check_numbers(a):
         raise UsageError("--context must not be negative")
     if a.width < 20:
         raise UsageError("--width must be at least 20")
+    if a.max_text < 0:
+        raise UsageError("--max-text must not be negative (0 = whole texts)")
 
 
 class Parser(argparse.ArgumentParser):
     """argparse that raises UsageError instead of exiting, so main() owns the exit code."""
 
     def error(self, message):
+        # argparse reads a query that starts with '-' as an option
+        if (message.startswith("unrecognized arguments:")
+                and any(w.startswith("-") for w in message.split(":", 1)[1].split())) \
+                or message.startswith("argument -q/--query: expected one argument"):
+            message += "; a query that starts with '-' is given after -- (-- -word) or as -q=QUERY / --query=QUERY"
         raise UsageError(message)

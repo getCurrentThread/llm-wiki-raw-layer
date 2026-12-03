@@ -33,7 +33,8 @@ when it is quoted, or t contains a D character (or has no N/L character at all: 
 N/L character is a single N character (a "weak" term). A PAIR term is an unquoted t of exactly two N
 characters ("회의"). Then:
 
-  * a literal term matches message m iff some occurrence norm(m)[i:j] == t satisfies the edge rule below;
+  * a literal term matches message m iff some occurrence norm(m)[i:j] == t satisfies the edge rule below
+    (`*` lifting its right half: "AES-25*" finds "AES-256");
   * a pair term matches m  iff  t is a substring of norm(m) (not of sq: "회의" does not find "회 의");
   * any other term (t is two or more N/L characters, no D) matches m iff, with s = sq(norm(m)), some
     occurrence s[i:j] == t satisfies the edge rule, `*` lifting its right half.
@@ -87,7 +88,7 @@ has OR, see Query.alt).
 
 A literal term is checked with rs_contains() (see register_functions()) and, when possible,
 narrowed through the index by a phrase that is a necessary condition: the term tokenised the same
-way (the edge rule closes every Latin run of t, so each is a whole run of m).
+way (the edge rule closes every Latin run of t, so each is a whole run of m; a `*` makes the last one a prefix).
 
 TITLE COLUMN (opt-in: fts_ddl(title=True))
 ------------------------------------------
@@ -313,7 +314,7 @@ def _phrase(toks: list, prefix: bool = False) -> str:
     return '"' + " ".join(toks) + '"' + ("*" if prefix else "")
 
 
-def _literal_phrase(t: str) -> str:
+def _literal_phrase(t: str, prefix: bool = False) -> str:
     """A necessary-condition phrase for the literal (normalised) text t, or '' if none.
 
     If t matches m (the edge rule), every Latin run of t is a whole run of m (closed by t's own D characters
@@ -321,7 +322,7 @@ def _literal_phrase(t: str) -> str:
     special: their bigrams are bigrams of m's run, and head/tail tokens only arise between two runs of t.
     """
     toks = _tokens_of(_runs(t))
-    return _phrase(toks) if any(tok != SEP for tok in toks) else ""
+    return _phrase(toks, prefix) if any(tok != SEP for tok in toks) else ""
 
 
 def build_fts_query(query: str) -> Query:
@@ -359,12 +360,14 @@ def build_fts_query(query: str) -> Query:
                 f"Literal terms cannot be combined with OR without returning a wrong count -- "
                 f"run the alternatives as separate searches.")
         if literal:
+            prefix = prefix and t[-1] in _LATIN
+            needle = t + SEP if prefix else t       # a trailing SEP tells rs_contains the right edge is open ("AES-25*")
             if op == "NOT":
-                exclude.append(t)
+                exclude.append(needle)
                 continue
             marks.append(text)
-            (weak if is_weak_term(text) else verify).append(t)
-            ph = _literal_phrase(t)
+            (weak if is_weak_term(text) else verify).append(needle)
+            ph = _literal_phrase(t, prefix)
             if ph and ph not in narrow:
                 narrow.append(ph)
             continue
@@ -414,9 +417,12 @@ def contains(text, needle) -> int:
     if text is None or needle is None:
         return 0
     s = norm(text)
+    right = not needle.endswith(SEP)                # the mark of a prefix term (build_fts_query)
+    if not right:
+        needle = needle[:-1]
     if needle not in s:
         return 0
-    left, right = needle[:1] in _LATIN, needle[-1:] in _LATIN
+    left, right = needle[:1] in _LATIN, right and needle[-1:] in _LATIN
     if not (left or right):
         return 1
     i = s.find(needle)
