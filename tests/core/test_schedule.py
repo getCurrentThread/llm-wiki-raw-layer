@@ -495,6 +495,17 @@ class TestManage(Case):
         self.assertIn("--config belongs to one app", err)
         self.assertEqual(self.check("nope")[0], 2)
 
+    def test_rebuild_state_replays_once(self):
+        """--rebuild-state is one full replay, not a check replay and then a rebuild; a refused config is none."""
+        from rawlayer.capture import run as capture_run  # noqa: PLC0415
+        calls = []
+        with mock.patch.object(capture_run, "main", lambda *a, **k: calls.append(k) or 0):
+            self.assertEqual(self.check("toy", "--config", self.fx.config_path, "--rebuild-state")[0], 0)
+            self.assertEqual(calls, [{"check": False}])
+            self.fx.set_cfg(toy_system="yes")
+            self.assertEqual(self.check("toy", "--config", self.fx.config_path, "--rebuild-state")[0], 2)
+        self.assertEqual(len(calls), 1)
+
     def test_check_survives_a_broken_hook(self):
         """check and install read an app's task_checks through the same guard."""
         for hook, note in ((lambda s, c: None, "task_checks must return a list of strings"),

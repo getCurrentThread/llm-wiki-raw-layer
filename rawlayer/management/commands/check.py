@@ -111,10 +111,10 @@ class Check:
             if name not in here and (Path(conf.PROJECT_DIR) / str(name) / "apps.py").is_file():
                 print(f"settings: {name} excluded")
 
-    def config(self, app, path, given, ledger=True):
+    def config(self, app, path, given, verify=True):
         """The app's config: it loads, its data root's ledger is the app's, the folded state matches that ledger
         (replay --check), and whether the scheduled task would take it (a note only: a development config need
-        not be fit for the task)."""
+        not be fit for the task). True when the config and its ledger were accepted."""
         from ...capture import ledger  # noqa: PLC0415
         from ...capture.config import Config, ConfigError  # noqa: PLC0415
         if not given and not Path(path).is_file():
@@ -137,15 +137,16 @@ class Check:
             print("check: config refused (the data root's ledger belongs to another app)", file=sys.stderr)
             return
         print("config: ok")
-        if ledger:
+        if verify:
             self.ledger(path)
         try:
             s = schedule.task_settings(app)
         except schedule.ScheduleError:
-            return                      # reported with the app
+            return True                 # reported with the app
         if s:
             for p in schedule.task_problems(cfg, registry.apps()):
                 self.note(f"schedule install would refuse this config: {p}")
+        return True
 
     def ledger(self, path, rebuild=False):
         """The folded state against the ledger: replay --check folded in (the old replay command), a full replay
@@ -195,9 +196,9 @@ class Command(BaseCommand):
         c.settings()
         if a.app is not None:
             if c.app(a.app):
-                c.config(a.app, a.config or default_config(a.app), a.config is not None,
-                         ledger=not a.rebuild_state)
-                if a.rebuild_state:
+                ok = c.config(a.app, a.config or default_config(a.app), a.config is not None,
+                              verify=not a.rebuild_state)
+                if a.rebuild_state and ok:
                     c.ledger(a.config or default_config(a.app), rebuild=True)
         else:
             if not apps:
