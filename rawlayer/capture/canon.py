@@ -12,16 +12,6 @@ KST_OFFSET_S = 32400
 _EPOCH = _dt.datetime(1970, 1, 1)
 
 
-def enc(x):
-    if isinstance(x, (bytes, bytearray, memoryview)):
-        return {"$b64": base64.b64encode(bytes(x)).decode("ascii")}
-    if isinstance(x, dict):
-        return {str(k): enc(v) for k, v in x.items()}
-    if isinstance(x, (list, tuple)):
-        return [enc(v) for v in x]
-    return x
-
-
 def _b64(o):
     if isinstance(o, (bytes, bytearray, memoryview)):
         return {"$b64": base64.b64encode(bytes(o)).decode("ascii")}
@@ -32,8 +22,7 @@ _ENCODER = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=
 
 
 def canon(x) -> str:
-    """Same bytes as json.dumps(enc(x), ...) of SPEC 6 (the C encoder does the walk; bytes go through
-    `default`). Every dict key in this package is already a str. Raises ValueError for NaN/Inf."""
+    """Canonical JSON of SPEC 6 (sorted keys, no spaces, ASCII; bytes go through `default` as {"$b64": ...}). Every dict key in this package is already a str. Raises ValueError for NaN/Inf."""
     return _ENCODER.encode(x)
 
 

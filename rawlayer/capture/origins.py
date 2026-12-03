@@ -100,10 +100,13 @@ def process_container(orun: OriginRun, c):
     ctx = orun.ctx
     spec = orun.spec
     origin = orun.origin
-    if c.status not in spec.ok_statuses or c.iter_obs is None:
-        orun.containers[c.sid] = c.facts_base()
+
+    def done(facts):
+        orun.containers[c.sid] = facts
         _merge_notes(orun, c)
-        return
+
+    if c.status not in spec.ok_statuses or c.iter_obs is None:
+        return done(c.facts_base())
     heads = state.heads_for_src(ctx.state, origin, c.sid)
     orun.spill.begin()
     put_mark = orun.counts["put"]   # a rolled-back container takes its puts out of the manifest count too
@@ -146,17 +149,13 @@ def process_container(orun: OriginRun, c):
         orun.counts["put"] = put_mark
         c.status = spec.fail_status(e.status)
         c.notes[e.note] += 1
-        orun.containers[c.sid] = c.facts_base()
-        _merge_notes(orun, c)
-        return
+        return done(c.facts_base())
     except (sqlite3.Error, OSError):
         orun.spill.rollback()
         orun.counts["put"] = put_mark
         c.status = spec.fail_status("error")
         c.notes["read_error"] += 1
-        orun.containers[c.sid] = c.facts_base()
-        _merge_notes(orun, c)
-        return
+        return done(c.facts_base())
     finally:
         if c.cleanup:
             try:
@@ -175,8 +174,7 @@ def process_container(orun: OriginRun, c):
     f["kinds"] = {k: {"n": len(v), "digest": canon.facts_digest(v)} for k, v in sorted(kinds.items())}
     if days:
         f["days"] = dict(sorted(days.items()))
-    orun.containers[c.sid] = f
-    _merge_notes(orun, c)
+    done(f)
 
 
 def _merge_notes(orun, c):

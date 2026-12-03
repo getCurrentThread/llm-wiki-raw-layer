@@ -18,6 +18,7 @@ from pathlib import Path
 from rawlayer.capture import run
 from rawlayer.capture import ledger as ledger_mod
 from rawlayer.capture.ledger import LedgerCorrupt
+from tests.core import ledgercheck
 from tests.core import toyfix as T
 from tests.core.toyfix import (capture, cli_main, crash_at, export, invariants, item, ledger, manifests,
                                replay_diff)
@@ -84,7 +85,7 @@ class TestRealProcessKill(Reference):
                     self.assertEqual(capture(fx), 0)
                     lg = ledger(fx)
                     self.assertEqual(export(fx), self.ref)
-                    self.assertEqual(lg.leftovers(), 0)
+                    self.assertEqual(ledgercheck.leftovers(lg), 0)
                     self.assertEqual(replay_diff(fx), 0)
                     self.assertEqual(invariants(fx)[0], {})
                     mans = manifests(fx)
@@ -108,7 +109,7 @@ class TestRecovery(Reference):
         man = self.stray("manifests/00000007-1700000000000-abcd.json.part")
         self.assertEqual(capture(self.fx), 0)
         self.assertTrue(seg.exists() and man.exists())
-        self.assertEqual(ledger(self.fx).leftovers(), 2)
+        self.assertEqual(ledgercheck.leftovers(ledger(self.fx)), 2)
         self.assertEqual(invariants(self.fx)[0], {"leftover": 2})
 
     def test_same_seq_stray_survives_a_discarded_commit(self):
@@ -124,7 +125,7 @@ class TestRecovery(Reference):
         self.assertTrue(named)
         self.assertEqual(capture(self.fx), 0)
         self.assertTrue(stray.exists())
-        self.assertEqual(lg.part_files(), [stray])
+        self.assertEqual(ledgercheck.part_files(lg), [stray])
         for rel in named:
             self.assertFalse(lg.raw.joinpath(*rel.split("/")).exists())
 
@@ -150,7 +151,7 @@ class TestRecovery(Reference):
                         inf["manifest_part"] = str(Path("raw", *inf["manifest_part"].split("/")))
                     T.write_json(lg.inflight, inf)
                     self.assertEqual(capture(fx), 0)
-                    self.assertEqual((lg.leftovers(), replay_diff(fx)), (0, 0))
+                    self.assertEqual((ledgercheck.leftovers(lg), replay_diff(fx)), (0, 0))
                     self.assertEqual(len(manifests(fx)), n_manifests)
                 finally:
                     T.force_rmtree(fx.base)
@@ -162,7 +163,7 @@ class TestRecovery(Reference):
         tmp.write_bytes(b'{"run": "17')
         self.assertEqual(capture(self.fx), 0)
         self.assertFalse(tmp.exists())
-        self.assertEqual(lg.leftovers(), 0)
+        self.assertEqual(ledgercheck.leftovers(lg), 0)
 
     def test_inflight_outside_ledger_refused(self):
         """An inflight.json naming a file outside ledger/ or manifests/ is a ledger defect: capture exits 1 and
@@ -175,7 +176,7 @@ class TestRecovery(Reference):
                                    "manifest_part": "manifests/00000002-1700000000000-abcd.json.part"})
         self.assertEqual(cli_main(self.fx, "capture", "toy_a"), 1)
         self.assertTrue(victim.exists())
-        self.assertEqual(ledger(self.fx).leftovers(), 1)
+        self.assertEqual(ledgercheck.leftovers(ledger(self.fx)), 1)
         self.assertEqual(invariants(self.fx)[0], {"leftover": 1})
 
     def test_killed_during_recovery(self):
@@ -192,7 +193,7 @@ class TestRecovery(Reference):
             "else real(p)\n")), 9)
         self.assertEqual(capture(self.fx), 0)
         lg = ledger(self.fx)
-        self.assertEqual((lg.leftovers(), invariants(self.fx)[0]), (0, {}))
+        self.assertEqual((ledgercheck.leftovers(lg), invariants(self.fx)[0]), (0, {}))
         self.assertEqual(export(self.fx), self.ref)
 
 

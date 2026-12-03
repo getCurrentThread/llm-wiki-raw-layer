@@ -9,6 +9,7 @@ import subprocess
 import sys
 import uuid
 
+from rawlayer.capture.fsio import lock_fd, unlock_fd
 from rawlayer.capture.origins import Origin
 from rawlayer.registry import identifiers, text  # noqa: F401 -- the apps import them from here
 
@@ -160,22 +161,13 @@ def locked(root):
             fh.flush()
         fh.seek(0)
         try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_fd(fh.fileno())
         except OSError:
             raise FetchError("collector_busy") from None
         try:
             yield
         finally:
-            fh.seek(0)
-            if os.name == "nt":
-                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(fh, fcntl.LOCK_UN)
+            unlock_fd(fh.fileno())
 
 
 def bind(root, ident):

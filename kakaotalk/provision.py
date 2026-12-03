@@ -26,14 +26,6 @@ from . import keychain
 from . import keystore as kv
 
 
-def _users_dir() -> str | None:
-    """The client's users folder, or None where no Windows client lives (no LOCALAPPDATA)."""
-    try:
-        return kv.users_dir()
-    except KeyError:
-        return None
-
-
 def store_file(udir) -> str | None:
     """The keystore store in a client user directory: appstate.dat (v2), else keystore.bin (v1)."""
     for name in ("appstate.dat", "keystore.bin"):

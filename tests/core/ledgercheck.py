@@ -100,7 +100,7 @@ def seal(raw, mans, bad, records_by_seg):
                 bad["records_mismatch"] += 1
         prev = Path(path).read_bytes()
     # os.walk, not Path.walk: Path.walk enters no junction and files a link to a directory as a file (as in
-    # Ledger.part_files, whose leftovers this must agree with)
+    # part_files() below, which this must agree with)
     for dp, _d, fs in os.walk(raw):
         dp = Path(dp)
         for f in fs:
@@ -109,6 +109,27 @@ def seal(raw, mans, bad, records_by_seg):
                 bad["leftover"] += 1
             elif f.endswith(".jsonl.gz") and os.path.normcase(os.path.abspath(full)) not in referenced:
                 bad["unreferenced"] += 1
+
+
+def part_files(lg):
+    out = []
+    # os.walk, not Path.walk: Path.walk enters no junction and files a link to a directory as a file
+    for dp, _d, fs in os.walk(lg.ledger_dir):
+        for f in fs:
+            if f.endswith(".part"):
+                out.append(Path(dp, f))
+    return sorted(out, key=str)         # text order (a Windows Path sorts case-blind)
+
+
+def manifest_parts(lg):
+    if not lg.man_dir.is_dir():
+        return []
+    return sorted((p for p in lg.man_dir.iterdir() if p.name.endswith(".part")), key=lambda p: p.name)
+
+
+def leftovers(lg):
+    """.part files and inflight.json still on disk (must be 0 after recovery)."""
+    return len(part_files(lg)) + len(manifest_parts(lg)) + (1 if lg.inflight.exists() else 0)
 
 
 def pending_fold_violations(mans, absent_by_seq, origin):

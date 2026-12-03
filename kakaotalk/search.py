@@ -438,17 +438,7 @@ class _Filters(drv.Filters):
     def __init__(self, a, tz):
         super().__init__(a, tz)
         self.selector = self.selector or bool(a.room)
-        if a.room:
-            ors = []
-            for r in a.room:
-                sql, ps = index.like("t.room", r)
-                if r.strip().isdigit():
-                    ors.append(f"(t.chat_id = ? OR {sql})")
-                    self.params += [r.strip()] + ps
-                else:
-                    ors.append(sql)
-                    self.params += ps
-            self.where.append("(" + " OR ".join(ors) + ")")
+        self.like_any(self.where, self.params, "t.room", a.room, "t.chat_id = ?", str.strip)
         self.like_any(self.where, self.params, "t.sender", [a.sender] if a.sender else [], "t.author_id = ?", str.strip)
 
     def summary(self, a):
@@ -552,15 +542,8 @@ class KakaoSearch(drv.SearchDriver):
 
     def list_all(self, con, a, tz):
         where, params = [], []
-        for r in a.room:
-            sql, ps = index.like("title", r)
-            if r.strip().isdigit():
-                where.append(f"(chat_id = ? OR {sql})")
-                params += [r.strip()] + ps
-            else:
-                where.append(sql)
-                params += ps
-        w = (" WHERE " + " OR ".join(where)) if where else ""
+        drv.Filters.like_any(where, params, "title", a.room, "chat_id = ?", str.strip)
+        w = (" WHERE " + where[0]) if where else ""
         total = con.execute(f"SELECT count(*) FROM rooms{w}", params).fetchone()[0]
         rows = con.execute(f"SELECT * FROM rooms{w} ORDER BY n DESC, chat_id LIMIT ?", params + [a.limit]).fetchall()
         return {"mode": "list", "total": total, "rows": [

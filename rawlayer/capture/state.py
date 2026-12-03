@@ -50,18 +50,23 @@ def head_seq(con):
     return int(r[0]) if r else 0
 
 
+_HEAD_COLS = "rev, op, h, src, kind, pending"
+
+
+def _heads(con, where, args):
+    return {k: Head(*r) for k, *r in con.execute(f"SELECT key, {_HEAD_COLS} FROM heads WHERE {where}", args)}
+
+
 def heads_for_src(con, origin, src):
-    return {k: Head(rev, op, h, s, kind, p) for k, rev, op, h, s, kind, p in con.execute(
-        "SELECT key, rev, op, h, src, kind, pending FROM heads WHERE origin=? AND src=?", (origin, src))}
+    return _heads(con, "origin=? AND src=?", (origin, src))
 
 
 def heads_for_origin(con, origin):
-    return {k: Head(rev, op, h, s, kind, p) for k, rev, op, h, s, kind, p in con.execute(
-        "SELECT key, rev, op, h, src, kind, pending FROM heads WHERE origin=?", (origin,))}
+    return _heads(con, "origin=?", (origin,))
 
 
 def head(con, origin, key):
-    r = con.execute("SELECT rev, op, h, src, kind, pending FROM heads WHERE origin=? AND key=?", (origin, key)).fetchone()
+    r = con.execute(f"SELECT {_HEAD_COLS} FROM heads WHERE origin=? AND key=?", (origin, key)).fetchone()
     return Head(*r) if r else None
 
 

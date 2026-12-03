@@ -97,6 +97,22 @@ def config_for(app, base):
     return cfg
 
 
+def _verdict(app, cfg, cfg_path, attention, ok_tail=""):
+    """The end of setup: placeholders left, then the config the app's loader accepts; the exit code."""
+    left = placeholders(cfg)
+    if left:
+        _say(f"{app}: fill in config.json: {', '.join(left)}; then manage.py check {app}")
+        return 3
+    from ...capture.config import Config, ConfigError  # noqa: PLC0415
+    try:
+        Config(cfg_path)
+    except ConfigError as e:
+        _say(f"{app}: config refused ({e}); manage.py check {app} after fixing it")
+        return 3
+    _say(f"{app}: config ok" + ok_tail)
+    return 3 if attention else 0
+
+
 class Command(BaseCommand):
     help = ("make the machine ready for the app's capture: data parent (ACL, Search exclusion), data root, "
             "config.json, and the app's own defaults and provisioning (--provision reruns only the provisioning)")
@@ -141,18 +157,7 @@ class Command(BaseCommand):
             for problem in registry.get().apps[0].setup_provision(cfg, _say, a.restart_client, a.scan, a.root):
                 attention += 1
                 _say(problem)
-            left = placeholders(cfg)
-            if left:
-                _say(f"{app}: fill in config.json: {', '.join(left)}; then manage.py check {app}")
-                return 3
-            from ...capture.config import Config, ConfigError  # noqa: PLC0415
-            try:
-                Config(cfg_path)
-            except ConfigError as e:
-                _say(f"{app}: config refused ({e}); manage.py check {app} after fixing it")
-                return 3
-            _say(f"{app}: config ok")
-            return 3 if attention else 0
+            return _verdict(app, cfg, cfg_path, attention)
         if cfg_path.exists() and not a.force:
             print(f"setup: refused: {app}'s config.json is already there (--force replaces it, "
                   "--provision reruns its provisioning)", file=sys.stderr)
@@ -196,15 +201,5 @@ class Command(BaseCommand):
         for problem in registry.get().apps[0].setup_provision(cfg, _say, a.restart_client, a.scan, a.root):
             attention += 1
             _say(problem)
-        left = placeholders(cfg)
-        if left:
-            _say(f"{app}: fill in config.json: {', '.join(left)}; then manage.py check {app}")
-            return 3
-        from ...capture.config import Config, ConfigError  # noqa: PLC0415
-        try:
-            Config(cfg_path)
-        except ConfigError as e:
-            _say(f"{app}: config refused ({e}); manage.py check {app} after fixing it")
-            return 3
-        _say(f"{app}: config ok" + ("" if not attention else "; capture will refuse until the data parent is fixed"))
-        return 3 if attention else 0
+        return _verdict(app, cfg, cfg_path, attention,
+                        "; capture will refuse until the data parent is fixed" if attention else "")

@@ -84,7 +84,6 @@ def code_paths():
     appkit/archive.py (their origins sync through it), config/ (the settings) and the selected app's folder (another
     app's change is not this ledger's code). With no app selected (the core tests' toy apps), the whole project
     directory."""
-    from .. import registry  # noqa: PLC0415
     app = registry.selected()
     if app is None:
         return ["."]
@@ -395,7 +394,6 @@ def replay(cfg, check_only):
         if seal:
             return 1
         tmp = Path(ledger.work_root, "replay-state.sqlite")
-        Path(ledger.work_root).mkdir(parents=True, exist_ok=True)
         rebuilt = state.rebuild(ledger, tmp)
         rebuilt.close()
         diff = state.compare(con, tmp)
@@ -408,10 +406,9 @@ def replay(cfg, check_only):
             con = state.open_state(dst)
         return 0 if (bad == 0 or not check_only) else 1
     finally:
-        for p in (Path(ledger.work_root, "replay-state.sqlite"),):
-            try:
-                p.unlink()
-            except OSError:
-                pass
+        try:
+            Path(ledger.work_root, "replay-state.sqlite").unlink()
+        except OSError:
+            pass
         con.close()
         lock.release()

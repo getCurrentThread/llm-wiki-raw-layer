@@ -11,7 +11,7 @@ import unittest
 
 
 from kakaotalk import keychain, keystore, provision
-from kakaotalk.readers.edb import load_keystore
+from kakaotalk.readers.edb import read_keystore, room_keys
 from kakaotalk.tests import edbfix as E
 from kakaotalk.tests.fixtures import Fixture
 from kakaotalk.tests.helpers import _force, capture, records
@@ -178,9 +178,9 @@ class TestKeystoreDerivation(Base):
         for chat in (31, 32):
             self.assertEqual(d[f"chat_data\\chatLogs_{chat}.edb"]["key_hex"], E.key_for(chat).hex())
             self.assertIs(d[f"chat_data\\chatLogs_{chat}.edb"]["header_ok"], True)
-        self.assertEqual(d["chat_data\\ocii_v2.edb"]["chatId"], None)          # carried, ignored by load_keystore
+        self.assertEqual(d["chat_data\\ocii_v2.edb"]["chatId"], None)          # carried, ignored by room_keys
         inputs = InputSet(Config(self.fx.config_path))
-        keys, _all, ok_ids = load_keystore(inputs.keystore)
+        keys, _all, ok_ids = room_keys(read_keystore(inputs.keystore))
         self.assertEqual(ok_ids, {"31", "32"})
         self.assertEqual(keys["31"], E.key_for(31))
         self.assertEqual(capture(self.fx, ["edb"]), 0)

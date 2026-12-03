@@ -50,11 +50,6 @@ def read_keystore(path):
     return d
 
 
-def load_keystore(path):
-    """(keys {chatId: 32-byte key} for header_ok entries, all_ids, ok_ids). Keys never leave this process."""
-    return room_keys(read_keystore(path))
-
-
 def room_keys(d):
     keys, all_ids, ok_ids = {}, set(), set()
     for rel, e in d.items():
@@ -75,11 +70,6 @@ def room_keys(d):
     return keys, all_ids, ok_ids
 
 
-def chat_of(name):
-    m = _FILE.fullmatch(name)
-    return m.group(1) if m else None
-
-
 def extra_key(d, rel):
     """Any non-room database's key from the parsed keystore (its DEK is wrapped in the same store; the
     chat-list database's, LIST_REL, rides along in setup's derivation), or None. Keys never leave this process."""
@@ -93,13 +83,11 @@ def extra_key(d, rel):
     return k if len(k) == 32 else None
 
 
-def list_titles(d, key, work_dir):
-    """{chatId: title} from the client's chat-list database next to the rooms (chatListInfo.edb, the same page
-    format and WAL rules), or {} when it does not read or names nothing. Best-effort by design: the rooms are
-    the origin's business, the list only titles them, so a missing key or an unreadable file degrades to
-    untitled rooms -- never an error."""
+def _read_db(main_path, wal_path, key, work_dir, read):
+    """read(connection) over the decrypted image of a client database, or {} when it does not read: the shared
+    best-effort path of the chat list and the user database."""
     try:
-        main, wal, _st = stable_read(d / LIST_FILE, d / (LIST_FILE + "-wal"))
+        main, wal, _st = stable_read(main_path, wal_path)
         img, _facts = build_image(key, main, wal)
         del main, wal
         if img is None or not header_ok(img):
@@ -110,7 +98,7 @@ def list_titles(d, key, work_dir):
             del img
             con = fsio.connect_ro(tmp, immutable=True)
             try:
-                return roomlist.chat_titles(con)
+                return read(con)
             finally:
                 con.close()
         finally:
@@ -119,6 +107,14 @@ def list_titles(d, key, work_dir):
                 fsio.remove_file(tmp.with_name(tmp.name + suf))
     except (ContainerError, sqlite3.Error, OSError, ValueError):
         return {}
+
+
+def list_titles(d, key, work_dir):
+    """{chatId: title} from the client's chat-list database next to the rooms (chatListInfo.edb, the same page
+    format and WAL rules), or {} when it does not read or names nothing. Best-effort by design: the rooms are
+    the origin's business, the list only titles them, so a missing key or an unreadable file degrades to
+    untitled rooms -- never an error."""
+    return _read_db(d / LIST_FILE, d / (LIST_FILE + "-wal"), key, work_dir, roomlist.chat_titles)
 
 
 USERS_FILE = "TalkUserDB.edb"
@@ -129,27 +125,8 @@ def user_names(user_dir, key, work_dir):
     """Sender names from the client's own user database beside the rooms (TalkUserDB.edb at the user
     directory's root, the same page format and key store), or {} -- best-effort, like the titles. The names
     are the accounts' display names (nickName; the owner's own alias only where the account has none)."""
-    try:
-        main, wal, _st = stable_read(Path(user_dir) / USERS_FILE, Path(user_dir) / (USERS_FILE + "-wal"))
-        img, _facts = build_image(key, main, wal)
-        del main, wal
-        if img is None or not header_ok(img):
-            return {}
-        tmp = Path(work_dir) / (secrets.token_hex(8) + ".sqlite")
-        try:
-            tmp.write_bytes(img)
-            del img
-            con = fsio.connect_ro(tmp, immutable=True)
-            try:
-                return roomlist.user_names(con)
-            finally:
-                con.close()
-        finally:
-            fsio.remove_file(tmp)
-            for suf in ("-wal", "-shm", "-journal"):
-                fsio.remove_file(tmp.with_name(tmp.name + suf))
-    except (ContainerError, sqlite3.Error, OSError, ValueError):
-        return {}
+    return _read_db(Path(user_dir) / USERS_FILE, Path(user_dir) / (USERS_FILE + "-wal"), key, work_dir,
+                    roomlist.user_names)
 
 
 def edb_sid(chat):

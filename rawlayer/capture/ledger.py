@@ -100,24 +100,6 @@ class Ledger:
         return frozenset((e["origin"], e["key"]) for e in d.get("keys", []))
 
     # ---- recovery
-    def part_files(self):
-        out = []
-        # os.walk, not Path.walk: Path.walk enters no junction and files a link to a directory as a file
-        for dp, _d, fs in os.walk(self.ledger_dir):
-            for f in fs:
-                if f.endswith(".part"):
-                    out.append(Path(dp, f))
-        return sorted(out, key=str)         # text order (a Windows Path sorts case-blind)
-
-    def manifest_parts(self):
-        if not self.man_dir.is_dir():
-            return []
-        return sorted((p for p in self.man_dir.iterdir() if p.name.endswith(".part")), key=lambda p: p.name)
-
-    def leftovers(self):
-        """.part files and inflight.json still on disk (must be 0 after recovery)."""
-        return len(self.part_files()) + len(self.manifest_parts()) + (1 if self.inflight.exists() else 0)
-
     def _named(self, rel, under):
         """Absolute path of an inflight.json entry, or None unless it is a .part strictly below `under`.
         SPEC 9.1 does not fix the spelling: raw-relative with '/' (what commit writes), data_root-relative
@@ -137,7 +119,7 @@ class Ledger:
 
     def recover(self):
         """Finish or discard the commit inflight.json describes (SPEC 9.1 step 9). Only the files it names are
-        touched: any other .part is evidence of damage and stays on disk (leftovers() counts it).
+        touched: any other .part is evidence of damage and stays on disk.
         Returns 'none', 'finished' or 'discarded'."""
         fsio.remove_file(fsio.suffixed(self.inflight, ".tmp"))  # a torn atomic_write; inflight.json itself is whole
         if not self.inflight.exists():
