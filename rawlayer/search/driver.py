@@ -5,6 +5,7 @@ search.py without one supplies add_arguments(p) and run(a) itself. The base owns
 the hits/browse/aggregate queries and filters, and the group rows of the aggregate modes; an app adds its own
 dispatch (mattermost's --thread) through check_args/extra_result. The index and search steps (main) are at the end."""
 import argparse
+import json
 import re
 import sqlite3
 import sys
@@ -546,7 +547,7 @@ class SearchDriver:
             env.update(updated_at=meta.get("updated_at"),
                        index={"seq": fresh["seq"], "ledger_seq": fresh["ledger_seq"], "stale": fresh["stale"]},
                        notes=index._NOTES)
-            print(index.dumps(env))
+            print(lines(env, a.width) if a.format == "lines" else index.dumps(env))
         finally:
             con.close()
         return index.EXIT_OK
@@ -593,6 +594,41 @@ def keep_fields(rows, fields):
         rows[i] = {k: v for k, v in row.items() if k in fields or k in ("context", "also")}
         if isinstance(rows[i].get("context"), list):
             keep_fields(rows[i]["context"], fields)
+
+
+PLACE_KEYS = ("room", "channel", "page_title", "subject", "project")    # where a row is from, by app
+
+
+def lines(env, width=140):
+    """--format lines: the envelope as text -- a "#" line of totals and flags (one per app of `search all`), the
+    notes, then one line per row: date | [app] | room/channel/page/subject/project | sender | snippet (a group or
+    timeline row: label | n); context rows indented under their hit, the hit itself marked ">"."""
+    def tags(e):
+        ix = e.get("index") or {}
+        return "".join(f" {k}" for k in ("relaxed", "window") if e.get(k)) + (" stale" if ix.get("stale") else "") \
+            + (f" error: {e['message']}" if e.get("error") else "")
+
+    def line(r):
+        if "n" in r and "date" not in r:
+            return f"{r.get('label') or r.get('bucket') or ''} | {r['n']}"
+        text = r.get("snippet") or index.clip(index.flat(r.get("text")), width)
+        cols = [r.get("date"), *([r["app"]] if "app" in r else []), next((r[k] for k in PLACE_KEYS if r.get(k)), ""),
+                r.get("sender") or r.get("role"), index.flat(text)]
+        return " | ".join(str(c or "") for c in cols)
+
+    rows = env.get("rows") or []
+    out = [f"# {env.get('source')} {env.get('mode', 'hits')} total={env.get('total')} shown={len(rows)}{tags(env)}"]
+    for app, e in (env.get("apps") or {}).items():
+        out.append(f"# {app} total={e.get('total')}{tags(e)}")
+        out.extend(f"# note [{app}]: {n}" for n in e.get("notes") or [])
+    out.extend(f"# note: {n}" for n in env.get("notes") or [])
+    if env.get("page"):
+        out.append("# page " + json.dumps(env["page"], ensure_ascii=False))
+    for r in rows:
+        out.append(line(r))
+        if isinstance(r.get("context"), list):
+            out.extend(("> " if c.get("hit") else "  ") + line(c) for c in r["context"])
+    return "\n".join(out)
 
 
 # ------------------------------------------------------------------------------------------------ steps

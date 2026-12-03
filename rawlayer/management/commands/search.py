@@ -41,6 +41,7 @@ def search_all(apps, argv):
     ap.add_argument("--sort", default="rank")
     ap.add_argument("--fields")
     ap.add_argument("--dedup", action="store_true")
+    ap.add_argument("--format", choices=("json", "lines"), default="json")     # the apps answer in JSON
     own, rest = ap.parse_known_args(argv)
     project = Path(conf.PROJECT_DIR)
 
@@ -55,8 +56,9 @@ def search_all(apps, argv):
     with ThreadPoolExecutor(len(apps) or 1) as pool:
         envs = dict(zip(apps, pool.map(one, apps)))
     index.setup_stdio()
-    print(index.dumps(merge(envs, own.limit, own.sort, own.dedup,
-                            [f.strip() for f in own.fields.split(",")] if own.fields else None)))
+    env = merge(envs, own.limit, own.sort, own.dedup,
+                [f.strip() for f in own.fields.split(",")] if own.fields else None)
+    print(driver.lines(env) if own.format == "lines" else index.dumps(env))
     rcs = [e.get("rc", 0) for e in envs.values()]
     return 0 if 0 in rcs else (rcs[0] if rcs else 2)
 

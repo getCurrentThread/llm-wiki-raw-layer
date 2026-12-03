@@ -139,7 +139,8 @@ model by a property test in `tests/core/test_fts.py`. A search prints one envelo
 `apps` holds every app's own total, index and notes (or its error). Hits come best match first; `--sort newest` or
 `oldest` orders them by date. `--fields date,room,text` keeps only those keys of a row, `--dedup` folds rows with
 the same text (one notice posted in several places) into the first, which lists the others in `also`, and a note
-says when `total` is more than the rows shown.
+says when `total` is more than the rows shown. `--format lines` prints one text line per row instead of the
+envelope (date | room, channel or page | sender | snippet, under a line of totals; `search all` adds the app).
 A row's `text`, `tools` and `recipients`, its `context` rows' too, are cut at `--max-text` characters (default 2000;
 such a row says `cut: true` and a note counts the cuts): `--max-text 0` prints them whole.
 With `--json` a search that fails prints `{"error", "message", "rc"}`

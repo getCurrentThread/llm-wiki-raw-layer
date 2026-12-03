@@ -27,6 +27,9 @@ Apps here: {{APPS}}.
   word pair matches hundreds of unrelated rows.
 - To read hits in time order use `--sort oldest` (or `newest`); to keep the output small, `--fields
   date,room,text`; when one notice was posted in several rooms or apps, `--dedup`.
+- To skim or filter results use `--format lines` (one line per row: date | room, channel or page | sender |
+  snippet, whatever the app calls them; `search all` adds the app), with `--fields` / `--width` /
+  `--max-text` for JSON: never write a parser or a loop over the apps for that.
 - Turn the request into terms yourself. Korean particles and common endings are stripped automatically (송금을 →
   송금, 회의에서 → 회의, 보냈다 → 보냈 OR 보내): the envelope's `normalized_query` shows what ran, and rows with
   the terms as typed come first. For a verb whose stem changes in other ways, still give both forms. Quote a term,

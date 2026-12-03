@@ -900,6 +900,9 @@ def add_search_arguments(p, modes, sender_help="substring of the sender name (or
                    help="cut a row's text and tools at N characters, marking the row cut: true (default 2000; "
                         "0 = whole texts)")
     p.add_argument("--include-deleted", action="store_true", help="also show deleted messages (hidden by default)")
+    p.add_argument("--format", choices=("json", "lines"), default="json",
+                   help="lines: one text line per row (date | room, channel or page | sender | snippet) under a "
+                        "line of totals, instead of the JSON envelope")
     p.add_argument("--json", action="store_true",
                    help="a failure is one object on stdout too (the result always is one)")
     p.add_argument("--literal", action="store_true",

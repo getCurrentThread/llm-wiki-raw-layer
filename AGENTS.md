@@ -43,6 +43,8 @@ which print no values.
   gmail (labels, threads); 클로드코드/클로드 코드/Claude Code → claudecode (sessions, projects). If the request names
   no app and the context does not settle it, ask. For several apps,
   `search all ...` searches every app at once (each row names its `app`): label every citation with its app.
+- To skim results, `--format lines` prints one line per row (date | room, channel or page | sender | snippet)
+  instead of the JSON envelope; with `--fields` and `--width` that replaces a parser of your own.
 - Korean particles and common endings are stripped from query terms automatically (`송금을` → `송금`,
   `보냈다` → `보냈 OR 보내`), rows with the terms as typed first; the envelope's `normalized_query` shows what ran,
   and `--literal` (or a quoted term) matches as typed. A hits search with zero matches retries OR-ed (`relaxed`).
