@@ -65,7 +65,8 @@ def _state(value):
 def containers(root, origin="gm_archive"):
     root = Path(root)
     manifest = root / "manifest.json"
-    if not manifest.resolve().is_relative_to(root.resolve()):
+    root_resolved = root.resolve()
+    if not manifest.resolve().is_relative_to(root_resolved):
         raise ValueError("path")
     before = fsio.read_shared(manifest)
     man = strict_json(before)
@@ -88,7 +89,7 @@ def containers(root, origin="gm_archive"):
                 if folder != "labels" and not safe_rel(rel, folder):
                     raise ValueError("path")
                 path = root / rel
-                if not path.resolve().is_relative_to(root.resolve()):
+                if not path.resolve().is_relative_to(root_resolved):
                     raise ValueError("path")
                 data = fsio.read_shared(path)
                 c.asof_s = fsio.mtime_s(path)

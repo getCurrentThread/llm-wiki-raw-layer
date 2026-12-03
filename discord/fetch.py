@@ -138,6 +138,7 @@ def scan(source):
                 if isinstance(child, (dict, list)):
                     visit(child, mtime)
 
+    source_root = source.resolve()
     for root in roots:
         if not root.is_dir():
             continue
@@ -145,7 +146,7 @@ def scan(source):
             if not path.is_file():
                 continue
             try:
-                if not path.resolve().is_relative_to(source.resolve()):
+                if not path.resolve().is_relative_to(source_root):
                     raise FetchError("unsafe_path")
                 before = path.stat()
                 if not 0 < before.st_size <= MAX_BYTES:

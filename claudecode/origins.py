@@ -33,6 +33,7 @@ def read_once(root, denylist, origin):
         raise ValueError("manifest")
     rd = OriginRead(origin, denylist)
     referenced = set()
+    root_resolved = root.resolve()
 
     def container(rel, status="ok", path=None):
         sid = canon.source_id(rel)
@@ -55,11 +56,13 @@ def read_once(root, denylist, origin):
             failure = "order_bad"
         parsed = []
         if failure is None:
+            exports_resolved = (root / "exports" / cid).resolve()
             for rel in files:
                 try:
                     path = root / rel
-                    if not path.resolve().is_relative_to((root / "exports" / cid).resolve()) \
-                            or not path.resolve().is_relative_to(root.resolve()):
+                    path_resolved = path.resolve()
+                    if not path_resolved.is_relative_to(exports_resolved) \
+                            or not path_resolved.is_relative_to(root_resolved):
                         raise ValueError("path")
                     obj = strict_json(fsio.read_shared(path))
                     rows = obj.get("rows")

@@ -281,11 +281,6 @@ def machine():
     rc, out, _ = _run([git, "-C", str(PROJECT), "rev-parse", "--is-inside-work-tree"], timeout=30) if git \
         else (None, "", "")
     co["work_tree"] = rc == 0 and out.strip() == "true"
-    if co["work_tree"]:
-        # no optional locks: status must not rewrite .git/index (doctor changes nothing); kakaotalk/ left out
-        rc, out, _ = _run([git, "--no-optional-locks", "-C", str(PROJECT), "status", "--porcelain", "--", ".",
-                           ":(exclude)kakaotalk"], timeout=60)
-        co["changed_files"] = len([ln for ln in out.splitlines() if ln.strip()]) if rc == 0 else None
     if not co["under_profile"]:
         problems.append(("0.1", "the checkout is not under the owner's profile: every SYSTEM run would fail"))
     if not co["work_tree"]:
@@ -593,8 +588,7 @@ def _print_doctor(r):
          f"{ {True: 'yes', False: 'NO', None: 'unknown'}[git['machine_path']] }")
     _out(f"  pwsh: {pw['version'] or 'NOT FOUND'}{'' if pw['ok'] else ' (7.3 or newer needed)'}")
     _out(f"  checkout: {'under the profile' if co['under_profile'] else 'NOT under the profile'}, "
-         f"{'git work tree' if co['work_tree'] else 'NOT a git work tree'}"
-         f"{'' if co.get('changed_files') is None else ', ' + str(co['changed_files']) + ' changed file(s)'}")
+         f"{'git work tree' if co['work_tree'] else 'NOT a git work tree'}")
     _out(f"  manage.py check: rc={m['check']['rc']}  " + " | ".join(m["check"]["lines"]))
     if dp["exists"]:
         _out(f"  data parent: there; ACL {dp['acl']}; Windows Search {dp['search']}"

@@ -69,10 +69,6 @@ def _safe_rel(rel):
         and all(p not in ("", ".", "..") for p in rel.split("/"))
 
 
-def _inside(root, path):
-    return path.resolve().is_relative_to(root.resolve())
-
-
 def read_once(root, patterns, denylist, origin):
     root = Path(root)
     manifest = root / "manifest.json"
@@ -83,6 +79,7 @@ def read_once(root, patterns, denylist, origin):
         raise ValueError("manifest")
     rd = OriginRead(origin, denylist)
     referenced, guilds, first_sources = set(), set(), {}
+    exports_resolved = (root / "exports").resolve()
 
     def container(rel, status="ok", path=None):
         sid = canon.source_id(rel)
@@ -124,7 +121,7 @@ def read_once(root, patterns, denylist, origin):
             for rel in files:
                 try:
                     path = root / rel
-                    if not _inside(root / "exports", path):
+                    if not path.resolve().is_relative_to(exports_resolved):
                         raise ValueError("path")
                     obj = strict_json(fsio.read_shared(path))
                     messages = obj.get("messages")

@@ -498,9 +498,10 @@ class SearchDriver:
                         if lo:
                             (q, normalized), exact, relaxed = lo, None, True
                         res, hy = dense.hybrid(self, con, a, query, q, exact, flt, tz, data_root, fresh, relaxed,
-                                               kw_rows=win[1][:dense.KW_N] if win else None)
+                                               kw_rows=win[1][:dense.KW_N] if win else None,
+                                               total=win[0] if win else None)
                         if win and res is not None:
-                            res["total"], window = win[0], True
+                            window = True
                         if res is None:
                             index.note(f"--hybrid unavailable ({hy['reason']}): keyword hits only")
                         elif hy["stale"]:

@@ -236,8 +236,20 @@ def estimate_peak(inputs, origins):
     return sum(o.estimate_peak(inputs) for o in selected(origins)) + 1024 ** 3
 
 
-def capture(cfg, origins, skip_precheck=False):
+_PASSED = set()     # normalized paths whose precheck passed in this process (a refusal is never remembered)
+
+
+def prechecked(path):
+    """precheck.check(path), skipped for a path (os.path.normcase of its abspath) that already passed in this
+    process: capture's data root is the folder of the fetch step's credentials too. Another process checks again."""
     from . import precheck  # noqa: PLC0415
+    key = os.path.normcase(os.path.abspath(path))
+    if key not in _PASSED:
+        precheck.check(path)
+        _PASSED.add(key)
+
+
+def capture(cfg, origins, skip_precheck=False):
     try:
         ledger, lock, con = open_session(cfg)          # SPEC 9.1 steps 1-3: lock, sweep, recover
     except Busy:
@@ -245,7 +257,7 @@ def capture(cfg, origins, skip_precheck=False):
         return EXIT_BUSY
     try:
         if not skip_precheck:
-            precheck.check(cfg.data_root)              # step 4
+            prechecked(cfg.data_root)                  # step 4
         run = new_run_id()
         run_start = time.time()
         work = Path(ledger.work_root, run)

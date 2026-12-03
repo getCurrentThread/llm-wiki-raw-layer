@@ -98,6 +98,7 @@ def containers(root, origin="nt_archive"):
     if not root.is_dir():
         raise OSError("archive missing")
     out = []
+    root_resolved = root.resolve()
     paths = sorted((root / "pages").rglob("*.json")) + sorted((root / "ds").glob("*.json")) + [root / "users.json"]
     for path in paths:
         rel = path.relative_to(root).as_posix()
@@ -105,7 +106,7 @@ def containers(root, origin="nt_archive"):
 
         def read(path=path, c=c, rel=rel):
             try:
-                if not path.resolve().is_relative_to(root.resolve()):
+                if not path.resolve().is_relative_to(root_resolved):
                     raise ValueError("path")
                 obj = strict_json(fsio.read_shared(path))
                 c.asof_s = fsio.mtime_s(path)

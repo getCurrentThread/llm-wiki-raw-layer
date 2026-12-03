@@ -90,7 +90,8 @@ def atomic(root, path, value, immutable=False, skip_same=False):
 def credential_path(value):
     """A token or credential file as a Path: absolute, under the data parent, in a folder that passes capture's
     precheck. Raises FetchError("unsafe_token_path") or precheck's ConfigError."""
-    from rawlayer.capture import paths, precheck
+    from rawlayer.capture import paths
+    from rawlayer.capture.run import prechecked
     path = Path(value)
     if not value or not path.is_absolute() or not path.resolve().is_relative_to(Path(paths.DATA_PARENT).resolve()):
         raise FetchError("unsafe_token_path")
@@ -101,7 +102,7 @@ def credential_path(value):
     if {"archive", "raw"} & {n.lower() for n in real.relative_to(
             roots if real.is_relative_to(roots) else Path(paths.DATA_PARENT).resolve()).parts}:
         raise FetchError("unsafe_token_path")
-    precheck.check(path.parent)
+    prechecked(path.parent)
     return path
 
 
@@ -126,8 +127,8 @@ def fetch_first(ctx, enabled, archive, app):
     origin's read, so nothing half-fetched is diffed."""
     if enabled and os.environ.get("RAWLAYER_ARCHIVE_READY") != "1":
         import importlib
-        from rawlayer.capture.precheck import check
-        check(archive)
+        from rawlayer.capture.run import prechecked
+        prechecked(archive)
         if importlib.import_module(app + ".fetch").sync_config(ctx.cfg).get("errors"):
             raise FetchError("collection_incomplete")
 
@@ -198,7 +199,7 @@ def main(app, sync_config, argv=None, extra=None):
     import argparse
     from rawlayer import registry
     from rawlayer.capture.config import Config
-    from rawlayer.capture import precheck
+    from rawlayer.capture.run import prechecked
     from rawlayer.management.base import default_config
     p = argparse.ArgumentParser(description=f"Fetch {app} into its private archive; print aggregate status only")
     p.add_argument("--config")
@@ -220,8 +221,8 @@ def main(app, sync_config, argv=None, extra=None):
         if once:
             print(json.dumps({"app": app, **extra[2](cfg)}, sort_keys=True))
             return 0
-        precheck.check(cfg.data_root)
-        precheck.check(cfg.sources[registry.get().apps[0].source_keys[0]])
+        prechecked(cfg.data_root)
+        prechecked(cfg.sources[registry.get().apps[0].source_keys[0]])
         report = sync_config(cfg, auth_only=a.auth_check, full=a.full, max_items=a.max_items)
         print(json.dumps({"app": app, **report}, sort_keys=True))
         if a.capture and not a.auth_check:

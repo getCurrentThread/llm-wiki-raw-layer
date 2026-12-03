@@ -104,13 +104,14 @@ def _sync(root, claude_dir, max_items=0, full=False, clock=None):
         sessions = {c["session"] for c in man["containers"].values() if c["kind"] != "history"}
         sessions.update(session for _, cid, kind, session, _, _ in sources
                         if kind != "history" and pk_text(cid) is not None)
+        source_root = source.resolve()
         for path, cid, kind, session, agent, project in sources:
             if pk_text(cid) is None:
                 stats["errors"] += 1
                 continue
             rel = path.relative_to(source).as_posix()
             try:
-                if not path.resolve().is_relative_to(source.resolve()):
+                if not path.resolve().is_relative_to(source_root):
                     raise FetchError("unsafe_path")
                 before = path.stat()
                 fingerprint = {"size": before.st_size, "mtime_ns": before.st_mtime_ns, "container": cid}

@@ -134,6 +134,17 @@ class TestJunctions(T.ToyCase):
 GIT_FOREIGN = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}      # git's own test knob: every repo looks foreign
 
 
+class TestPrechecked(unittest.TestCase):
+    def test_a_pass_is_remembered_and_a_refusal_is_not(self):
+        root = os.path.join(tempfile.gettempdir(), "prechecked-" + os.urandom(4).hex())
+        with mock.patch.object(precheck, "check", side_effect=[ConfigError("acl"), None]) as check:
+            with self.assertRaises(ConfigError):
+                run.prechecked(root)
+            run.prechecked(root)                        # the refusal was not remembered: checked again
+            run.prechecked(root.upper() if os.name == "nt" else root)   # the pass is: not checked again
+            self.assertEqual(check.call_count, 2)
+
+
 def _git(*args, env=None):
     return subprocess.run(["git", *args], capture_output=True, text=True, env=env)
 

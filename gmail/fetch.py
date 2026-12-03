@@ -55,7 +55,7 @@ def _archive(root, man):
                 raise FetchError("bad_archive")
             known.add(ident)
     man["files"] = sorted(existing)
-    states = {}
+    states, disk = {}, {}
     shards = man.get("state_files")
     if not isinstance(shards, list) or shards != sorted(set(shards)):
         raise FetchError("bad_archive")
@@ -67,29 +67,37 @@ def _archive(root, man):
         obj = load(inside(root, root / rel))
         if not isinstance(obj, dict):
             raise FetchError("bad_archive")
+        disk[rel] = _text(obj)      # text, not obj: states shares (and later changes) its values
         for ident, value in obj.items():
             if gm_id(ident) is None or ident[:2] != Path(rel).stem or not isinstance(value, dict):
                 raise FetchError("bad_archive")
             _labels(value.get("label_ids"))
             states[ident] = value
-    return known, states
+    return known, states, disk
 
 
-def _write_states(root, man, states):
+def _text(value):
+    return json.dumps(value, ensure_ascii=True, sort_keys=True)
+
+
+def _write_states(root, man, states, disk):
+    """disk: {shard rel: _text of what it holds}, kept up to date here, so no shard is read back to compare."""
     buckets = {}
     for ident, value in states.items():
         buckets.setdefault(ident[:2], {})[ident] = value
     for prefix, values in sorted(buckets.items()):
         rel = f"state/{prefix}.json"
-        if load(inside(root, root / rel)) != values:
+        text = _text(values)
+        if disk.get(rel) != text:
             atomic(root, root / rel, values)
+            disk[rel] = text
         if rel not in man["state_files"]:
             man["state_files"].append(rel)
     man["state_files"].sort()
 
 
-def _publish(root, man, states, labels):
-    _write_states(root, man, states)
+def _publish(root, man, states, labels, disk):
+    _write_states(root, man, states, disk)
     if load(inside(root, root / "labels.json")) != labels:
         atomic(root, root / "labels.json", labels)
     man["generation"] = uuid.uuid4().hex
@@ -138,7 +146,7 @@ def sync(root, client, exclude_labels=EXCLUDED, volatile_labels=("UNREAD",), bod
         man = load(inside(root, root / "manifest.json"), {"version": 1, "files": [], "state_files": []})
         if not isinstance(man, dict) or man.get("version") != 1:
             raise FetchError("bad_archive")
-        known, states = _archive(root, man)
+        known, states, disk = _archive(root, man)
         writer = Writer(root, man, stats, partition_max_messages)
         labels = load(inside(root, root / "labels.json"), {})
         if not isinstance(labels, dict):
@@ -170,19 +178,19 @@ def sync(root, client, exclude_labels=EXCLUDED, volatile_labels=("UNREAD",), bod
                 states[ident] = state(values)
                 if writer.chunk and len(writer.chunk) >= writer.cap:
                     writer.flush()
-                    _publish(root, man, states, labels)
+                    _publish(root, man, states, labels, disk)
             writer.flush()
             if not stats["limited"]:
                 for ident in (known | set(states)) - set(members):
                     states.setdefault(ident, state([])).setdefault("_removedAt", stamp)
-            _publish(root, man, states, labels)
+            _publish(root, man, states, labels, disk)
         except FetchError as e:
             if e.category in ("auth_required", "account_changed"):
                 raise
             stats["errors"] += 1
             writer.flush()
             # Fully written content and the labels read so far are kept; nothing is retired.
-            _publish(root, man, states, load(inside(root, root / "labels.json"), {}))
+            _publish(root, man, states, load(inside(root, root / "labels.json"), {}), disk)
     stats["requests"] = client.requests
     return stats
 

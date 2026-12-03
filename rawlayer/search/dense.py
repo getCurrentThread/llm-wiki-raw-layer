@@ -488,9 +488,10 @@ def _query_text(query):
     return " ".join(words).replace('"', "") or query
 
 
-def hybrid(drv, con, a, query, q, exact, flt, tz, data_root, fresh, relaxed=False, kw_rows=None):
+def hybrid(drv, con, a, query, q, exact, flt, tz, data_root, fresh, relaxed=False, kw_rows=None, total=None):
     """(res, info): fused hits, or (None, info) with info["reason"] when dense retrieval cannot run. relaxed: the
-    keyword list is q OR-ed (weighted RELAXED_KW); kw_rows: the keyword list as given (the windows' rows)."""
+    keyword list is q OR-ed (weighted RELAXED_KW); kw_rows: the keyword list as given (the windows' rows); total: the
+    count the caller already has (else counted over the filtered body)."""
     info = {"available": False, "alpha": CC_ALPHA}
     path = sidecar_path(data_root, drv.name)
     if kw_rows is None:
@@ -587,6 +588,8 @@ def hybrid(drv, con, a, query, q, exact, flt, tz, data_root, fresh, relaxed=Fals
         elif a.context:
             h["context"] = drv.context(con, r, a.context, a, tz)
         out.append(h)
-    body, params = drv.body(q, flt)
+    if total is None:
+        body, params = drv.body(q, flt)
+        total = con.execute(f"SELECT count(*) {body}", params).fetchone()[0]
     info.update(available=True, retrievers={"kw": len(kw_rows), "sem": len(sem)})
-    return {"mode": "hits", "total": con.execute(f"SELECT count(*) {body}", params).fetchone()[0], "rows": out}, info
+    return {"mode": "hits", "total": total, "rows": out}, info
