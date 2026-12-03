@@ -70,6 +70,10 @@ def t_is_literal(t, quoted):
     return len(t) == 1 and t_is_n(t[0])
 
 
+def t_is_pair(t, quoted):
+    return not quoted and len(t) == 2 and all(t_is_n(c) for c in t)
+
+
 def t_squeeze(m):
     """m without every lone space that has an N character on each side."""
     return "".join(c for i, c in enumerate(m)
@@ -79,8 +83,14 @@ def t_squeeze(m):
 def t_term_matches(body, text, quoted, prefix):
     m, t = t_norm(body), t_norm(text)
     if t_is_literal(t, quoted):
+        return t_edge_find(m, t, False)
+    if t_is_pair(t, quoted):
         return t in m
-    m = t_squeeze(m)
+    return t_edge_find(t_squeeze(m), t, prefix)
+
+
+def t_edge_find(m, t, prefix):
+    """Some occurrence of t in m whose Latin edges are whole runs (the right one open with prefix)."""
     start = 0
     while True:
         i = m.find(t, start)
@@ -116,8 +126,6 @@ def t_expect_refusal(items):
     has_or = any(op == "OR" for kind, op, *_ in items if kind == "pos")
     for _, _, text, quoted, _ in items:
         t = t_norm(text)
-        if not any(t_is_n(c) or t_is_l(c) for c in t):
-            return True
         if has_or and t_is_literal(t, quoted):
             return True
     return False
@@ -153,7 +161,7 @@ class GapFalsePositiveRegressions(unittest.TestCase):
     def test_a_lone_space_may_be_left_out(self):
         bodies = ["회의실 예약 부탁", "회의실  예약", "회의실, 예약", "회의실\n예약", "회의 실 예약", "회의실예약", "a 회의"]
         self.assertEqual(hits(bodies, "회의실예약"), {"회의실 예약 부탁", "회의 실 예약", "회의실예약"})
-        self.assertEqual(hits(bodies, "실예"), {"회의실 예약 부탁", "회의 실 예약", "회의실예약"})
+        self.assertEqual(hits(bodies, "실예"), {"회의실예약"})                          # two characters: no bridge
         self.assertEqual(hits(bodies, '"회의실 예약"'), {"회의실 예약 부탁"})          # quoted: as typed
         self.assertEqual(hits(bodies, "회의실 예약"), set(bodies) - {"a 회의"})        # two terms: as before
         self.assertEqual(hits(bodies, "a회의"), set())                                  # a Latin run is not bridged
@@ -174,7 +182,7 @@ class KbBehaviour(unittest.TestCase):
 
     def test_refused_forms(self):
         for bad in ["", "   ", "room:스터디", "sender:x", "-취소 회의", "C++ OR 회의",
-                    "회의 OR -취소", "회의 -취소 OR 미팅", '"unbalanced', "!!!", "회의 OR 돈",
+                    "회의 OR -취소", "회의 -취소 OR 미팅", '"unbalanced', "회의 OR !!", "회의 OR 돈",
                     "회의 OR 미팅 -C++"]:
             with self.subTest(query=bad):
                 with self.assertRaises(QueryError):
@@ -194,7 +202,8 @@ class KbBehaviour(unittest.TestCase):
         bodies = [cut, cut + "zz", "zz" + cut, cut[:-1], base, base[:32768] + "q", "다른 " + cut + "에서"]
         self.assertEqual(hits(bodies, cut), {cut, "다른 " + cut + "에서"})
         self.assertEqual(hits(bodies, cut + "*"), {cut, cut + "zz", base, base[:32768] + "q", "다른 " + cut + "에서"})
-        self.assertEqual(hits(bodies, f'"{base[:32768]}"'), {base, base[:32768] + "q"})   # literal: rs_contains
+        cut2 = base[:32768]         # its token is the cut one of base too: rs_contains decides
+        self.assertEqual(hits(bodies + [cut2, "다른 " + cut2 + "!"], f'"{cut2}"'), {cut2, "다른 " + cut2 + "!"})
 
     def test_ng_text_is_what_the_index_stores(self):
         self.assertEqual(fts.ng_text("오늘 송금을"), "오늘 늘송 송금 금을")
@@ -240,6 +249,68 @@ class KbBehaviour(unittest.TestCase):
             self.assertIn("bm25(1.0, 3.0)", con.execute("SELECT v FROM docs_fts_config WHERE k='rank'").fetchone()[0])
         finally:
             con.close()
+
+
+class QueryLanguage(unittest.TestCase):
+    """Terms without N/L characters, Latin edges of literal terms, two-character terms, quotes, drives."""
+
+    def test_terms_without_indexable_characters_scan(self):
+        bodies = ["회의 🎉 축하", "회의 끝", "🎉", "wow!!", "100%_%", "café", "ｔｅｓｔ", "test"]
+        self.assertEqual(hits(bodies, "🎉"), {"회의 🎉 축하", "🎉"})
+        self.assertEqual(build_fts_query("🎉").fts, "")
+        self.assertEqual(hits(bodies, "회의 🎉"), {"회의 🎉 축하"})
+        self.assertTrue(build_fts_query("회의 🎉").fts)
+        for q, want in (("!!", {"wow!!"}), ("%_%", {"100%_%"}), ("é", {"café"}), ("ｔｅｓｔ", {"ｔｅｓｔ"})):
+            self.assertEqual(hits(bodies, q), want, q)
+
+    def test_literal_terms_have_latin_edges(self):
+        bodies = ["latest news", "testing", "a test.", "TEST", "test가", "가test"]
+        self.assertEqual(hits(bodies, '"test"'), hits(bodies, "test"))
+        self.assertEqual(hits(bodies, '"test"'), {"a test.", "TEST", "test가", "가test"})
+        bodies = ["vc++ build", "c++ build", "가c++", "C++", "c+"]
+        self.assertEqual(hits(bodies, "C++"), {"c++ build", "가c++", "C++"})
+        self.assertEqual(hits(["vc++", "c++x"], "회의 -C++"), set())      # nothing holds 회의
+        self.assertEqual(hits(["회의 vc++", "회의 c++"], "회의 -C++"), {"회의 vc++"})
+        self.assertEqual((fts.contains("latest", "test"), fts.contains("a test", "test"), fts.contains("x", None)),
+                         (0, 1, 0))
+
+    def test_two_character_terms_do_not_span_a_space(self):
+        bodies = ["3회 의무", "회의 시작", "회 의", "회의실 예약", "공지 3회 의무", "공지 회의", "회의실예약"]
+        self.assertEqual(hits(bodies, "회의"), {"회의 시작", "회의실 예약", "공지 회의", "회의실예약"})
+        self.assertEqual(hits(bodies, "공지 -회의"), {"공지 3회 의무"})
+        self.assertEqual(hits(bodies, "회의실예약"), {"회의실 예약", "회의실예약"})       # three or more still bridge
+        bodies = ["회 의", "회의", "미 팅", "미팅", "회의 미팅", "보 냈다", "보냈다", "보 내", "보내요"]
+        self.assertEqual(hits(bodies, "회의 OR 미팅"), {"회의", "미팅", "회의 미팅"})
+        self.assertEqual(hits(bodies, "회의 미팅 OR 보내"), {"회의 미팅", "보내요"})
+        from rawlayer.search import normalize
+        self.assertEqual(normalize.rewrite("보냈다"), "보냈 OR 보내")
+        self.assertEqual(hits(bodies, normalize.rewrite("보냈다")), {"보냈다", "보내요"})
+        con = make_db(bodies)       # ranking by the FTS table still works next to the per-group check
+        try:
+            frm, where, params = fts.sql_parts(build_fts_query("회의 OR 미팅"), "docs")
+            got = [r[0] for r in con.execute(f"SELECT t.id FROM {frm} WHERE {' AND '.join(where)} "
+                                             "ORDER BY docs_fts.rank, t.id", params)]
+            self.assertEqual(sorted(got), [2, 4, 5])
+        finally:
+            con.close()
+
+    def test_curly_and_fullwidth_quotes_are_phrase_quotes(self):
+        bodies = ["회의실 예약 부탁", "회의실예약", "예약 회의실"]
+        for q in ("\u201c회의실 예약\u201d", "\uff02회의실 예약\uff02"):
+            self.assertEqual(hits(bodies, q), {"회의실 예약 부탁"}, q)
+
+    def test_a_drive_is_not_a_column_filter(self):
+        bodies = ["see C:\\Users\\x\\a.txt", "users x", "abc:\\users\\x", "C:/Users/me"]
+        self.assertEqual(hits(bodies, "C:\\Users\\x"), {"see C:\\Users\\x\\a.txt"})
+        self.assertEqual(hits(bodies, "C:/Users"), {"C:/Users/me"})
+        with self.assertRaises(QueryError):
+            build_fts_query("ab:x")
+
+    def test_leading_exclusion_says_what_to_do(self):
+        with self.assertRaises(QueryError) as e:
+            build_fts_query("-word 회의")
+        self.assertIn('"-word"', str(e.exception))
+        self.assertEqual(hits(["-word here", "word"], '"-word"'), {"-word here"})
 
 
 # --------------------------------------------------------------------------------------------
@@ -316,7 +387,7 @@ class PropertyTest(unittest.TestCase):
         seed = int(os.environ.get("RAWSEARCH_PROP_SEED", "20261005"))
         rng = random.Random(seed)
         checked = refused = corpora = 0
-        seen = dict.fromkeys(("or", "exclude", "literal", "prefix", "nonempty", "scan"), 0)
+        seen = dict.fromkeys(("or", "exclude", "literal", "prefix", "nonempty", "scan", "pair", "pair_or"), 0)
         while checked < 6000:
             corpora += 1
             self.assertLess(corpora, 2000, f"generator stalled (seed={seed})")
@@ -352,12 +423,14 @@ class PropertyTest(unittest.TestCase):
                     seen["prefix"] += any(p for *_, p in items)
                     seen["nonempty"] += bool(want)
                     seen["scan"] += not q.fts
+                    seen["pair"] += any(t_is_pair(t_norm(text), quoted) for _, _, text, quoted, _ in items)
+                    seen["pair_or"] += bool(q.alt)
             finally:
                 con.close()
         self.assertGreaterEqual(checked, 5000)
-        self.assertGreater(refused, 100, f"seed={seed}")
+        self.assertGreater(refused, 50, f"seed={seed}")
         for what, n in seen.items():  # keep the generator honest: every feature is exercised
-            self.assertGreater(n, 400, f"seed={seed} only {n} cases with {what}")
+            self.assertGreater(n, 200 if what == "pair_or" else 400, f"seed={seed} only {n} cases with {what}")
 
 
 if __name__ == "__main__":

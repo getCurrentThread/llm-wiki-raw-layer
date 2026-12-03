@@ -275,7 +275,7 @@ class SearchDriver:
 
     def rows_by_key(self, con, keys, q, flt):
         """{rec_key: row} of the rows with these stable keys that pass the filters and q's excluded terms."""
-        frm, where, params = fts.sql_parts(q._replace(fts="", verify=[], weak=[]), self.table, self.fts_table,
+        frm, where, params = fts.sql_parts(q._replace(fts="", verify=[], weak=[], alt=()), self.table, self.fts_table,
                                             text_col=self.text_col)
         keys, out = list(keys), {}
         for i in range(0, len(keys), 400):
@@ -288,7 +288,7 @@ class SearchDriver:
     def filtered_keys(self, con, q, flt, n):
         """The stable keys of the rows that pass the filters and q's excluded terms, or None when more than n do
         (only key_col is read: a source whose rec_key() needs more overrides this too)."""
-        body, params = self.body(q._replace(fts="", verify=[], weak=[]), flt)
+        body, params = self.body(q._replace(fts="", verify=[], weak=[], alt=()), flt)
         k = self.key_col
         keys = [self.rec_key(r) for r in con.execute(f"SELECT t.{k} AS {k} {body} LIMIT ?", params + [n + 1])]
         return None if len(keys) > n else keys

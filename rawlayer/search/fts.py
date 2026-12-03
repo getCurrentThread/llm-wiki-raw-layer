@@ -26,30 +26,35 @@ norm(s) = NFC(casefold(NFC(s))). Every character of a normalised string is one o
 sq(s) is s without every lone space that has an N character on each side ("회의실 예약" -> "회의실예약"; two spaces,
 a newline or punctuation stay).
 
-A query is a list of terms: whitespace-separated words or "quoted phrases"; OR between two terms;
-a leading `-` excludes a term; a trailing `*` on an unquoted word asks for a prefix. For a term
-with text T (the `*` removed) let t = norm(T). A term is LITERAL when it is quoted, or t contains
-a D character, or t's only N/L character is a single N character (a "weak" term). Then:
+A query is a list of terms: whitespace-separated words or "quoted phrases" (the curly quotes U+201C/U+201D and
+the fullwidth U+FF02 count as '"'); OR between two terms; a leading `-` excludes a term; a trailing `*` on an
+unquoted word asks for a prefix. For a term with text T (the `*` removed) let t = norm(T). A term is LITERAL
+when it is quoted, or t contains a D character (or has no N/L character at all: "!!", an emoji), or t's only
+N/L character is a single N character (a "weak" term). A PAIR term is an unquoted t of exactly two N
+characters ("회의"). Then:
 
-  * a literal term matches message m  iff  t is a substring of norm(m);
+  * a literal term matches message m iff some occurrence norm(m)[i:j] == t satisfies the edge rule below;
+  * a pair term matches m  iff  t is a substring of norm(m) (not of sq: "회의" does not find "회 의");
   * any other term (t is two or more N/L characters, no D) matches m iff, with s = sq(norm(m)), some
-    occurrence s[i:j] == t satisfies
+    occurrence s[i:j] == t satisfies the edge rule, `*` lifting its right half.
+  The edge rule, over the string s searched:
         - if t[0] is L:                       i == 0 or s[i-1] is not L, and
         - if t[-1] is L and there is no `*`:  j == len(s) or s[j] is not L.
 
 So CJK parts match as substrings ("송금" finds "송금을" and "입금송금"; "송금을" narrows; "회의실예약" finds
-"회의실 예약", the space a user may leave out), a Latin/digit
+"회의실 예약", the space a user may leave out, but a two-character term never spans a space), a Latin/digit
 run at a term edge matches a whole run ("api" finds "API 키" but not "rapid" or "apis"; "api*"
 finds "apis"; "10월" finds "10월에" but not "210월"), and runs inside a term are fixed by the term
-itself. Lossy terms ("C++", "AES-256") and quoted phrases match literally ("C++" finds "vc++").
+itself. Lossy terms ("C++", "AES-256") and quoted phrases match as typed, with the same Latin edges
+(quoted "test" == test; "C++" finds "c++" but not "vc++").
 
 Positive terms combine left to right with AND (the default) and OR, AND binding tighter than OR
 (as in FTS5). The result is that combination AND NOT (any excluded term matches), excluded terms
 using the same per-term rule as positive ones.
 
 Refused with QueryError: an empty query; a query without a positive term; a first term that is
-excluded; OR next to an excluded term; an unquoted `name:` term (looks like an FTS column filter;
-"://" URLs are fine); a term with no N/L character at all; any literal term (positive or
+excluded; OR next to an excluded term; an unquoted `name:` term with a name of two or more letters
+(looks like an FTS column filter; "://" URLs and a drive such as "C:/Users" are fine); any literal term (positive or
 excluded) in a query that uses OR -- a literal term cannot be OR-ed inside the FTS expression
 without returning a wrong count; and a non-literal term with an L run longer than MAX_TERM_RUN
 characters. SQLite FTS5 silently cuts every token at 32768 bytes (FTS5_MAX_TOKEN_SIZE), in the
@@ -76,12 +81,13 @@ Document tokens (ng_tokens), for the maximal N/L runs of norm(text) in order:
 A non-literal term is tokenised by the very same rule and issued as one phrase; edge runs of the
 term simply get no HEAD/TAIL token, which is what makes their outer side "open". Head/tail tokens
 fix the ngram-1 miss where "10월" emitted the lone token "월" while "10월에" held only "월에".
-The phrase is exact: no literal check is needed for these terms.
+The phrase is exact: no literal check is needed for these terms -- except a pair term, whose phrase also
+matches the bridged "회 의": its rows are verified with rs_contains() as well (per OR group when the query
+has OR, see Query.alt).
 
 A literal term is checked with rs_contains() (see register_functions()) and, when possible,
 narrowed through the index by a phrase that is a necessary condition: the term tokenised the same
-way, minus the token of a Latin run that is open on the left, with a prefix `*` on a Latin run
-that is open on the right.
+way (the edge rule closes every Latin run of t, so each is a whole run of m).
 
 TITLE COLUMN (opt-in: fts_ddl(title=True))
 ------------------------------------------
@@ -126,7 +132,8 @@ _N_CLASS = "".join(f"\\u{lo:04x}-\\u{hi:04x}" for lo, hi in _NGRAM_RANGES)
 _RUN_RE = re.compile(f"([{_N_CLASS}]+)|([0-9a-z]+)")
 _N_CHAR = re.compile(f"[{_N_CLASS}]")
 _LATIN = frozenset("0123456789abcdefghijklmnopqrstuvwxyz")
-_COLUMN_FILTER = re.compile(r"^[A-Za-z_]+:.")     # word:value; a word ending in ':' ("Re:", "TODO:") is text
+_COLUMN_FILTER = re.compile(r"^[A-Za-z_]{2,}:.")  # word:value; "Re:" / "TODO:" are text, C:\Users a drive
+_QUOTES = {0x201C: '"', 0x201D: '"', 0xFF02: '"'}   # curly and fullwidth double quotes read as '"'
 # Longest Latin/digit run a non-literal term may carry: below FTS5's 32768-byte token cut (see the docstring).
 MAX_TERM_RUN = 32000
 
@@ -234,6 +241,7 @@ def _split_terms(query: str) -> list:
       회의 -취소         exclude the second term
       api*               prefix (an unquoted word ending in *)
     """
+    query = query.translate(_QUOTES)
     terms = []
     pending_op = "AND"
     i = 0
@@ -288,6 +296,9 @@ class Query(NamedTuple):
     marks        Positive terms as typed, for snippet highlighting.
     exclude_fts  FTS5 expression for excluded non-literal terms; a hit's rowid must not be in
                  (SELECT rowid FROM <fts> WHERE <fts> MATCH exclude_fts). Empty when none.
+    alt          With OR and a pair term: one (FTS5 expression, [needles]) per OR group; a hit must match
+                 some group's expression and contain all of its needles. Empty otherwise (pair needles of an
+                 OR-free query are in verify).
     """
     fts: str
     verify: list
@@ -295,6 +306,7 @@ class Query(NamedTuple):
     weak: list
     marks: list
     exclude_fts: str = ""
+    alt: tuple = ()
 
 
 def _phrase(toks: list, prefix: bool = False) -> str:
@@ -304,24 +316,12 @@ def _phrase(toks: list, prefix: bool = False) -> str:
 def _literal_phrase(t: str) -> str:
     """A necessary-condition phrase for the literal (normalised) text t, or '' if none.
 
-    If norm(m) contains t, the runs of t that are closed on both sides are runs of m as well, so
-    t's tokens appear consecutively in m's token stream -- except the token of a Latin run open on
-    the left (m's run may be longer on that side: dropped), and that of a Latin run open on the
-    right (m's run may continue: prefix). CJK edge runs need nothing special: their bigrams are
-    bigrams of m's run, and head/tail tokens only arise between two runs of t.
+    If t matches m (the edge rule), every Latin run of t is a whole run of m (closed by t's own D characters
+    or by the edge rule), so t's tokens appear consecutively in m's token stream. CJK edge runs need nothing
+    special: their bigrams are bigrams of m's run, and head/tail tokens only arise between two runs of t.
     """
-    runs = _runs(t)
-    if not runs:
-        return ""
-    toks = _tokens_of(runs)
-    prefix = _kind(t[-1]) is not None and runs[-1][0] == "L"
-    if _kind(t[0]) is not None and runs[0][0] == "L":
-        toks = toks[1:]
-        if len(runs) == 1:
-            prefix = False
-    if all(tok == SEP for tok in toks):
-        return ""
-    return _phrase(toks, prefix)
+    toks = _tokens_of(_runs(t))
+    return _phrase(toks) if any(tok != SEP for tok in toks) else ""
 
 
 def build_fts_query(query: str) -> Query:
@@ -330,26 +330,25 @@ def build_fts_query(query: str) -> Query:
     if not terms:
         raise QueryError("empty query")
     if terms[0][0] == "NOT":
-        raise QueryError("a query cannot start with an excluded (-) term")
+        raise QueryError('a query cannot start with an excluded (-) term -- put a positive term first, '
+                         'or quote it ("-word") to search for the text itself')
     has_or = any(op == "OR" for op, _, _ in terms)
     groups = [[]]       # OR-separated groups of AND-ed exact phrases
+    pairs = [[]]        # per group: its pair terms, which rs_contains must also find
     narrow = []         # necessary-condition phrases of literal terms (never with OR)
     verify, exclude, weak, marks, exclude_phrases = [], [], [], [], []
     for op, is_phrase, text in terms:
         if not is_phrase and _COLUMN_FILTER.match(text) and "://" not in text:
-            col = text.split(":", 1)[0]
             raise QueryError(
                 f"{text!r} looks like an FTS column filter, which this query language does not "
-                f"support and which would silently match nothing. Filter with the flags instead: "
-                f"--{'sender' if col == 'sender' else 'room / --channel / --sender'}.")
+                f"support and which would silently match nothing. Filter with the search's flags instead "
+                f"(see --help), or quote it to search for the text.")
         # A trailing '*' asks for prefix matching on a trailing Latin run ("api*" -> apis).
         # Korean rarely needs it: bigrams already match substrings.
         prefix = not is_phrase and text.endswith("*")
         if prefix:
             text = text[:-1]
         t = norm(text)
-        if not any(_kind(c) for c in t):
-            raise QueryError(f"term {text!r} contains no indexable characters")
         literal = is_phrase or _loses_characters(text) or is_weak_term(text)
         if not literal and any(kind == "L" and len(run) > MAX_TERM_RUN for kind, run, _gap in _runs(t)):
             raise QueryError(f"a Latin/digit run longer than {MAX_TERM_RUN} characters cannot be matched "
@@ -369,22 +368,34 @@ def build_fts_query(query: str) -> Query:
             if ph and ph not in narrow:
                 narrow.append(ph)
             continue
+        pair = len(t) == 2 and all(_kind(c) == "N" for c in t)
         ph = _phrase(ng_tokens(t), prefix and t[-1] in _LATIN)
         if op == "NOT":
-            exclude_phrases.append(ph)
+            if pair:
+                exclude.append(t)       # the phrase would also exclude the bridged "회 의"
+            else:
+                exclude_phrases.append(ph)
             continue
         marks.append(text)
         if op == "OR" and groups[-1]:
             groups.append([])
+            pairs.append([])
         groups[-1].append(ph)
+        if pair:
+            pairs[-1].append(t)
+    pairs = [p for g, p in zip(groups, pairs) if g]
     groups = [g for g in groups if g]
+    alt = ()
     if not groups and not verify and not weak:
         raise QueryError("query has no positive terms")
     if len(groups) > 1:
         fts = " OR ".join(g[0] if len(g) == 1 else "(" + " AND ".join(g) + ")" for g in groups)
+        if any(pairs):
+            alt = tuple((" AND ".join(g), p) for g, p in zip(groups, pairs))
     else:
         fts = " AND ".join((groups[0] if groups else []) + narrow)
-    return Query(fts, verify, exclude, weak, marks, " OR ".join(exclude_phrases))
+        verify += pairs[0] if pairs else []
+    return Query(fts, verify, exclude, weak, marks, " OR ".join(exclude_phrases), alt)
 
 
 def like_pattern(term: str) -> str:
@@ -398,10 +409,23 @@ def like_pattern(term: str) -> str:
 
 
 def contains(text, needle) -> int:
-    """rs_contains(text, needle): 1 if the (already normalised) needle occurs in norm(text)."""
+    """rs_contains(text, needle): 1 if the (already normalised) needle occurs in norm(text) at a place where a
+    Latin/digit character at either end of the needle is not continued by one in the text (the edge rule)."""
     if text is None or needle is None:
         return 0
-    return 1 if needle in norm(text) else 0
+    s = norm(text)
+    if needle not in s:
+        return 0
+    left, right = needle[:1] in _LATIN, needle[-1:] in _LATIN
+    if not (left or right):
+        return 1
+    i = s.find(needle)
+    while i >= 0:
+        j = i + len(needle)
+        if (not left or i == 0 or s[i - 1] not in _LATIN) and (not right or j == len(s) or s[j] not in _LATIN):
+            return 1
+        i = s.find(needle, i + 1)
+    return 0
 
 
 def register_functions(con) -> None:
@@ -451,6 +475,13 @@ def sql_parts(q: Query, content_table: str, fts_table: str = "", *, text_col: st
     for needle in list(q.verify) + list(q.weak):
         where.append(f"{CONTAINS_FN}({t}.{text_col}, ?)")
         params.append(needle)
+    if q.alt:
+        ors = []
+        for expr, needles in q.alt:
+            ors.append(" AND ".join([f"{t}.id IN (SELECT rowid FROM {fts_table} WHERE {fts_table} MATCH ?)"]
+                                    + [f"{CONTAINS_FN}({t}.{text_col}, ?)"] * len(needles)))
+            params += [expr, *needles]
+        where.append("(" + " OR ".join(f"({o})" for o in ors) + ")")
     for needle in q.exclude:
         where.append(f"NOT {CONTAINS_FN}({t}.{text_col}, ?)")
         params.append(needle)

@@ -488,7 +488,7 @@ class KakaoSearch(drv.SearchDriver):
     def filtered_keys(self, con, q, flt, n):
         """The stable keys of the rows that pass the filters and q's excluded terms, or None when more than n do
         (the base reads only key_col, which kakao has none of: the composite key needs both columns)."""
-        body, params = self.body(q._replace(fts="", verify=[], weak=[]), flt)
+        body, params = self.body(q._replace(fts="", verify=[], weak=[], alt=()), flt)
         keys = [self.rec_key(r) for r in con.execute(f"SELECT t.chat_id, t.log_id {body} LIMIT ?", params + [n + 1])]
         return None if len(keys) > n else keys
 

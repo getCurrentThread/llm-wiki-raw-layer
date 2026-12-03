@@ -51,6 +51,8 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(N.relax('"정기 회의" 배포'), "배포")
         self.assertEqual(N.relax("새 서버 안 켜짐 -취소"), "서버 OR 켜짐 -취소")
         self.assertEqual(N.relax("c++ api* 배포"), "api* OR 배포")
+        self.assertEqual(N.relax("회의 🎉 배포"), "회의 OR 배포")          # a term without N/L characters is literal
+        self.assertEqual(N.canonical("\u201c정기 회의\u201d 배포"), '"정기 회의" 배포')     # curly quotes are '"'
         self.assertIsNone(N.relax('"정기 회의" 송'))
         # a rewritten query is a cross product: as many groups as terms is not "already OR-ed"
         self.assertEqual(N.relax(N.rewrite("보냈다 건넸다")), "보냈 OR 건넸 OR 건네 OR 보내")
