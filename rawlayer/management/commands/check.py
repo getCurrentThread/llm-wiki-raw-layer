@@ -200,6 +200,8 @@ class Command(BaseCommand):
                               verify=not a.rebuild_state)
                 if a.rebuild_state and ok:
                     c.ledger(a.config or default_config(a.app), rebuild=True)
+                elif a.rebuild_state and not (c.errors or c.refused):
+                    c.error("rebuild-state: not run (no config)")
         else:
             if not apps:
                 print("apps: none")

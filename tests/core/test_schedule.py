@@ -504,6 +504,10 @@ class TestManage(Case):
             self.assertEqual(calls, [{"check": False}])
             self.fx.set_cfg(toy_system="yes")
             self.assertEqual(self.check("toy", "--config", self.fx.config_path, "--rebuild-state")[0], 2)
+            with mock.patch.object(T.paths, "DATA_PARENT", self.fx.base / "none"):
+                rc, _out, err = self.check("toy", "--rebuild-state")
+            self.assertEqual(rc, 1)                     # no config: said, not silently skipped
+            self.assertIn("rebuild-state: not run", err)
         self.assertEqual(len(calls), 1)
 
     def test_check_survives_a_broken_hook(self):
