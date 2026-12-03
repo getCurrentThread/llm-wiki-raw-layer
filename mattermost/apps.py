@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 from rawlayer.registry import AppConfig, Option
-from appkit.setup import defaults
+from appkit.setup import credential_file, defaults
 from appkit.archive import boolean, identifiers, nonnegative, text
 
 
@@ -40,15 +40,4 @@ class MatterConfig(AppConfig):
         defaults(cfg, note, data={"sources.mm_archive": "archive", "mm_token_file": "token.txt"})
 
     def task_checks(self, cfg):
-        if not cfg.mm_sync:
-            return []
-        from rawlayer.capture.config import ConfigError
-        from .fetch import credential_path
-        if not cfg.mm_url:
-            return ["mm_sync requires mm_url"]
-        try:
-            if not credential_path(cfg.mm_token_file).is_file():
-                return ["mm_sync requires a token file"]
-        except (ValueError, ConfigError):
-            return ["mm_sync requires a protected token path"]
-        return []
+        return credential_file(cfg, "mm_sync", "mm_url", "mm_token_file", "a token file", "token")

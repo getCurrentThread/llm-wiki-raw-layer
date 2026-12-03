@@ -7,7 +7,7 @@ import json
 import re
 
 _DEC = re.compile(r"^-?[0-9]+$")
-_PK_BAD = re.compile("[\x00-\x1f:]")
+_PK_BAD = re.compile("[\x00-\x1f:\ud800-\udfff]")      # a lone surrogate cannot be encoded: no key holds one
 KST_OFFSET_S = 32400
 _EPOCH = _dt.datetime(1970, 1, 1)
 
@@ -65,7 +65,10 @@ def kst_day(ts_ms) -> str:
     d = (ts_ms // 1000 + KST_OFFSET_S) // 86400
     s = _DAY_CACHE.get(d)
     if s is None:
-        s = _DAY_CACHE[d] = (_EPOCH + _dt.timedelta(days=d)).date().isoformat()
+        try:
+            s = _DAY_CACHE[d] = (_EPOCH + _dt.timedelta(days=d)).date().isoformat()
+        except OverflowError:
+            return "none"       # outside the calendar (years 1..9999): a source's bad timestamp must not stop the run
     return s
 
 
@@ -76,8 +79,8 @@ def facts_digest(lines) -> str:
 
 def source_id(relpath: str) -> str:
     """sha256 of the relpath's text, cut to 12 hex. The text is the id: a Path (whose str() spells separators
-    the OS's way) is refused, not converted."""
-    return hashlib.sha256(relpath.encode("utf-8")).hexdigest()[:12]
+    the OS's way) is refused, not converted. Total over str: a file name may hold a lone surrogate (surrogatepass)."""
+    return hashlib.sha256(relpath.encode("utf-8", "surrogatepass")).hexdigest()[:12]
 
 
 def pk_text(v):

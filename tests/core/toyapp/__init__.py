@@ -3,7 +3,7 @@
 
   toy_a  plain Origin: a key that disappears is 'vanished' (suspect); a state table of its own (toy_last);
          an estimate_peak hook
-  toy_b  PendingAbsentMixin: two-phase absent behind a (small) shrink guard; containers 'clean' or 'partial'
+  toy_b  PendingAbsentMixin: two-phase absent behind a (small) shrink guard; containers 'clean'
   toy_m  MultiVersionMixin: one stable pass, versions judged together
 
 Sources live under config "sources" -> "toy_dir" (see origins.py for the file shapes)."""

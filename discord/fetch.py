@@ -81,7 +81,7 @@ def default_path():
 
 def json_values(data):
     text = data.decode("utf-8", "replace")
-    decoder, pos = json.JSONDecoder(), 0
+    decoder, pos = json.JSONDecoder(parse_constant=int), 0     # int("NaN") raises: the archive cannot hold one
     # Starting only at JSON object/array prefixes avoids treating arbitrary
     # media bytes and cache headers as structured records.
     starts = re.compile(r'\{\s*"|\[\s*\{')

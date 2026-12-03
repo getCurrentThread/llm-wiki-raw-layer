@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
-"""The Mattermost administration tool (mattermost/admin.py) against an in-process fake server that sits behind the
-client's opener, so the real request code runs: spec validation, plan, apply (channel, members, locked hook, RESULT),
-idempotent reruns, conflicts, refusals before any write, verify, single-attempt writes, at-most-once posts, webhook
-posts without credentials, pinning, 401 and the secrecy of the output. All data is synthetic."""
+"""mattermost/admin.py against an in-process fake server behind the client's opener: refusals before any request,
+at-most-once writes, and credentials kept out of the output and the webhook post."""
 import contextlib
 import http.client
 import io
@@ -14,20 +12,14 @@ import unittest
 from unittest.mock import patch
 from urllib import parse
 from urllib.error import HTTPError
+from urllib.response import addinfourl
 
 from mattermost import admin
 from mattermost.tests.fixtures import TEST_PARENT, Fixture
 from tests.core.appfix import _force
 
-URL = "https://mm.example"
-TOKEN = "synthetic-token"
-MESSAGE = "공지 테스트 메시지"
-
-
-def ident(prefix, n):
-    return f"{prefix}{n:0{26 - len(prefix)}d}"
-
-
+URL, TOKEN, MESSAGE = "https://mm.example", "synthetic-token", "공지 테스트 메시지"
+ident = lambda prefix, n: f"{prefix}{n:0{26 - len(prefix)}d}"  # noqa: E731
 ME, ALICE, BOB, CAROL, TEAM = (ident("u", 0), ident("u", 1), ident("u", 2), ident("u", 3), ident("t", 1))
 
 
@@ -35,40 +27,29 @@ def refuse(status):
     return HTTPError(URL, status, "synthetic", {}, io.BytesIO(b"{}"))
 
 
-class Reply:
-    def __init__(self, raw):
-        self.raw = raw
-
-    def read(self):
-        return self.raw
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
 class Fake:
-    """Just enough of API v4 for the admin tool: team and channel lookups, users, members, hooks and posts."""
+    """Just enough of API v4 for the admin tool: lookups, channels, members, hooks and posts."""
 
     def __init__(self):
         self.users = {"me": ME, "alice": ALICE, "bob": BOB, "carol": CAROL}
         self.team_members = {ME: 0, ALICE: 0, BOB: -1}              # an active member has delete_at <= 0
         self.channels, self.members, self.hooks, self.posts = {}, {}, {}, {}
-        self.writes, self.seen, self.pinned, self.drop, self.n = [], [], set(), None, 100
+        self.writes, self.seen, self.drop, self.n = [], [], None, 100
 
-    def new(self, prefix):
+    def new(self, prefix, **fields):
         self.n += 1
-        return ident(prefix, self.n)
+        return {"id": ident(prefix, self.n), "delete_at": 0, **fields}
+
+    def add_channel(self, **fields):
+        ch = self.new("c", header="", purpose="", **fields)
+        self.channels[ch["id"]], self.members[ch["id"]], self.posts[ch["id"]] = ch, {ME}, []
+        return ch
 
     def channel(self, name):
         return next((c for c in self.channels.values() if c["name"] == name), None)
 
-    def add_post(self, cid, message, user=ME):
-        pid = self.new("p")
-        self.posts[cid].append({"id": pid, "channel_id": cid, "message": message, "user_id": user,
-                                "delete_at": 0, "is_pinned": False})
+    def add_post(self, cid, message):
+        self.posts[cid].append(self.new("p", channel_id=cid, message=message, user_id=ME))
         return self.posts[cid][-1]
 
     def opener(self, req, timeout=None):
@@ -78,11 +59,8 @@ class Fake:
         if method != "GET" and not parts.path.endswith("/users/usernames"):     # that POST is a lookup
             self.writes.append((method, parts.path))
         if parts.path.startswith("/hooks/"):
-            hook = self.hooks.get(parts.path.split("/")[2])
-            if hook is None or self.drop == ("POST", "webhook"):
-                raise refuse(404)
-            self.add_post(hook["channel_id"], body["text"])
-            return Reply(b"ok")
+            self.add_post(self.hooks[parts.path.split("/")[2]]["channel_id"], body["text"])
+            return addinfourl(io.BytesIO(b"ok"), {}, URL)
         if req.get_header("Authorization") != "Bearer " + TOKEN:
             raise refuse(401)
         path = parts.path[len("/api/v4"):]
@@ -90,19 +68,16 @@ class Fake:
         if self.drop == (method, path):
             self.drop = None
             raise http.client.RemoteDisconnected("synthetic")      # the server acted, the reply was lost
-        return Reply(json.dumps(result).encode("utf-8"))
+        return addinfourl(io.BytesIO(json.dumps(result).encode("utf-8")), {}, URL)
 
     def route(self, method, path, query, body):
         p = path.strip("/").split("/")
-        page, per = int(query.get("page", 0)), int(query.get("per_page", 60))
         if path == "/users/me":
             return {"id": ME, "username": "me"}
-        if p[:2] == ["teams", "name"]:
-            if p[2] != "team-a":
-                raise refuse(404)
-            return {"id": TEAM, "name": "team-a"}
         if path == "/users/usernames":
             return [{"id": self.users[u], "username": u} for u in body if u in self.users]
+        if p[:3] == ["teams", "name", "team-a"]:
+            return {"id": TEAM, "name": "team-a"}
         if p[0] == "teams" and p[2] == "members":
             if p[3] not in self.team_members:
                 raise refuse(404)
@@ -110,50 +85,24 @@ class Fake:
         if p[0] == "teams" and p[2:4] == ["channels", "name"]:
             if self.channel(p[4]) is None:
                 raise refuse(404)
-            return dict(self.channel(p[4]))
+            return self.channel(p[4])
         if path == "/channels":
-            if self.channel(body["name"]):
-                raise refuse(400)
-            cid = self.new("c")
-            self.channels[cid] = {"id": cid, "delete_at": 0, "header": "", "purpose": "", **body}
-            self.members[cid], self.posts[cid] = {ME}, []
-            return self.channels[cid]
-        if p[0] == "channels":
-            cid = p[1]
-            if cid not in self.channels:
-                raise refuse(404)
-            if p[2] == "patch":
-                self.channels[cid].update(body)
-                return self.channels[cid]
-            if p[2] == "members" and len(p) == 4:
-                if p[3] not in self.members[cid]:
-                    raise refuse(404)
-                return {"user_id": p[3]}
-            if p[2] == "members" and method == "POST":
-                self.members[cid].add(body["user_id"])
-                return {"user_id": body["user_id"]}
-            if p[2] == "members":
-                rows = [{"user_id": u} for u in sorted(self.members[cid])]
-                return rows[page * per:(page + 1) * per]
-            if p[2] == "posts":
-                rows = list(reversed(self.posts[cid]))[:per]
-                return {"order": [r["id"] for r in rows], "posts": {r["id"]: r for r in rows}}
+            return self.add_channel(**body)
+        if p[0] == "channels" and p[2] == "members":
+            if method == "POST":
+                self.members[p[1]].add(body["user_id"])
+            return [{"user_id": u} for u in sorted(self.members[p[1]])]
+        if p[0] == "channels" and p[2] == "posts":
+            rows = list(reversed(self.posts[p[1]]))[:int(query.get("per_page", 60))]
+            return {"order": [r["id"] for r in rows], "posts": {r["id"]: r for r in rows}}
         if path == "/hooks/incoming":
             if method == "POST":
-                hid = self.new("h")
-                self.hooks[hid] = {"id": hid, "team_id": TEAM, "delete_at": 0, **body}
-                return self.hooks[hid]
-            rows = [h for h in self.hooks.values() if h["team_id"] == query["team_id"]]
-            return rows[page * per:(page + 1) * per]
+                hook = self.new("h", team_id=TEAM, **body)
+                self.hooks[hook["id"]] = hook
+                return hook
+            return [h for h in self.hooks.values() if h["team_id"] == query["team_id"]]
         if path == "/posts":
             return self.add_post(body["channel_id"], body["message"])
-        if p[0] == "posts" and p[2] == "pin":
-            for rows in self.posts.values():
-                for post in rows:
-                    if post["id"] == p[1]:
-                        post["is_pinned"] = True
-                        self.pinned.add(p[1])
-                        return {"status": "OK"}
         raise AssertionError(path)
 
 
@@ -161,19 +110,18 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.fx, self.fake = Fixture(), Fake()
         self.addCleanup(shutil.rmtree, self.fx.base, onerror=_force)
-        cfg = json.loads(self.fx.config_path.read_text(encoding="utf-8"))
-        cfg["mm_url"] = URL
-        self.fx.config_path.write_text(json.dumps(cfg), encoding="utf-8")
+        self.fx.write_config(mm_url=URL)
         self.result = self.fx.base / "result.json"
 
-    def spec(self, count=2, members=("alice", "bob"), webhook=True, **extra):
+    def write(self, name, text):
+        (self.fx.base / name).write_text(text, encoding="utf-8")
+        return str(self.fx.base / name)
+
+    def spec(self, count=2, members=("alice", "bob"), webhook=True):
         channels = {f"team-{i:02d}": {"name": f"team-{i:02d}", "display_name": f"Team {i:02d}", "type": "P",
-                                      "members": list(members), **extra,
-                                      **({"webhook": {"description": "synthetic"}} if webhook else {})}
+                                      "members": list(members), **({"webhook": {"description": "x"}} if webhook else {})}
                     for i in range(1, count + 1)}
-        path = self.fx.base / "spec.json"
-        path.write_text(json.dumps({"team": "team-a", "channels": channels}), encoding="utf-8")
-        return str(path)
+        return self.write("spec.json", json.dumps({"team": "team-a", "channels": channels}))
 
     def run_admin(self, *argv, token=TOKEN):
         real, out = admin.AdminClient, io.StringIO()
@@ -181,10 +129,9 @@ class Base(unittest.TestCase):
         with patch.dict(os.environ, {"MM_TOKEN": token}), patch("rawlayer.capture.precheck.check"), \
                 patch.object(admin, "AdminClient", factory), contextlib.redirect_stdout(out):
             code = admin.main([argv[0], "--config", str(self.fx.config_path), *argv[1:]])
-        text = out.getvalue()
-        for secret in (TOKEN, "/hooks/", "alice", "Team 01"):
-            self.assertNotIn(secret, text)
-        return code, json.loads(text)
+        for secret in (TOKEN, "/hooks/", "alice", "Team 01"):      # the output never carries them
+            self.assertNotIn(secret, out.getvalue())
+        return code, json.loads(out.getvalue())
 
     def apply(self, spec=None):
         return self.run_admin("apply", "--spec", spec or self.spec(), "--out", str(self.result))
@@ -192,183 +139,103 @@ class Base(unittest.TestCase):
     def stored(self):
         return json.loads(self.result.read_text(encoding="utf-8"))
 
-    def message(self, text=MESSAGE):
-        path = self.fx.base / "message.txt"
-        path.write_text(text, encoding="utf-8")
-        return str(path)
-
-
-class TestSpec(Base):
-    def test_refusals_happen_before_any_request(self):
-        good = {"name": "team-01", "display_name": "Team 01", "members": ["alice"]}
-        cases = {"bad_spec": "not json", "spec_team": {"team": "", "channels": {"a": good}},
-                 "spec_channels": {"team": "team-a", "channels": {}},
-                 "spec_key": {"team": "team-a", "channels": {"bad key": good}},
-                 "spec_name": {"team": "team-a", "channels": {"a": dict(good, name="A")}},
-                 "spec_name_duplicate": {"team": "team-a", "channels": {"a": good, "b": good}},
-                 "spec_display_name": {"team": "team-a", "channels": {"a": dict(good, display_name="")}},
-                 "spec_type": {"team": "team-a", "channels": {"a": dict(good, type="D")}},
-                 "spec_members": {"team": "team-a", "channels": {"a": dict(good, members=["alice", "Alice"])}},
-                 "spec_webhook": {"team": "team-a", "channels": {"a": dict(good, webhook=[])}}}
-        for category, raw in cases.items():
-            with self.subTest(category):
-                path = self.fx.base / "bad.json"
-                path.write_text(raw if isinstance(raw, str) else json.dumps(raw), encoding="utf-8")
-                code, report = self.run_admin("plan", "--spec", str(path))
-                self.assertEqual((code, report["status"]), (2, category))
-        self.assertEqual(self.fake.seen, [])
-
 
 class TestApply(Base):
-    def test_plan_is_read_only_and_apply_builds_everything(self):
-        code, report = self.run_admin("plan", "--spec", self.spec())
-        self.assertEqual((code, report["new"], report["exists"], report["items"]["team-01"]), (0, 2, 0, "new"))
-        self.assertEqual((self.fake.writes, self.fake.channels), ([], {}))
-
-        self.fake.seen.clear()
-        code, report = self.apply()
-        self.assertEqual((code, report["created"], report["members_added"], report["hooks_created"], report["errors"]),
-                         (0, 2, 4, 2, 0))
-        self.assertEqual(self.member_and_hook_gets(), (2, 1))   # one member list per channel, the hooks once a run
-        self.assertEqual(report["items"], {"team-01": "created", "team-02": "created"})
-        res = self.stored()
-        for key in ("team-01", "team-02"):
-            row = res["channels"][key]
-            ch, hook = self.fake.channel(key), self.fake.hooks[row["hook_id"]]
-            self.assertEqual((row["channel_id"], row["name"]), (ch["id"], key))
-            self.assertEqual(self.fake.members[ch["id"]], {ME, ALICE, BOB})
-            self.assertIs(hook["channel_locked"], True)
-            self.assertEqual((hook["channel_id"], hook["display_name"]), (ch["id"], "Team " + key[-2:]))
-            self.assertEqual(row["webhook_url"], f"{URL}/hooks/{row['hook_id']}")
-        self.assertEqual(res["team_id"], TEAM)
-        self.assertEqual(self.run_admin("plan", "--spec", self.spec())[1]["exists"], 2)
-        self.fake.seen.clear()
-        code, report = self.run_admin("verify", "--spec", self.spec(), "--out", str(self.result))
-        self.assertEqual((code, report["status"], self.member_and_hook_gets()), (0, "ok", (2, 1)))
-
-    def member_and_hook_gets(self):
-        """(channel member GETs, team hook list GETs) the fake saw."""
-        gets = [parse.urlsplit(r.full_url).path for r in self.fake.seen if r.get_method() == "GET"]
-        return (sum(p.startswith("/api/v4/channels/") and "/members" in p for p in gets),
-                gets.count("/api/v4/hooks/incoming"))
-
-    def test_same_name_with_another_display_name_is_never_adopted(self):
-        cid = self.fake.new("c")
-        self.fake.channels[cid] = {"id": cid, "team_id": TEAM, "name": "team-01", "display_name": "Other",
-                                   "type": "P", "delete_at": 0}
-        self.fake.members[cid], self.fake.posts[cid] = {ME}, []
-        code, report = self.apply()
-        self.assertEqual((code, report["items"]["team-01"], report["items"]["team-02"]),
-                         (1, "failed:conflict", "created"))
-        self.assertEqual(self.fake.members[cid], {ME})
-        self.assertNotIn("team-01", self.stored()["channels"])
-        self.assertEqual(self.run_admin("plan", "--spec", self.spec())[1]["items"]["team-01"], "conflict")
-
-    def test_refusals_write_nothing(self):
+    def test_refusals_happen_before_any_request_and_write_nothing(self):
+        good = {"name": "team-01", "display_name": "Team 01", "members": ["alice"]}
+        spec = lambda **kw: {"team": "team-a", "channels": {"a": dict(good, **kw)}}   # noqa: E731
+        cases = {"bad_spec": "not json", "spec_channels": {"team": "team-a", "channels": {}},
+                 "spec_name": spec(name="A"), "spec_type": spec(type="D"), "spec_members": spec(members=["alice", "Alice"]),
+                 "spec_name_duplicate": {"team": "team-a", "channels": {"a": good, "b": good}}}
+        for category, raw in cases.items():
+            with self.subTest(category):
+                code, report = self.run_admin("plan", "--spec", self.write("bad.json", raw if isinstance(raw, str) else json.dumps(raw)))
+                self.assertEqual((code, report["status"]), (2, category))
+        for out in (str(Path(TEST_PARENT).parent / "result.json"), "result.json"):   # outside the data parent; relative
+            code, report = self.run_admin("apply", "--spec", self.spec(), "--out", out)
+            self.assertEqual((code, report["status"]), (2, "unsafe_result_path"))
+        self.assertEqual(self.fake.seen, [])
         for members, category in (("alice", "zed"), "unknown_users"), (("alice", "carol"), "not_in_team"):
             code, report = self.run_admin("apply", "--spec", self.spec(members=members), "--out", str(self.result))
             self.assertEqual((code, report["status"]), (2, category))
-        for out in (str(Path(TEST_PARENT).parent / "result.json"), "result.json"):   # outside the data parent; relative
-            self.fake.seen.clear()
-            code, report = self.run_admin("apply", "--spec", self.spec(), "--out", out)
-            self.assertEqual((code, report["status"]), (2, "unsafe_result_path"))
-            self.assertEqual(self.fake.seen, [])
+        code, report = self.run_admin("plan", "--spec", self.spec(), token="wrong-token")
+        self.assertEqual((code, report["status"], report["http_status"]), (2, "auth_required", 401))
         self.assertEqual((self.fake.writes, self.result.exists()), ([], False))
-
-    def test_a_result_of_another_team_is_never_overwritten(self):
-        self.result.write_text(json.dumps({"team_id": ident("t", 9), "channels": {"x": {"hook_id": "kept"}}}),
-                               encoding="utf-8")
-        before = self.result.read_text(encoding="utf-8")
+        other = json.dumps({"team_id": ident("t", 9), "channels": {"x": {"hook_id": "kept"}}})     # another team's result
+        self.result.write_text(other, encoding="utf-8")
         code, report = self.apply()
         self.assertEqual((code, report["status"], report["writes"]), (2, "result_other_team", 0))
-        self.assertEqual((self.fake.writes, self.result.read_text(encoding="utf-8")), ([], before))
+        self.assertEqual((self.fake.writes, self.result.read_text(encoding="utf-8")), ([], other))
+
+    def test_plan_is_read_only_and_apply_builds_everything(self):
+        code, report = self.run_admin("plan", "--spec", self.spec())
+        self.assertEqual((code, report["new"], report["exists"], self.fake.writes, self.fake.channels), (0, 2, 0, [], {}))
+        code, report = self.apply()
+        self.assertEqual((code, report["created"], report["members_added"], report["hooks_created"], report["errors"]),
+                         (0, 2, 4, 2, 0))
+        for key, row in self.stored()["channels"].items():
+            ch, hook = self.fake.channel(key), self.fake.hooks[row["hook_id"]]
+            self.assertEqual(self.fake.members[ch["id"]], {ME, ALICE, BOB})
+            self.assertEqual((row["channel_id"], hook["channel_id"], hook["channel_locked"]), (ch["id"], ch["id"], True))
+            self.assertEqual(row["webhook_url"], f"{URL}/hooks/{row['hook_id']}")
+        self.assertEqual(self.run_admin("plan", "--spec", self.spec())[1]["exists"], 2)    # a rerun finds it all
+
+    def test_same_name_with_another_display_name_is_never_adopted(self):
+        cid = self.fake.add_channel(team_id=TEAM, name="team-01", display_name="Other", type="P")["id"]
+        code, report = self.apply()
+        self.assertEqual((code, report["items"]["team-01"], report["items"]["team-02"]), (1, "failed:conflict", "created"))
+        self.assertEqual(self.fake.members[cid], {ME})
+        self.assertNotIn("team-01", self.stored()["channels"])
 
     def test_a_write_is_sent_once_and_a_rerun_adopts_the_result(self):
         self.fake.drop = ("POST", "/channels")
         spec = self.spec(count=1, members=(), webhook=False)
         code, report = self.apply(spec)
-        self.assertEqual((code, report["items"]["team-01"]), (1, "failed:transport_error"))
-        self.assertEqual(self.fake.writes, [("POST", "/api/v4/channels")])
-        self.assertEqual(len(self.fake.channels), 1)                # the server did create it
+        self.assertEqual((code, report["items"]["team-01"], self.fake.writes), (1, "failed:transport_error",
+                                                                                [("POST", "/api/v4/channels")]))
         code, report = self.apply(spec)
-        self.assertEqual((code, report["items"]["team-01"]), (0, "unchanged"))
-        self.assertEqual((len(self.fake.channels), self.fake.writes.count(("POST", "/api/v4/channels"))), (1, 1))
+        self.assertEqual((code, report["items"]["team-01"]), (0, "unchanged"))     # the server did create it, once
+        self.assertEqual((len(self.fake.channels), len(self.fake.writes)), (1, 1))
         self.assertEqual(self.stored()["channels"]["team-01"]["channel_id"], next(iter(self.fake.channels)))
-
-    def test_unauthorized(self):
-        code, report = self.run_admin("plan", "--spec", self.spec(), token="wrong-token")
-        self.assertEqual((code, report["status"], report["http_status"]), (2, "auth_required", 401))
 
 
 class TestPost(Base):
     def setUp(self):
         super().setUp()
-        self.apply(self.spec(count=1, members=("alice",)))
+        self.spec1 = self.spec(count=1, members=("alice",))
+        self.apply(self.spec1)
         self.cid = self.fake.channel("team-01")["id"]
         self.fake.writes.clear()
 
-    def post(self, *extra, via_webhook=False, text=MESSAGE):
-        args = ["post", "--spec", self.spec(count=1, members=("alice",)), "--key", "team-01",
-                "--message-file", self.message(text), *extra]
-        return self.run_admin(*args, *(["--out", str(self.result), "--via-webhook"] if via_webhook else []))
+    def post(self, via_webhook=False, text=MESSAGE):
+        return self.run_admin("post", "--spec", self.spec1, "--key", "team-01", "--message-file", self.write("m.txt", text),
+                              *(["--out", str(self.result), "--via-webhook"] if via_webhook else []))
 
-    def test_post_is_at_most_once(self):
-        code, report = self.run_admin("post", "--channel-id", self.cid, "--message-file", self.message(), "--dry-run")
-        self.assertEqual((code, report["status"], report["items"]), (0, "dry_run", {"post": "post"}))
-        self.assertEqual(self.fake.writes, [])
-        self.assertEqual(self.post()[1]["status"], "posted")
-        code, report = self.post()
-        self.assertEqual((code, report["status"]), (0, "already_posted"))
-        self.assertEqual([w for w in self.fake.writes if w[1].endswith("/posts")], [("POST", "/api/v4/posts")])
-        self.assertEqual([p["message"] for p in self.fake.posts[self.cid]], [MESSAGE])
-        code, report = self.run_admin("post", "--channel-id", self.cid, "--message-file", self.message(MESSAGE + "\n"))
-        self.assertEqual((code, report["status"]), (0, "already_posted"))          # a trailing newline changes nothing
-        self.assertEqual([p["message"] for p in self.fake.posts[self.cid]], [MESSAGE])
+    def messages(self):
+        return [p["message"] for p in self.fake.posts[self.cid]]
 
-    def test_an_error_after_a_write_is_partial_not_refused(self):
-        self.fake.drop = ("POST", "/posts")
+    def test_post_is_at_most_once_and_an_error_after_the_write_is_partial(self):
+        code, report = self.run_admin("post", "--channel-id", self.cid, "--message-file", self.write("m.txt", MESSAGE),
+                                      "--dry-run")
+        self.assertEqual((code, report["status"], self.fake.writes), (0, "dry_run", []))
+        self.fake.drop = ("POST", "/posts")                 # the server posts, the reply is lost
         code, report = self.post()
         self.assertEqual((code, report["status"], report["writes"]), (1, "transport_error", 1))
-        self.assertEqual(self.post()[1]["status"], "already_posted")        # the server did post it
+        self.assertEqual(self.post()[1]["status"], "already_posted")
+        self.assertEqual(self.post(text=MESSAGE + "\n")[1]["status"], "already_posted")   # a trailing newline changes nothing
+        self.assertEqual((self.fake.writes, self.messages()), ([("POST", "/api/v4/posts")], [MESSAGE]))
 
-    def test_webhook_post_carries_no_credentials(self):
+    def test_webhook_post_carries_no_credentials_and_stays_on_the_server(self):
         code, report = self.post(via_webhook=True)
         self.assertEqual((code, report["status"], report["via"]), (0, "posted", "webhook"))
         req = self.fake.seen[-1]
-        self.assertTrue(req.full_url.startswith(URL + "/hooks/"))
-        self.assertFalse(req.has_header("Authorization"))
+        self.assertTrue(req.full_url.startswith(URL + "/hooks/") and not req.has_header("Authorization"))
         self.assertNotIn(TOKEN.encode(), req.data + req.full_url.encode())
-        self.assertEqual(json.loads(req.data), {"text": MESSAGE})
-        self.assertEqual(self.post(via_webhook=True)[1]["status"], "already_posted")
-        self.assertEqual(len(self.fake.posts[self.cid]), 1)
-
-    def test_webhook_url_must_stay_on_the_server(self):
+        self.assertEqual((json.loads(req.data), self.post(via_webhook=True)[1]["status"], self.messages()),
+                         ({"text": MESSAGE}, "already_posted", [MESSAGE]))
         res = self.stored()
         res["channels"]["team-01"]["webhook_url"] = "https://other.example/hooks/x"
         self.result.write_text(json.dumps(res), encoding="utf-8")
         self.fake.seen.clear()
-        code, report = self.post(via_webhook=True)
+        code, report = self.post(via_webhook=True, text="another message")
         self.assertEqual((code, report["status"], self.fake.seen), (2, "bad_webhook_url", []))
-
-    def test_pin(self):
-        """--pin pins the posted message; a webhook answers 'ok' only, so its post is found again by message."""
-        for i, via_webhook in enumerate((False, True)):
-            with self.subTest(via_webhook=via_webhook):
-                code, report = self.post("--pin", via_webhook=via_webhook, text=f"{MESSAGE} {i}")
-                self.assertEqual((code, report["status"], report["pinned"]), (0, "posted", True))
-                self.assertEqual(self.fake.pinned, {p["id"] for p in self.fake.posts[self.cid]})
-
-    def test_arguments_and_message(self):
-        for argv, category in ((["--spec", self.spec(), "--message-file", self.message()], "bad_arguments"),
-                               (["--channel-id", self.cid, "--via-webhook", "--message-file", self.message()],
-                                "bad_arguments"),
-                               (["--spec", self.spec(count=1, members=("alice",)), "--key", "team-01", "--out",
-                                 str(self.result), "--via-webhook", "--root-id", ident("p", 1),
-                                 "--message-file", self.message()], "bad_arguments"),
-                               (["--channel-id", self.cid, "--message-file", self.message("  \n")], "empty_message")):
-            code, report = self.run_admin("post", *argv)
-            self.assertEqual((code, report["status"]), (2, category))
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -1,5 +1,5 @@
 from rawlayer.registry import AppConfig, Option
-from appkit.setup import defaults
+from appkit.setup import credential_file, defaults
 from appkit.archive import boolean, text, identifiers, nonnegative
 
 EXCLUDED = ["SPAM", "TRASH", "DRAFT", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_UPDATES"]
@@ -30,14 +30,5 @@ class GmailConfig(AppConfig):
         defaults(cfg, note, data={"sources.gm_archive": "archive", "gm_imap_password_file": "app_password.txt"})
 
     def task_checks(self, cfg):
-        if not cfg.gm_sync:
-            return []
-        if not cfg.gm_imap_user:
-            return ["gm_sync requires gm_imap_user"]
-        from appkit.archive import credential_path
-        try:
-            if not credential_path(cfg.gm_imap_password_file).is_file():
-                return ["gm_sync requires the app password file"]
-        except ValueError:
-            return ["gm_sync requires a protected app password path"]
-        return []
+        return credential_file(cfg, "gm_sync", "gm_imap_user", "gm_imap_password_file", "the app password file",
+                               "app password")

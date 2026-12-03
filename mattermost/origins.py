@@ -28,12 +28,6 @@ from appkit.archive import ArchiveOrigin
 from rawlayer.capture.origins import MultiVersionMixin
 
 
-def mm_ts_ms(create_at):
-    if isinstance(create_at, bool) or not isinstance(create_at, int) or create_at <= 0:
-        return None
-    return create_at
-
-
 WORDS = (
     # notes
     "excluded", "slim_post", "partial_tail", "bad_line", "orphan_file", "channel_mismatch", "pk_bad",
@@ -45,11 +39,6 @@ PATTERNS = ()
 CH_WHITELIST = ("channel_id", "type", "team_name", "channel_name", "display", "inaccessible_before")
 BLOB_FIELDS = ("post_id", "sha256", "size", "path")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-
-
-def _mm_id(v):
-    """Mattermost ids are strings; anything else (or a string pk_text rejects) is pk_bad."""
-    return canon.pk_text(v) if isinstance(v, str) else None
 
 
 def _lines(data, notes):
@@ -79,8 +68,9 @@ def excluded(c, patterns):
 
 
 def _safe_rel(path):
-    """A manifest channel path stays below posts/: relative, '/'-separated, no empty / '.' / '..' parts."""
-    if not isinstance(path, str) or not path or "\\" in path or ":" in path or "\x00" in path:
+    """A manifest channel path stays below posts/: relative, '/'-separated, no empty / '.' / '..' parts, and
+    nothing pk_text refuses (a control character, ':', a lone surrogate)."""
+    if not isinstance(path, str) or canon.pk_text(path) is None or "\\" in path:
         return False
     return all(part not in ("", ".", "..") for part in path.split("/"))
 
@@ -115,7 +105,7 @@ def read_once(root, patterns, denylist, origin):
     rd.asof[man_sid] = fsio.mtime_s(manifest)
     files = []
     for cid, c in plan:
-        k = _mm_id(c.get("channel_id"))
+        k = canon.str_key(c.get("channel_id"))
         if k is None:
             rd.notes["pk_bad"] += 1
         else:
@@ -143,19 +133,20 @@ def read_once(root, patterns, denylist, origin):
         rd.containers[sid] = {"status": "ok"}
         asof = rd.asof[sid] = fsio.mtime_s(p)
         for o in _lines(data, rd.notes):
-            pid = _mm_id(o.get("id"))
+            pid = canon.str_key(o.get("id"))
             if pid is None:
                 rd.notes["pk_bad"] += 1
                 continue
             if o.get("channel_id") != cid:
                 rd.notes["channel_mismatch"] += 1
-            obs(Obs("post", f"mm:post:{pid}", o, {}, mm_ts_ms(o.get("create_at")), asof), sid)
+            ts = o.get("create_at")         # a positive int (never a bool), else no ts
+            obs(Obs("post", f"mm:post:{pid}", o, {}, ts if type(ts) is int and ts > 0 else None, asof), sid)
             if "_files" in o or "_reactions" in o:
                 rd.notes["slim_post"] += 1
                 continue
             md = o.get("metadata")
             for f in (md.get("files") if isinstance(md, dict) else None) or []:
-                fid = _mm_id(f.get("id")) if isinstance(f, dict) else None
+                fid = canon.str_key(f.get("id")) if isinstance(f, dict) else None
                 if fid is None:
                     rd.notes["pk_bad"] += 1
                     continue
@@ -179,7 +170,7 @@ def read_once(root, patterns, denylist, origin):
         rd.containers[users_sid] = {"status": "ok"}
         asof = rd.asof[users_sid] = fsio.mtime_s(up)
         for uid in sorted(users):
-            k = _mm_id(uid)
+            k = canon.str_key(uid)
             v = users[uid]
             if k is None or not isinstance(v, dict):
                 rd.notes["pk_bad"] += 1
@@ -202,7 +193,7 @@ def read_once(root, patterns, denylist, origin):
         rd.containers[files_sid] = {"status": "ok"}
         asof = rd.asof[files_sid] = fsio.mtime_s(fp)
         for fid in sorted(stored):
-            k, v = _mm_id(fid), stored[fid]
+            k, v = canon.str_key(fid), stored[fid]
             if k is None or not isinstance(v, dict) or v.get("path") != f"files/{fid[:2]}/{fid}" \
                     or not isinstance(v.get("sha256"), str) or not _SHA256.fullmatch(v["sha256"]) \
                     or type(v.get("size")) is not int or not isinstance(v.get("post_id"), str):

@@ -33,16 +33,14 @@ _BEGIN = re.compile(r"^<!-- llm-wiki-raw-layer:begin\b[^\n]*-->[ \t]*\r?$", re.M
 _END = re.compile(r"^<!-- llm-wiki-raw-layer:end -->[ \t]*(?:\r?\n|\Z)", re.M)
 BOM = b"\xef\xbb\xbf"
 CLAUDE_MD = ".claude/CLAUDE.md"
-# (template, kind, path): kind picks the frontmatter keys the file keeps (FRONT)
-GLOBAL_FILES = (("raw-search.md", "skill", ".claude/skills/raw-search/SKILL.md"),
-                ("llm-wiki-setup.md", "skill", ".claude/skills/llm-wiki-setup/SKILL.md"),
-                ("raw-retriever.md", "agent", ".claude/agents/raw-retriever.md"))
-FRONT = {"skill": ("name", "description", "argument-hint", "allowed-tools"),
-         "agent": ("name", "description", "tools", "model", "effort")}
+# (template, path): each file is its template rendered, frontmatter included as written
+GLOBAL_FILES = (("raw-search.md", ".claude/skills/raw-search/SKILL.md"),
+                ("llm-wiki-setup.md", ".claude/skills/llm-wiki-setup/SKILL.md"),
+                ("raw-retriever.md", ".claude/agents/raw-retriever.md"))
 _VAR = re.compile(r"\{\{(include:)?([A-Za-z0-9_.-]+)\}\}")
 
 
-from tools.bootstrap import Refused, _out, guarded  # noqa: E402 -- one masking and exit-code handling for both tools
+from tools.bootstrap import Parser, Refused, _out, guarded  # noqa: E402 -- one masking and exit code for both tools
 
 
 def _sha(text):
@@ -80,20 +78,6 @@ def render(name, vals, _depth=0):
             raise ValueError(f"template {name}: {{{{{m.group(2)}}}}} has no value for this target")
         return vals[m.group(2)]
     return _VAR.sub(sub, text)
-
-
-def artifact(template, kind, vals):
-    """A rendered skill or agent file: the template's frontmatter cut to the keys `kind` keeps, then its body."""
-    text = render(template, vals)
-    front, body = {}, text
-    m = re.match(r"---\n(.*?)\n---\n", text, re.S)
-    if m:
-        for ln in m.group(1).splitlines():
-            key, _sep, value = ln.partition(":")
-            front[key.strip()] = value.strip()
-        body = text[m.end():]
-    head = "".join(f"{k}: {front[k]}\n" for k in FRONT[kind] if k in front)
-    return f"---\n{head}---\n{body}"
 
 
 def block(vals, nl="\n"):
@@ -191,7 +175,7 @@ class Kit:
 
     # ---- the wanted state
     def files(self):
-        return {rel: artifact(t, kind, self.vals) for t, kind, rel in GLOBAL_FILES}
+        return {rel: render(t, self.vals) for t, rel in GLOBAL_FILES}
 
     # ---- states
     def file_state(self, rel, want):
@@ -388,8 +372,8 @@ def _diff(plan):
 
 
 def parser():
-    ap = argparse.ArgumentParser(prog="tools/bootstrap.py agents", description=__doc__.split("\n\n")[0],
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = Parser(prog="tools/bootstrap.py agents", description=__doc__.split("\n\n")[0],
+                formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
     sub.add_parser("status")
     i = sub.add_parser("install")

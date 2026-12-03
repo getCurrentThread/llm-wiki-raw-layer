@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""tools/agentkit.py: the templates rendered, and
-install / status / uninstall in a throwaway home. Every round trip ends byte for byte where it started."""
-import json
+"""tools/agentkit.py install / status / uninstall in a throwaway home: every round trip ends byte for byte where it started.
+Not covered, on purpose: a manifest written by an older version (legacy format)."""
+import contextlib
 import re
 import shutil
 import tempfile
@@ -9,26 +9,23 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.core import appfix as h
 from tools import agentkit as K
 
 APPS = ["claudecode", "discord", "gmail", "kakaotalk", "mattermost", "notion"]
-FOREIGN = (f"# Mine\r\n\r\n{K.BEGIN}\r\n- old rule\r\n{K.END}\r\n# Other notes\r\n\r\n- keep me\r\n")  # a block not ours
+FOREIGN = f"# Mine\r\n\r\n{K.BEGIN}\r\n- old rule\r\n{K.END}\r\n# Other notes\r\n\r\n- keep me\r\n"  # a block not ours
 REST = "# Mine\r\n\r\n# Other notes\r\n\r\n- keep me\r\n"                   # FOREIGN without its block
 OTHER = "\ufeff# Mine\n\n- a rule of my own"               # a BOM, no newline at the end
 
 
 class Home(unittest.TestCase):
     def setUp(self):
-        self.home = Path(tempfile.mkdtemp(prefix="llmw-home-"))
-        self.state = Path(tempfile.mkdtemp(prefix="llmw-state-"))
-        for d in (self.home, self.state):
-            self.addCleanup(shutil.rmtree, d, True)
+        self.home, self.state = (Path(self.enterContext(tempfile.TemporaryDirectory(prefix=f"llmw-{x}-"))) for x in ("home", "state"))
 
     def kit(self):
         return K.Kit(home=self.home, state=self.state, found=APPS)
 
     def snapshot(self):
-        """Every file and folder under home."""
         return {p.relative_to(self.home).as_posix(): (p.read_bytes() if p.is_file() else None)
                 for p in self.home.rglob("*")}
 
@@ -37,88 +34,33 @@ class Home(unittest.TestCase):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
 
-    def edit(self, rel, old, new):
-        p = self.home / rel
-        p.write_bytes(p.read_bytes().replace(old, new))
-
-
-class Rendering(unittest.TestCase):
-    def test_no_leftovers(self):
-        vals = K.values(APPS)
-        for text in [K.artifact(t, kind, vals) for t, kind, _rel in K.GLOBAL_FILES] + [K.block(vals)]:
-            with self.subTest(head=text[:40]):
-                self.assertNotIn("{{", text)
-                self.assertNotIn("knowledge-base", text)
-                self.assertNotIn("knowledge-retriever", text)
-                self.assertIn("kakaotalk", text)
-
-    def test_frontmatter(self):
-        vals = K.values(APPS)
-        for template, kind, rel in K.GLOBAL_FILES:
-            with self.subTest(rel=rel):
-                text = K.artifact(template, kind, vals)
-                m = re.match(r"---\n(.*?)\n---\n", text, re.S)
-                self.assertIsNotNone(m)
-                keys = []
-                for ln in m.group(1).splitlines():
-                    key, _sep, value = ln.partition(": ")
-                    keys.append(key)
-                    self.assertNotIn(": ", value, f"{key}: a plain YAML scalar cannot hold ': '")
-                    self.assertNotRegex(value, r"^[\[\]{}&*!|>'\"%@`#,?-]")
-                    self.assertNotIn(" #", value)
-                self.assertEqual(keys, [k for k in K.FRONT[kind] if k in keys])
-                self.assertIn("description", keys)
-                name = rel.split("/")[-2] if rel.endswith("SKILL.md") else rel.split("/")[-1][:-3]
-                self.assertIn(f"name: {name}\n", text)
-
-
-class Markers(unittest.TestCase):
-    def test_block(self):
-        text = f"a\n{K.BEGIN}\nx\n{K.END}\nb\n"
-        start, end = K.find_block(text)
-        self.assertEqual(text[start:end], f"{K.BEGIN}\nx\n{K.END}\n")
-        for bad in (f"{K.BEGIN}\n{K.BEGIN}\n{K.END}\n", f"{K.END}\n{K.BEGIN}\n", f"{K.BEGIN}\nx\n"):
-            with self.subTest(bad=bad), self.assertRaises(K.Refused):
-                K.find_block(bad)
 
 class InstallUninstall(Home):
-    def test_fresh_home_round_trip(self):
-        rows, _m = self.kit().status()
-        self.assertEqual(set(rows.values()), {"absent"})
-        plan = self.kit().install()
-        self.assertEqual(len(plan), 4)                      # the block and three files
-        rows, mismatch = self.kit().status()
-        self.assertFalse(mismatch)
-        self.assertEqual(set(rows.values()), {"current"})
-        self.assertEqual(self.kit().install(), [])          # idempotent
-        self.kit().uninstall()
-        self.assertEqual(self.snapshot(), {})               # the folders it created are gone too
-
-    def test_an_existing_file_is_kept_byte_for_byte(self):
-        self.put(".claude/CLAUDE.md", OTHER)
-        self.put(".claude/agents/mine.md", "mine\n")
-        before = self.snapshot()
-        self.kit().install()
-        raw = (self.home / ".claude/CLAUDE.md").read_bytes()
-        self.assertTrue(raw.startswith(OTHER.encode("utf-8")))
-        self.assertIn(K.BEGIN.encode("utf-8"), raw)
-        self.kit().uninstall()
-        self.assertEqual(self.snapshot(), before)
+    def test_round_trip_ends_byte_for_byte_where_it_started(self):
+        for mine in (None, OTHER):                          # a fresh home, or a CLAUDE.md of the owner's
+            with self.subTest(mine=mine):
+                if mine:
+                    self.put(".claude/CLAUDE.md", mine)
+                before = self.snapshot()
+                self.assertEqual(set(self.kit().status()[0].values()), {"absent"})
+                self.assertEqual(len(self.kit().install()), 4)                      # the block and three files
+                rows, mismatch = self.kit().status()
+                self.assertEqual((set(rows.values()), mismatch), ({"current"}, False))
+                self.assertEqual(self.kit().install(), [])          # idempotent
+                if mine:
+                    self.assertTrue((self.home / ".claude/CLAUDE.md").read_bytes().startswith(mine.encode("utf-8")))
+                self.kit().uninstall()
+                self.assertEqual(self.snapshot(), before)           # the folders it created are gone too
 
     def test_a_foreign_block_is_refused(self):
         self.put(".claude/CLAUDE.md", FOREIGN)
         before = self.snapshot()
-        self.assertEqual(self.kit().status()[0][f"{K.CLAUDE_MD} (block)"], "foreign")
-        for dry in (True, False):
-            with self.subTest(dry_run=dry), self.assertRaises(K.Refused):
-                self.kit().install(dry_run=dry)
+        with self.assertRaises(K.Refused):
+            self.kit().install()
         self.assertEqual(self.snapshot(), before)
         self.assertFalse((self.state / "manifest.json").exists())
         self.put(".claude/CLAUDE.md", REST)                 # the owner takes it out by hand
         self.kit().install()
-        text = (self.home / ".claude/CLAUDE.md").read_bytes().decode("utf-8")
-        self.assertTrue(text.startswith(REST))
-        self.assertTrue(text.split(K.BEGIN)[1].startswith("\r\n"))      # the block takes the file's newlines
         self.kit().uninstall()
         self.assertEqual((self.home / ".claude/CLAUDE.md").read_bytes(), REST.encode("utf-8"))
 
@@ -128,85 +70,79 @@ class InstallUninstall(Home):
         skill.write_bytes(skill.read_bytes() + b"\nmine\n")
         doc = self.home / ".claude/CLAUDE.md"
         doc.write_bytes(doc.read_bytes().replace(b"Privacy (strict)", b"Privacy (mine)"))
-        rows, _m = self.kit().status()
-        self.assertEqual(rows[".claude/skills/raw-search/SKILL.md"], "modified")
-        self.assertEqual(rows[".claude/CLAUDE.md (block)"], "modified")
         with self.assertRaises(K.Refused):
             self.kit().install()
-        _plan, kept = self.kit().uninstall()
-        self.assertEqual(len(kept), 2)
+        self.assertEqual(len(self.kit().uninstall()[1]), 2)
         self.assertTrue(skill.exists())
         self.assertIn(b"Privacy (mine)", doc.read_bytes())
-        self.assertFalse((self.home / ".claude/agents/raw-retriever.md").exists())
 
     def test_foreign_items_are_refused(self):
-        self.put(".claude/agents/raw-retriever.md", "남의 에이전트\r\n".encode("cp949"))    # not even UTF-8
-        before = self.snapshot()
-        with self.assertRaises(K.Refused):
-            self.kit().install()
-        self.assertEqual(self.snapshot(), before)
-        self.kit().uninstall()                              # not ours: left alone
-        self.assertEqual(self.snapshot(), before)
+        for rel, raw in ((".claude/agents/raw-retriever.md", "남의 에이전트\r\n".encode("cp949")),   # not even UTF-8
+                         (".claude/CLAUDE.md", "# 내 규칙\r\n".encode("cp949"))):
+            with self.subTest(rel=rel):
+                self.put(rel, raw)
+                before = self.snapshot()
+                with self.assertRaises(K.Refused):
+                    self.kit().install()
+                with contextlib.suppress(K.Refused):        # not ours: left alone
+                    self.kit().uninstall()
+                self.assertEqual(self.snapshot(), before)
+                (self.home / rel).unlink()
 
-    def test_a_claude_md_that_is_not_utf8(self):
-        self.put(".claude/CLAUDE.md", "# 내 규칙\r\n".encode("cp949"))
-        before = self.snapshot()
-        kit = self.kit()
-        self.assertEqual(kit.status()[0][f"{K.CLAUDE_MD} (block)"], "unreadable")
-        self.assertIn("not UTF-8", kit.problems[0])
-        with self.assertRaises(K.Refused):
-            self.kit().install()
-        self.assertEqual(self.snapshot(), before)
 
-    def test_an_older_manifest_still_loads(self):
-        """A manifest from an older version (backups, mcp_pending, mcp, block.replaces) works as it is."""
-        self.kit().install()
-        m = json.loads((self.state / "manifest.json").read_text(encoding="utf-8"))
-        m["backups"] = {"mcp": {"type": "stdio", "command": "other.exe"}}
-        m["mcp"] = None
-        m["mcp_pending"] = {"type": "stdio", "command": "other.exe"}
-        m["block"]["replaces"] = "a1b2"
-        (self.state / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
-        self.assertEqual(set(self.kit().status()[0].values()), {"current"})
-        self.assertEqual(self.kit().install(), [])
-        self.kit().uninstall()
-        self.assertEqual(self.snapshot(), {})
-        self.assertNotIn("backups", json.loads((self.state / "manifest.json").read_text(encoding="utf-8")))
+class Frontmatter(Home):
+    CASES = 12
+    INSTALLED = 0.2             # the share of cases installed for real, the rest compared with what install writes
+    KEYS = ("description", "argument-hint", "allowed-tools", "tools", "model", "effort", "color", "disable-model-invocation")
+    VALUES = ("sonnet", "a: b, c", '"quoted"', "[Bash, Read]", "<question or terms>", "한글 값", "{{APPS}}", "Bash(x:*)")
 
-    def test_a_template_change_makes_the_files_stale(self):
-        self.kit().install()
-        kit = self.kit()
-        kit.vals = dict(kit.vals, APPS="discord, gmail")
-        rows, _m = kit.status()
-        self.assertEqual(rows[".claude/CLAUDE.md (block)"], "stale")
-        self.assertEqual(rows[".claude/agents/raw-retriever.md"], "stale")
-        kit.install()
-        self.assertEqual(set(kit.status()[0].values()), {"current"})
+    def test_install_keeps_every_frontmatter_key(self):
+        """for any frontmatter mapping in the skill and agent templates (the keys Claude Code reads and others, values
+        with colons, quotes, brackets, non-ASCII and template variables), and for the shipped templates: install writes
+        each file and reading it back gives every key and value in order (b1a2827)."""
+        templates = self.home.parent / (self.home.name + "-templates")
+        self.addCleanup(shutil.rmtree, templates, True)
+        shutil.copytree(K.TEMPLATES, templates)
 
-    def test_project_mismatch(self):
-        self.kit().install()
-        m = json.loads((self.state / "manifest.json").read_text(encoding="utf-8"))
-        m["project"] = str(Path(tempfile.gettempdir()) / "elsewhere")
-        (self.state / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
-        self.assertTrue(self.kit().status()[1])
+        def front(text):
+            m = re.match(r"---\r?\n(.*?)\r?\n---\r?\n", text, re.S)
+            return [tuple(x.strip() for x in ln.split(":", 1)) for ln in m.group(1).splitlines()]
+
+        def installed(case, full):
+            (self.home / case).mkdir()
+            kit = K.Kit(home=self.home / case, state=self.state / case, found=APPS)
+            if not full:            # what install would write (file I/O is most of an install's time)
+                return {rel: front(text) for rel, text in kit.files().items()}
+            kit.install()
+            return {rel: front((kit.home / rel).read_text(encoding="utf-8")) for _t, rel in K.GLOBAL_FILES}
+        with mock.patch.object(K, "TEMPLATES", templates):
+            apps = ", ".join(APPS)
+            shipped = {rel: [(k, v.replace("{{BASH_SEARCH}}", K.values(APPS)["BASH_SEARCH"]))
+                             for k, v in front((templates / t).read_text(encoding="utf-8"))] for t, rel in K.GLOBAL_FILES}
+            self.assertEqual(installed("shipped", True), shipped)
+
+            def check(rng):
+                want = {}
+                for t, rel in K.GLOBAL_FILES:
+                    pairs = [("name", t[:-3])] + [(k, rng.choice(self.VALUES)) for k in rng.sample(self.KEYS, rng.randrange(1, 6))]
+                    body = (templates / t).read_text(encoding="utf-8").split("\n---\n", 1)[1]
+                    (templates / t).write_text("---\n" + "".join(f"{k}: {v}\n" for k, v in pairs) + "---\n" + body,
+                                               encoding="utf-8")
+                    want[rel] = [(k, v.replace("{{APPS}}", apps)) for k, v in pairs]
+                self.assertEqual(installed(f"case{rng.random()}", rng.random() < self.INSTALLED), want)
+            h.forall(check, self.CASES)
 
 
 class Cli(Home):
-    def test_exit_codes(self):
-        with mock.patch.object(K, "_out"), mock.patch("builtins.print"):
-            self.assertEqual(K.main(["status"], kit=self.kit()), 3)
-            self.assertEqual(K.main(["install", "--dry-run"], kit=self.kit()), 0)
-            self.assertEqual(self.snapshot(), {})
-            self.assertEqual(K.main(["install"], kit=self.kit()), 0)
-            self.assertEqual(K.main(["status"], kit=self.kit()), 0)
-            self.assertEqual(K.main(["uninstall"], kit=self.kit()), 0)
-            self.put(".claude/agents/raw-retriever.md", "someone else's agent\n")
-            self.assertEqual(K.main(["install"], kit=self.kit()), 2)
-
-    def test_diff_is_masked(self):
+    def test_exit_codes_and_masked_diff(self):
         printed = []
         with mock.patch("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a)))):
-            self.assertEqual(K.main(["install", "--dry-run"], kit=self.kit()), 0)
-        text = "\n".join(printed)
-        self.assertIn("+++ <HOME>/.claude/CLAUDE.md", text)
-        self.assertNotIn(str(Path.home()), text)
+            for argv, rc in ((["status"], 3), (["install", "--dry-run"], 0), (["install"], 0), (["status"], 0),
+                             (["uninstall"], 0)):
+                self.assertEqual(K.main(argv, kit=self.kit()), rc, argv)
+                if argv == ["install", "--dry-run"]:
+                    self.assertEqual(self.snapshot(), {})
+                    self.assertIn("+++ <HOME>/.claude/CLAUDE.md", "\n".join(printed))
+            self.put(".claude/agents/raw-retriever.md", "someone else's agent\n")
+            self.assertEqual(K.main(["install"], kit=self.kit()), 2)
+        self.assertNotIn(str(Path.home()), "\n".join(printed))

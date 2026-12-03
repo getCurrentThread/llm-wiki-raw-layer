@@ -416,10 +416,6 @@ def _hide_sql(a):
 
 
 class _Filters(drv.Filters):
-    range_col = "ts_ms"
-    range_scale = 1000
-    until_pad = 999
-
     def __init__(self, a, tz):
         super().__init__(a, tz)
         self.selector = self.selector or bool(a.channel or a.team)
@@ -498,10 +494,8 @@ class MatterSearch(drv.SearchDriver):
 
     def parse_cursor(self, s, flag, before=True):
         """'<ts_ms>.<post_id>' keyset cursor -> (ts_ms, post_id)."""
-        m = re.fullmatch(r"([0-9]{1,15})\.(\S{1,128})", (s or "").strip())
-        if not m:
-            raise UsageError(f"{flag} {s!r}: expected a cursor like 1727758980123.abc123 (printed with each page)")
-        return int(m.group(1)), m.group(2)
+        return index.cursor_parts((s or "").strip(), flag, self.cursor_form, 2, 1,
+                                  lambda rest: re.fullmatch(r"\S{1,128}", rest[0]))
 
     def hit(self, r, tz, marks, width):
         return {"id": r["id"], "key": f"mm:post:{r['post_id']}", "post_id": r["post_id"],

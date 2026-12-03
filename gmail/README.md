@@ -88,7 +88,9 @@ State shards map message IDs to `{"label_ids":["INBOX"]}` or deleted state with 
 is retained with `_removedAt`. A label ID is a system ID such as INBOX or a user label's `Label_<16 hex>`,
 not a message hex ID.
 Message/thread IDs are TEXT, validated against `^[0-9a-f]{1,16}$`, with no padding or integer conversion.
-Invalid primary keys are skipped and counted as `pk_bad`.
+Invalid primary keys are skipped and counted as `pk_bad`, and so are a message with an invalid thread ID and a
+state holding an invalid label ID; a message whose `internal_date_ms` is outside 0..`MAX_MS` is skipped and counted
+as `ts_bad`.
 
 Publishing order is content partitions, changed state shards, labels.json, then manifest **last**. Replaced
 files use temporary writes, fsync and atomic rename. The next run lists the mailbox again, so a crash loses

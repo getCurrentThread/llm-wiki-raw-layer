@@ -56,10 +56,21 @@ NEEDS = {
 KINDS = {key: kind for needs in NEEDS.values() for key, kind, _s, _w in needs if kind in ("file", "dir")}
 _INT = re.compile(r"-?(0|[1-9][0-9]*)")
 _KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}(\.[A-Za-z_][A-Za-z0-9_]{0,39})?$")
+# where an argparse message starts to repeat what was typed: at its first quote (%r) or after one of these prefixes
+_QUOTES = re.compile(r"""(?:['"]|(?<=unrecognized arguments:)|(?<=ambiguous option:)|(?<=unexpected option string:)).*""",
+                     re.S)
 
 
 class Refused(Exception):
     """A usage or precondition refusal: exit 2."""
+
+
+class Parser(argparse.ArgumentParser):
+    """argparse whose refusal (exit 2) never quotes what was typed: a KEY, an app or a gate may be a value."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: refused: {_QUOTES.sub('', message).rstrip(' :')}\n")
 
 
 def _out(text=""):
@@ -717,7 +728,7 @@ def _keeps_accepted(path):
 
 
 def _validate(a, path, cfg):
-    """(rc, lines): placeholders left, Config refused or not, and what schedule install would refuse."""
+    """Prints the placeholders left, Config refused or not, and what schedule install would refuse; returns rc."""
     from rawlayer import schedule  # noqa: PLC0415
     from rawlayer.capture.config import Config, ConfigError  # noqa: PLC0415
     from rawlayer.management.commands.setup import placeholders  # noqa: PLC0415
@@ -729,11 +740,14 @@ def _validate(a, path, cfg):
     try:
         c = Config(path)
     except ConfigError as e:
-        return 3, lines + [f"config refused ({e})"]
-    lines.append("config ok")
-    for p in schedule.task_problems(c, [a]):
-        lines.append(f"schedule install would refuse: {p}")
-    return rc, lines
+        rc = 3
+        lines.append(f"config refused ({e})")
+    else:
+        lines.append("config ok")
+        lines += [f"schedule install would refuse: {p}" for p in schedule.task_problems(c, [a])]
+    for ln in lines:
+        _out(f"config: {a.label}: {ln}")
+    return rc
 
 
 def _allowed(a, key, force):
@@ -806,10 +820,7 @@ def config_set(a_):
     changed = write_config(path, cfg, _keeps_accepted(path))
     for key, value in pairs:
         _out(f"config: {a.label} {key} {'set' if changed else 'unchanged'} ({_kind(value)})")
-    rc, lines = _validate(a, path, cfg)
-    for ln in lines:
-        _out(f"config: {a.label}: {ln}")
-    return rc
+    return _validate(a, path, cfg)
 
 
 def config_defaults(a_):
@@ -819,10 +830,7 @@ def config_defaults(a_):
     changed = json.dumps(cfg, sort_keys=True) != before and write_config(path, cfg, _keeps_accepted(path))
     if not changed:
         _out(f"config: {a.label}: nothing to fill")
-    rc, lines = _validate(a, path, cfg)
-    for ln in lines:
-        _out(f"config: {a.label}: {ln}")
-    return rc
+    return _validate(a, path, cfg)
 
 
 MISSING = object()          # a key the config does not hold (a key holding null is not missing)
@@ -873,14 +881,11 @@ def config_get(a_):
     rows.update({f"sources.{k}": describe_value(sources.get(k, MISSING), data_root) for k in a.source_keys})
     rows.update({op.key: describe_value(cfg.get(op.key, MISSING), data_root, op.key, option=True)
                  for op in a.options})
-    rc, lines = _validate(a, path, cfg)
     _out(f"config: {a.label}")
     width = max(len(k) for k in rows)
     for k, v in rows.items():
         _out(f"  {k:<{width}}  {v}")
-    for ln in lines:
-        _out(f"config: {a.label}: {ln}")
-    return rc
+    return _validate(a, path, cfg)
 
 
 # ---------------------------------------------------------------------------------------------------- checkpoint
@@ -945,8 +950,8 @@ def checkpoint(a_):
 # ---------------------------------------------------------------------------------------------------- main
 
 def parser():
-    ap = argparse.ArgumentParser(prog="tools/bootstrap.py", description=__doc__.split("\n\n")[0],
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = Parser(prog="tools/bootstrap.py", description=__doc__.split("\n\n")[0],
+                formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
     p = sub.add_parser("doctor", help="the machine's and the apps' state, and each app's next llm.md step")
     p.add_argument("--app", action="append", help="check only this app (repeatable)")

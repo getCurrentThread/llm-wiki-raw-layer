@@ -48,7 +48,7 @@ STATE_FIELDS = ("channel_id", "display", "channel_name", "team_name", "type", "p
                 "inaccessible_before", "error")
 TRANSPORT = (error.URLError, OSError, http.client.HTTPException)   # HTTPException: a truncated or garbled reply
 _ID = re.compile(r"[a-z0-9]{26}")
-_INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f\ud800-\udfff]')      # a lone surrogate cannot be a file name
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 
 
@@ -103,8 +103,8 @@ class MattermostClient:
             self.sleep(wait)
         self.next_at = time.monotonic() + self.interval
 
-    def request(self, method, path, query=None, body=None, binary=False):
-        """429 honours Retry-After and 5xx / transport failures back off exponentially (four attempts). `binary`
+    def request(self, method, path, query=None, body=None, binary=False, attempts=4):
+        """429 honours Retry-After and 5xx / transport failures back off exponentially (`attempts` tries). `binary`
         returns the reply's bytes instead of its JSON."""
         if not re.fullmatch(r"/[A-Za-z0-9_/-]+", path):
             raise FetchError("bad_endpoint")
@@ -114,42 +114,44 @@ class MattermostClient:
         if body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        req = request.Request(url, data=data, headers=headers, method=method)
-        delay = 1.0
-        for attempt in range(4):
-            self._pace()
-            try:
-                self.requests += 1
-                with self.opener(req, timeout=60) as response:
-                    raw = response.read()
-                break
-            except error.HTTPError as e:
-                status, retry = e.code, (e.headers or {}).get("Retry-After")
-                e.close()
-                if status == 429 and attempt < 3:
-                    try:
-                        self.sleep(min(30.0, float(retry or delay)))
-                    except ValueError:
-                        self.sleep(delay)
-                    delay *= 2
-                    continue
-                if 500 <= status < 600 and attempt < 3:
-                    self.sleep(delay)
-                    delay *= 2
-                    continue
-                # 401: the session expired or was revoked; `--login` issues a new one
-                raise FetchError("auth_required" if status == 401 else "api_error", status) from None
-            except TRANSPORT:
-                if attempt == 3:
-                    raise FetchError("transport_error") from None
-                self.sleep(delay)
-                delay *= 2
+        raw = self.send(request.Request(url, data=data, headers=headers, method=method), attempts)
         if binary:
             return raw
         try:
             return json.loads(raw) if raw else None
         except ValueError:
             raise FetchError("bad_response") from None
+
+    def send(self, req, attempts):
+        """The reply's bytes, paced like every request; the retries of request()."""
+        delay = 1.0
+        for attempt in range(attempts):
+            self._pace()
+            try:
+                self.requests += 1
+                with self.opener(req, timeout=60) as response:
+                    return response.read()
+            except error.HTTPError as e:
+                status, retry = e.code, (e.headers or {}).get("Retry-After")
+                e.close()
+                if status == 429 and attempt < attempts - 1:
+                    try:
+                        self.sleep(min(30.0, float(retry or delay)))
+                    except ValueError:
+                        self.sleep(delay)
+                    delay *= 2
+                    continue
+                if 500 <= status < 600 and attempt < attempts - 1:
+                    self.sleep(delay)
+                    delay *= 2
+                    continue
+                # 401: the session expired or was revoked; `--login` issues a new one
+                raise FetchError("auth_required" if status == 401 else "api_error", status) from None
+            except TRANSPORT:
+                if attempt == attempts - 1:
+                    raise FetchError("transport_error") from None
+                self.sleep(delay)
+                delay *= 2
 
     def authenticate(self):
         me = self.request("GET", "/users/me")
@@ -494,7 +496,8 @@ def publish(root, rel, posts):
         old = None
     rows, changed = _rows(old or b""), 0
     for post in posts:
-        row = (_int(post.get("create_at")), json.dumps(post, ensure_ascii=False).encode("utf-8"))
+        # backslashreplace spells a lone surrogate (only ever inside a JSON string) as its JSON escape
+        row = (_int(post.get("create_at")), json.dumps(post, ensure_ascii=False).encode("utf-8", "backslashreplace"))
         changed += rows.get(post["id"]) != row
         rows[post["id"]] = row
     ordered = sorted(rows.items(), key=lambda kv: (kv[1][0], kv[0]))

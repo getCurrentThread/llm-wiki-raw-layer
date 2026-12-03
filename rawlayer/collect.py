@@ -15,7 +15,8 @@ index are, and so what the files are:
 <h8> is a hash of the container id; the frontmatter holds the id itself. A chat or mail month is written once it is
 over (+09:00): the open month would change, and be ingested again in full, on every capture. Closed months, oldest
 first, fill a file up to PACK characters, and <YYYY-MM> is the file's first month: the newest file of a stream grows
-(and is ingested again) as months close, until it is full; a file before it changes only when its records do.
+(and is ingested again) as months close, until it is full; a file before it changes only when its records do. A chat
+or mail record without a date has no month: it is counted as undated and never written.
 
 The config's <p>_wiki_include and <p>_wiki_exclude (substrings of the container label, casefolded; an empty include
 keeps all, an exclude wins) and <p>_wiki_since (YYYY-MM: a chat or mail file stays when its newest month is not
@@ -120,8 +121,9 @@ def target(project, data_parent, key="<p>_wiki_project"):
 
 
 def plan(kind, items, tz, include, since, now_month, exclude=()):
-    """({relative path: [(container, label, units)]}, records held in open months, records filtered out)."""
-    files, streams, held, filtered = {}, {}, 0, 0
+    """({relative path: [(container, label, units)]}, records held in open months, records filtered out, chat or mail
+    records without a date: never written)."""
+    files, streams, held, filtered, undated = {}, {}, 0, 0, 0
     for c, label, units in items:
         if not units:
             continue
@@ -139,6 +141,8 @@ def plan(kind, items, tz, include, since, now_month, exclude=()):
                 filtered += len(part)
             elif kind == "page":
                 files[f"{name(label, c)}.md"] = [(c, label, part)]
+            elif period == "?":       # fmt_ts of a missing date: no month holds it
+                undated += len(part)
             elif period >= now_month:
                 held += len(part)
             else:               # a stream: one channel (chat), or every mail (mail)
@@ -161,7 +165,7 @@ def plan(kind, items, tz, include, since, now_month, exclude=()):
                 filtered += sum(len(us) for _, _, us in entries)
             else:
                 files[f"{stream}{first}.md"] = entries
-    return files, held, filtered
+    return files, held, filtered, undated
 
 
 def _period(units, tz):
@@ -243,9 +247,11 @@ def export(app, kind, drv, con, project, include=(), since="", dry_run=False, pr
     tz = index.parse_tz(TZ)
     now_month = index.fmt_ts(time.time() if now is None else now, tz, "%Y-%m")
     items = ((c, *drv.chunk_units(con, c)) for c in drv.changed_containers(con, 0))
-    files, held, filtered = plan(kind, items, tz, include, since, now_month, exclude)
+    files, held, filtered, undated = plan(kind, items, tz, include, since, now_month, exclude)
     root = Path(project, "raw", "sources", app)
     rep = {"files": len(files), "written": 0, "unchanged": 0, "held": held, "filtered": filtered}
+    if undated:
+        rep["undated"] = undated
     for key, entries in sorted(files.items()):
         changed = write(root, root / key, render(app, kind, key, entries, tz).encode("utf-8"), dry_run)
         rep["written" if changed else "unchanged"] += 1

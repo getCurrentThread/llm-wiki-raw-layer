@@ -253,8 +253,6 @@ def _id_or(value):
 
 
 class Filters(drv.Filters):
-    range_col, range_scale, until_pad = "ts_ms", 1000, 999
-
     def __init__(self, a, tz):
         super().__init__(a, tz)
         self.selector |= bool(a.page)

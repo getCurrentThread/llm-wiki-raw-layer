@@ -2,13 +2,13 @@
 """The shared preamble of an app's tests: one capture run, the ledger read back and checked, the replay
 comparison, the raw-search runner and the clone/damage utilities of the search tests. An app's tests use this
 module directly (`from tests.core import appfix as h`: an app's tests select the app, so `h.capture(fx)` runs its
-origins); an app with its own scenario builders keeps them in a tests/ledgerfix.py
-(the ledger invariants themselves live in ledgercheck.py)."""
+origins). The ledger invariants themselves live in ledgercheck.py."""
 import contextlib
 import datetime as _dt
 import io
 import json
 import os
+import random
 import shutil
 import stat
 import tempfile
@@ -26,6 +26,16 @@ KST = _dt.timezone(_dt.timedelta(hours=9))
 
 def kst(y, mo, d, h=12, mi=0):
     return int(_dt.datetime(y, mo, d, h, mi, tzinfo=KST).timestamp())
+
+
+def forall(check, n=200):
+    """A property over seeded cases: check(random.Random(seed)) for seed 0..n-1; a failure names its seed."""
+    for seed in range(n):
+        try:
+            check(random.Random(seed))
+        except Exception as e:
+            e.add_note(f"property case: seed={seed}")
+            raise
 
 
 @contextlib.contextmanager
@@ -150,21 +160,3 @@ def clone_data_root(src_data_root, parent):
         json.dump({"v": 1, "data_root": str(dr)}, fh)
     return base, cfg, dr
 
-
-class LedgerSeq:
-    """Paths of one data root's ledger by seq (tests that damage or hide ledger files)."""
-
-    def __init__(self, data_root):
-        self.raw = Path(data_root) / "raw"
-        self.man_dir = self.raw / "manifests"
-
-    def manifest(self, seq):
-        names = [p.name for p in self.man_dir.iterdir()
-                 if p.name.startswith(f"{seq:08d}-") and p.name.endswith(".json")]
-        assert len(names) == 1, names
-        return self.man_dir / names[0]
-
-    def segments(self, seq):
-        with self.manifest(seq).open(encoding="ascii") as fh:
-            man = json.load(fh)
-        return [self.raw.joinpath(*s["path"].split("/")) for s in man["segments"]]

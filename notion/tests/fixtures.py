@@ -3,13 +3,9 @@ import tempfile
 from pathlib import Path
 from rawlayer.capture import paths
 
-TEST_PARENT = tempfile.gettempdir()
-paths.DATA_PARENT = Path(TEST_PARENT)
-PID = "00000000-0000-0000-0000-000000000001"
-BID = "00000000-0000-0000-0000-000000000002"
-UID = "00000000-0000-0000-0000-000000000003"
-OTHER = "00000000-0000-0000-0000-000000000004"
-COMMENT = "00000000-0000-0000-0000-000000000005"
+paths.DATA_PARENT = Path(tempfile.gettempdir())
+PID, BID, UID, OTHER = (f"00000000-0000-0000-0000-00000000000{i}" for i in (1, 2, 3, 4))
+STAMP = {"created_time": "2024-10-01T00:00:00Z", "last_edited_time": "2024-10-01T00:00:00Z", "last_edited_by": {"id": UID}}
 
 
 def rt(text):
@@ -17,16 +13,14 @@ def rt(text):
 
 
 def block(bid=BID, text="synthetic deployment", **extra):
-    return {"id": bid, "type": "paragraph", "paragraph": {"rich_text": rt(text)},
-            "created_time": "2024-10-01T00:00:00Z", "last_edited_time": "2024-10-01T00:00:00Z",
-            "last_edited_by": {"id": UID}, **extra}
+    return {"id": bid, "type": "paragraph", "paragraph": {"rich_text": rt(text)}, **STAMP, **extra}
 
 
 def page(pid=PID, title="Synthetic page", blocks=None, order=None, **extra):
     blocks = blocks if blocks is not None else {BID: block()}
     return {"page": {"id": pid, "properties": {"Name": {"type": "title", "title": rt(title)}},
                      "parent": {"type": "workspace", "workspace": True}, "in_trash": False,
-                     "last_edited_time": "2024-10-01T00:00:00Z", "last_edited_by": {"id": UID}},
+                     "last_edited_time": STAMP["last_edited_time"], "last_edited_by": {"id": UID}},
             "blocks": blocks, "order": order if order is not None else [[k, 0, None] for k in blocks], "comments": {}, **extra}
 
 
@@ -38,16 +32,13 @@ class Fixture:
         self.data_root.mkdir()
         self.config_path = self.base / "config.json"
         self.config_path.write_text(json.dumps({"v": 1, "impl": "claude", "data_root": str(self.data_root),
-                                              "sources": {"nt_archive": str(self.root)}}), encoding="utf-8")
-        # an older fetch step's manifest, left on disk: the reader must ignore it
-        self.save("manifest.json", {"version": 1, "generation": "synthetic", "pages": {}, "data_sources": {}})
+                                                "sources": {"nt_archive": str(self.root)}}), encoding="utf-8")
         self.save("users.json", {UID: {"id": UID, "name": "Synthetic"}})
         self.write(page())
 
     def save(self, rel, value):
-        p = self.root / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(value), encoding="utf-8")
+        (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / rel).write_text(json.dumps(value), encoding="utf-8")
 
     def write(self, value):
         pid = value["page"]["id"]

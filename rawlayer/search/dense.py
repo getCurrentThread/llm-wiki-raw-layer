@@ -19,9 +19,9 @@ chunk_gap_s seconds or brk=True (a heading) starts a new chunk without overlap. 
 "<label> | <date>\\n<units>" (a label past LABEL_CAP characters flattened and cut: Ollama embeds only the first 2048
 tokens of a text, and drops the rest silently), and its sha covers container, first key and that text, so an
 unchanged chunk is never embedded twice. embed re-chunks only the containers with rows folded after the sidecar's
-src_seq (changed_containers), deletes the chunks they no longer produce (a purge removes its text's vectors on the
-next run), embeds the new ones newest first in batches, and moves src_seq only when nothing is left (--limit runs
-resume).
+src_seq (changed_containers) and those whose chunks hold such a row (it moved), deletes the chunks they no longer
+produce (a purge removes its text's vectors on the next run), embeds the new ones newest first in batches, and moves
+src_seq only when nothing is left (--limit runs resume).
 
 EMBEDDINGS
 An Ollama server on a loopback IP literal (check_url: http only, no host names, no user info; proxies are ignored
@@ -73,7 +73,7 @@ DEFAULT_URL = "http://127.0.0.1:11434"
 DEFAULT_MODEL, DEFAULT_DIMS = "bge-m3", 1024
 # model name prefix -> what goes before a query (documents are embedded as they are)
 QUERY_PREFIX = {"qwen3-embedding": "Instruct: Given a search query, retrieve relevant passages that answer the query\nQuery:"}
-CHUNKER = "pack-2"
+CHUNKER = "pack-2/1"     # stored as the sidecar's chunker: change it when any chunk_units() output changes
 TARGET, OVERLAP, CAP, LABEL_CAP = 900, 150, 1600, 200
 BATCH = 16
 RETRY_WAITS = (2, 10)
@@ -81,6 +81,7 @@ CC_ALPHA, KW_N, SEM_N, SEM_K = 0.15, 30, 30, 300
 RELAXED_KW = 0.1                     # a relaxed OR-ed keyword list fused at full weight drowns the semantic hits
 PREFILTER = 20000
 EMBED_TIMEOUT = 300
+QUERY_TIMEOUT = 30                   # a search waits this long for its query vector (a cold model load included)
 _PART = 400                          # keys per IN (...) list: below SQLite's bound-parameter limit
 
 SIDECAR_DDL = """
@@ -259,10 +260,6 @@ def sidecar_path(data_root, name):
     return index.index_dir(data_root) / (name + ".vec.sqlite")
 
 
-def chunker_id(drv):
-    return f"{CHUNKER}/{drv.chunk_version}"
-
-
 def _parts(seq):
     seq = list(seq)
     return [seq[i:i + _PART] for i in range(0, len(seq), _PART)]
@@ -314,9 +311,16 @@ def chunk_sha(container, keys, text):
     return hashlib.sha256("\0".join((container, keys[0], text)).encode("utf-8")).hexdigest()
 
 
-def plan(con, drv, since_seq, tz=None):
-    """{sha: (container, keys, ts_lo, ts_hi, text)} of the containers changed after since_seq, and those containers."""
+def plan(con, drv, since_seq, tz=None, side=None):
+    """{sha: (container, keys, ts_lo, ts_hi, text)} of the containers changed after since_seq, and those containers;
+    with the sidecar `side`, also those whose chunks hold a row folded since (a row that moved leaves them)."""
     containers = drv.changed_containers(con, since_seq)
+    if side is not None and since_seq:
+        keys = [drv.rec_key(r) for r in con.execute(f"SELECT * FROM {drv.table} WHERE seq > ?", (since_seq,))]
+        for part in _parts(keys):
+            containers += [r[0] for r in side.execute("SELECT DISTINCT container FROM chunks JOIN chunk_rec ON "
+                                                      f"chunk_id=id WHERE rec_key IN ({_in(len(part))})", part)]
+        containers = list(dict.fromkeys(containers))
     want = {}
     for c in containers:
         label, units = drv.chunk_units(con, c)
@@ -364,9 +368,9 @@ def embed(data_root, drv, a, clock=time.time, progress=None):
                 # another chunker, index version or rebuilt index (its seqs may start over) re-chunks every
                 # container; the chunks it still makes keep their vectors
                 since = int(old.get("src_seq") or 0) if old.get("src_stamp") == stamp and old.get("chunker") == \
-                    chunker_id(drv) and old.get("src_built_at") == str(mmeta.get("built_at")) else 0
+                    CHUNKER and old.get("src_built_at") == str(mmeta.get("built_at")) else 0
                 head = int(mmeta.get("head_seq") or 0)
-                want, containers = plan(con, drv, since)
+                want, containers = plan(con, drv, since, side=side)
             finally:
                 con.close()
             have = {}
@@ -385,7 +389,7 @@ def embed(data_root, drv, a, clock=time.time, progress=None):
             if not old:
                 side.executescript(SIDECAR_DDL)
                 STORE.create(side, dims)
-                _set(side, **want_stamp, chunker=chunker_id(drv))
+                _set(side, **want_stamp, chunker=CHUNKER)
             _set(side, url=url)
             side.execute("BEGIN")
             for part in _parts(stale):
@@ -412,7 +416,7 @@ def embed(data_root, drv, a, clock=time.time, progress=None):
                     progress(rep["embedded"], len(todo))
             rep["pending"] = len(pending) - rep["embedded"]
             if not rep["pending"]:
-                _set(side, src_seq=head, src_stamp=stamp, src_built_at=mmeta.get("built_at"), chunker=chunker_id(drv))
+                _set(side, src_seq=head, src_stamp=stamp, src_built_at=mmeta.get("built_at"), chunker=CHUNKER)
                 rep["src_seq"] = head
             _set(side, updated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock())))
             rep["seconds"] = round(clock() - t0, 1)
@@ -459,10 +463,7 @@ def main(argv):
                 print(f"embed: {n}/{total} chunks", file=sys.stderr, flush=True)
 
         rep = embed(index.load_data_root(a.config), mod.DRIVER, a, progress=progress)
-    except UsageError as e:
-        print(f"embed: {e}", file=sys.stderr)
-        return index.EXIT_USAGE
-    except Unavailable as e:
+    except (UsageError, Unavailable) as e:
         print(f"embed: {e}", file=sys.stderr)
         return index.EXIT_USAGE
     except Busy:
@@ -515,10 +516,11 @@ def hybrid(drv, con, a, query, q, exact, flt, tz, data_root, fresh, relaxed=Fals
             dims = int(meta["dims"])
             info.update(model=meta["model"], dims=dims, vec_seq=int(meta.get("src_seq") or 0))
             built = con.execute("SELECT v FROM meta WHERE k='built_at'").fetchone()
-            current = meta.get("chunker") == chunker_id(drv) and \
+            current = meta.get("chunker") == CHUNKER and \
                 meta.get("src_stamp") == json.dumps(drv.spec.stamp(), sort_keys=True) and \
                 meta.get("src_built_at") == str(built[0] if built else None)
-            vec = Embedder(meta["url"], meta["model"], dims, timeout=None)([meta.get("prefix", "") + _query_text(query)])[0]
+            emb = Embedder(meta["url"], meta["model"], dims, timeout=QUERY_TIMEOUT)
+            vec = emb([meta.get("prefix", "") + _query_text(query)])[0]
             chunks_of = {}
             for part in _parts(set(kw_keys)):
                 for key, cid in side.execute(f"SELECT rec_key, chunk_id FROM chunk_rec WHERE rec_key IN "

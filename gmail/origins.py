@@ -19,7 +19,7 @@ def gm_id(value):
     return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{1,16}", value) else None
 
 
-WORDS = ("bad_file", "pk_bad", "orphan_file", "gmail", "app", "authenticated", "auth_required",
+WORDS = ("bad_file", "pk_bad", "ts_bad", "orphan_file", "gmail", "app", "authenticated", "auth_required",
          "account_changed", "http_status", "messages_written", "partitions_written",
          "errors", "limited", "requests", "excluded",
          "api_error", "bad_response", "transport_error", "unsafe_token_path",
@@ -45,15 +45,13 @@ def partition(data):
     return obj["messages"]
 
 
-def _label_id(value):
-    return canon.pk_text(value) if isinstance(value, str) else None
-
-
 def _state(value):
     if not isinstance(value, dict) or not isinstance(value.get("label_ids"), list) \
-            or not all(_label_id(v) for v in value["label_ids"]) \
+            or not all(isinstance(v, str) for v in value["label_ids"]) \
             or value["label_ids"] != sorted(set(value["label_ids"])):
         raise ValueError("state")
+    if not all(canon.str_key(v) for v in value["label_ids"]):
+        return None     # a label ID that cannot be a key part skips its state (pk_bad), not the whole shard
     result = {"label_ids": value["label_ids"]}
     if "_removedAt" in value:
         if not isinstance(value["_removedAt"], str):
@@ -62,7 +60,7 @@ def _state(value):
     return result
 
 
-def containers(root, origin="gm_archive"):
+def containers(root):
     root = Path(root)
     manifest = root / "manifest.json"
     root_resolved = root.resolve()
@@ -82,7 +80,7 @@ def containers(root, origin="gm_archive"):
     referenced = {rel for rel, _ in paths}
     paths.append(("labels.json", "labels"))
     for rel, folder in paths:
-        c = Container(origin, rel, canon.source_id(rel))
+        c = Container(rel, canon.source_id(rel))
 
         def read(rel=rel, folder=folder, c=c):
             try:
@@ -97,12 +95,15 @@ def containers(root, origin="gm_archive"):
                 if folder == "exports":
                     for value in partition(data):
                         ident = gm_id(value.get("id"))
-                        if ident is None:
+                        if ident is None or gm_id(value.get("thread_id")) is None:
                             c.notes["pk_bad"] += 1
                             continue
                         ts = value.get("internal_date_ms")
-                        if type(ts) is not int or not 0 <= ts <= MAX_MS or gm_id(value.get("thread_id")) is None \
-                                or not isinstance(value.get("body_text"), str) or not isinstance(value.get("attachments"), list):
+                        # one message's bad date skips that message, not every message of its partition
+                        if type(ts) is not int or not 0 <= ts <= MAX_MS:
+                            c.notes["ts_bad"] += 1
+                            continue
+                        if not isinstance(value.get("body_text"), str) or not isinstance(value.get("attachments"), list):
                             raise ValueError("message")
                         if any(k in value for k in ("label_ids", "_removedAt", "raw", "attachmentId")):
                             raise ValueError("immutable content")
@@ -115,13 +116,16 @@ def containers(root, origin="gm_archive"):
                     if not isinstance(values, dict):
                         raise ValueError("objects")
                     for ident, value in sorted(values.items()):
-                        if (gm_id(ident) if folder == "state" else _label_id(ident)) is None:
+                        if (gm_id(ident) if folder == "state" else canon.str_key(ident)) is None:
                             c.notes["pk_bad"] += 1
                             continue
                         if folder == "state":
                             if ident[:2] != Path(rel).stem:
                                 raise ValueError("shard")
                             native, kind = _state(value), "lbls"
+                            if native is None:
+                                c.notes["pk_bad"] += 1
+                                continue
                         else:
                             if not isinstance(value, dict) or value.get("id") != ident \
                                     or not all(isinstance(value.get(k), str) for k in ("name", "type")):
@@ -157,7 +161,7 @@ class GmArchive(ArchiveOrigin):
 
     def read(self, ctx):
         self.fetch(ctx)
-        return containers(ctx.inputs.gm_archive, self.name)
+        return containers(ctx.inputs.gm_archive)
 
 
 ORIGINS = (GmArchive,)

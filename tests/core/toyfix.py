@@ -18,8 +18,8 @@ from rawlayer import registry
 from rawlayer.capture import paths, run
 from rawlayer.capture.config import Config
 from rawlayer.capture.ledger import Ledger
-from tests.core.appfix import (by_key, export, force_rmtree, invariants, manifests,  # noqa: F401
-                              no_git, preserved_env, records, replay_diff)
+from tests.core.appfix import (by_key, capture, export, force_rmtree, invariants, manifests,  # noqa: F401
+                              no_git, preserved_env, records, replay_diff, run_rawsearch)
 
 REPO = Path(__file__).resolve().parent.parent.parent       # the project directory, found as conf.PROJECT_DIR is
 TOY = "tests.core.toyapp"
@@ -118,16 +118,8 @@ class ToyFixture:
     def a_put(self, name, rows):
         self.write(self.a, name, rows)
 
-    def b_put(self, name, rows, partial=False):
+    def b_put(self, name, rows):
         self.write(self.b, name, rows)
-        self.b_partial(name, partial)
-
-    def b_partial(self, name, on=True):
-        p = self.b / (name + ".partial")
-        if on:
-            p.write_bytes(b"")
-        else:
-            p.unlink(missing_ok=True)
 
     def m_put(self, name, rows):
         self.write(self.m, name, rows)
@@ -151,12 +143,6 @@ class ToyFixture:
         self.m_put("c2", [item(3, "잡담 메시지")])
         self.m_list(["c1", "c2"])
         return self
-
-
-def capture(fx, origins=ORIGINS):
-    """One capture run (precheck skipped). Returns its exit code."""
-    with preserved_env(), no_git(), contextlib.redirect_stdout(io.StringIO()):
-        return run.capture(fx.cfg(), list(origins), skip_precheck=True)
 
 
 def cli_main(fx, command, origins=None, check=False):
@@ -197,22 +183,21 @@ def child(body, timeout=300):
                           text=True, timeout=timeout)
 
 
-def child_capture(fx, before=""):
-    """A capture in a child process (`before` runs first, e.g. to install a crash hook) -> exit code."""
-    return child("from rawlayer.capture import fsio, run\n"
-                 "from rawlayer.capture.config import Config\n"
-                 + before +
-                 f"sys.exit(run.capture(Config({str(fx.config_path)!r}), {list(ORIGINS)!r}, "
-                 "skip_precheck=True))\n").returncode
+def child_capture(fx, before="", wait=True):
+    """A capture in a child process (`before` runs first, e.g. to install a crash hook) -> exit code (wait=False: the
+    running Popen, so several children can run at once)."""
+    body = ("from rawlayer.capture import fsio, run\n"
+            "from rawlayer.capture.config import Config\n"
+            + before +
+            f"sys.exit(run.capture(Config({str(fx.config_path)!r}), {list(ORIGINS)!r}, skip_precheck=True))\n")
+    if not wait:
+        return subprocess.Popen([sys.executable, "-s", "-B", "-c", CHILD_SETUP + body], cwd=REPO,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return child(body).returncode
 
 
 def run_search(*argv):
-    """The internal index/search CLI in-process -> (exit code, stdout, stderr). A path in argv is its text."""
-    from rawlayer.search import driver  # noqa: PLC0415
-    out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        rc = driver.main([os.fspath(a) for a in argv])
-    return rc, out.getvalue(), err.getvalue()
+    return run_rawsearch(argv)
 
 
 class ToyCase(unittest.TestCase):

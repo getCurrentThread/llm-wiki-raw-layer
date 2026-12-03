@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """Toy raw search: the index <data_root>\\index\\toy.sqlite over the toy app's records. One row per key: the
-latest record decides (a put holds the row and its text native.v when that is a string; absent / purged release
-it, purged also drops the text). facet: rows held per origin. Odd records are counted, never raised."""
+latest record decides (a put holds the row, its text native.v when that is a string and its ts_ms when that is an
+int SQLite holds; absent / purged release it, purged also drops the text). facet: rows held per origin. Odd records
+are counted, never raised. DRIVER searches it as an app's SearchDriver does (a released row counts as deleted)."""
 from collections import Counter
 
+from rawlayer.search import driver as drv
 from rawlayer.search import index
 from rawlayer.search import fts
-from rawlayer.search.index import UsageError
 
 NAME = "toy"
 ORIGINS = ("toy_a", "toy_b", "toy_m")
@@ -14,7 +15,8 @@ OPS = ("put", "absent", "purged")
 
 SCHEMA = """
 CREATE TABLE item(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, origin TEXT NOT NULL, rev INTEGER NOT NULL,
-  seq INTEGER NOT NULL, held INTEGER NOT NULL, v TEXT NOT NULL, ng TEXT NOT NULL);
+  seq INTEGER NOT NULL, held INTEGER NOT NULL, ts_ms INTEGER NOT NULL, ts INTEGER NOT NULL, message TEXT NOT NULL,
+  ng TEXT NOT NULL);
 CREATE TABLE facet(origin TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID;
 """
 
@@ -50,14 +52,17 @@ class ToyApplier:
             if not isinstance(v, str):
                 self.counts["bad_value"] += 1
                 v = ""
+            ts_ms = rec.get("ts_ms")
+            ts_ms = ts_ms if index.is_int(ts_ms) and -2 ** 63 <= ts_ms < 2 ** 63 else 0
             self.con.execute(
-                "INSERT INTO item(key, origin, rev, seq, held, v, ng) VALUES(?,?,?,?,1,?,?) ON CONFLICT(key) DO UPDATE "
-                "SET origin=excluded.origin, rev=excluded.rev, seq=excluded.seq, held=1, v=excluded.v, ng=excluded.ng",
-                (key, origin, rev, seq, v, fts.ng_text(v)))
+                "INSERT INTO item(key, origin, rev, seq, held, ts_ms, ts, message, ng) VALUES(?,?,?,?,1,?,?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET origin=excluded.origin, rev=excluded.rev, seq=excluded.seq, held=1, "
+                "ts_ms=excluded.ts_ms, ts=excluded.ts, message=excluded.message, ng=excluded.ng",
+                (key, origin, rev, seq, ts_ms, ts_ms // 1000, v, fts.ng_text(v)))
         elif op == "absent":
             self.con.execute("UPDATE item SET rev=?, seq=?, held=0 WHERE key=?", (rev, seq, key))
         else:
-            self.con.execute("UPDATE item SET rev=?, seq=?, held=0, v='', ng='' WHERE key=?", (rev, seq, key))
+            self.con.execute("UPDATE item SET rev=?, seq=?, held=0, message='', ng='' WHERE key=?", (rev, seq, key))
         self.touched.add(origin)
 
     def end_manifest(self, seq):
@@ -106,37 +111,26 @@ class ToyIndex(index.SourceIndex):
 SPEC = ToyIndex()
 
 
-def add_arguments(p):
-    index.add_search_arguments(p, ["hits"])
-    p.add_argument("--include-gone", action="store_true", help="also rows whose latest record is not a put")
+class ToyFilters(drv.Filters):
+    deleted_sql = "t.held = 1"
 
 
-def run(a, spec=SPEC):
-    data_root = index.load_data_root(a.config)
-    index.check_numbers(a)
-    query = index.query_text(a)
-    if query is None:
-        raise UsageError("give a query")
-    try:
-        q = fts.build_fts_query(query)
-    except fts.QueryError as e:
-        raise UsageError(f"bad query: {e}") from None
-    con, _meta, fresh = index.open_search(data_root, spec)
-    try:
-        index.warn_if_stale(spec, fresh)
-        frm, where, params = fts.sql_parts(q, "item", "item_fts", text_col="v")
-        if not a.include_gone:
-            where = list(where) + ["t.held = 1"]
-        rows = con.execute(f"SELECT t.key FROM {frm} WHERE {' AND '.join(where) or '1'} ORDER BY t.key",
-                           params).fetchall()
-    finally:
-        con.close()
-    keys = [r[0] for r in rows][:a.limit]
-    if a.json:
-        print(index.dumps({"source": spec.name, "total": len(rows), "keys": keys,
-                            "index": {"seq": fresh["seq"], "ledger_seq": fresh["ledger_seq"],
-                                      "stale": fresh["stale"]}}))
-    else:
-        for k in keys:
-            print(k)
-    return index.EXIT_OK
+class ToySearch(drv.SearchDriver):
+    name, table, fts_table = NAME, "item", "item_fts"
+    sort_cols = ("ts", "ts_ms", "id")
+    group_modes = {"origins": drv.Group("t.origin", "origin")}
+    cursor_form = "<ts>.<ts_ms>.<id>"
+    context_col = "origin"
+    Filters = ToyFilters
+    browse_hint = "give a query, --sender or --since/--until"
+
+    def hit(self, r, tz, marks, width):
+        return {"id": r["id"], "key": r["key"], "origin": r["origin"], "date": index.fmt_ts(r["ts"], tz),
+                "ts_ms": r["ts_ms"], "deleted": not r["held"], "cursor": self.cursor(r),
+                "snippet": self.text_of(r, marks, width), "text": r["message"]}
+
+    def placeholder(self, r):
+        return "(no text)"
+
+
+DRIVER = ToySearch(SPEC)

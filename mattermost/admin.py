@@ -29,9 +29,9 @@ import json
 from pathlib import Path
 import re
 import sys
-from urllib import error, request
+from urllib import request
 
-from mattermost.fetch import TRANSPORT, MattermostClient, _id, base_url, credential_path, token
+from mattermost.fetch import MattermostClient, _id, base_url, credential_path, token
 from appkit.archive import FetchError, atomic, load, now
 
 PER_PAGE = 200
@@ -48,40 +48,18 @@ def bad(category):
 class AdminClient(MattermostClient):
     writes = 0                  # writes attempted: an error after one is a partial run (exit 1), not a refusal
 
-    def _once(self, req):
-        """One attempt, paced like every request; HTTP errors and transport failures become FetchErrors."""
-        self._pace()
-        try:
-            self.requests += 1
-            with self.opener(req, timeout=60) as response:
-                return response.read()
-        except error.HTTPError as e:
-            status = e.code
-            e.close()
-            raise FetchError("auth_required" if status == 401 else "api_error", status) from None
-        except TRANSPORT:
-            raise FetchError("transport_error") from None
-
     def write(self, method, path, body=None):
+        """One attempt (a write is never retried); a bad endpoint is refused before it counts as a write."""
         if not re.fullmatch(r"/[A-Za-z0-9_/-]+", path):
             bad("bad_endpoint")
-        headers = {"Authorization": "Bearer " + self.credential, "Accept": "application/json"}
-        data = None
-        if body is not None:
-            data = json.dumps(body).encode("utf-8")
-            headers["Content-Type"] = "application/json"
         self.writes += 1
-        raw = self._once(request.Request(self.api + path, data=data, headers=headers, method=method))
-        try:
-            return json.loads(raw) if raw else None
-        except ValueError:
-            raise FetchError("bad_response") from None
+        return self.request(method, path, body=body, attempts=1)
 
     def webhook(self, url, text):
         """POST to an incoming webhook: no Authorization header, the URL is the secret."""
         self.writes += 1
-        self._once(request.Request(url, data=json.dumps({"text": text}).encode("utf-8"), method="POST",
-                                   headers={"Content-Type": "application/json"}))
+        self.send(request.Request(url, data=json.dumps({"text": text}).encode("utf-8"), method="POST",
+                                  headers={"Content-Type": "application/json"}), 1)
 
     def find(self, path, query=None):
         """GET, None when the server answers 404 (absent); any other error raises."""

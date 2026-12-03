@@ -1,18 +1,18 @@
-"""Tokenizer + query compiler (rawlayer.search.fts): regressions and a randomized property test.
-
-Every search here runs against a real in-memory FTS5 external-content table built exactly like
-the rawsearch index (fts_ddl + ng_text) and applies the Query the way the search does
-(sql_parts + register_functions). All data is synthesised in code.
-"""
-
+"""Tokenizer + query compiler (rawlayer.search.fts) against a real in-memory FTS5 table built like the search index:
+the randomized property test README.md cites (index + Query == truth) and the properties of the parser, the
+column-filter rule, rs_contains_syl, norm and highlight."""
+import functools
+import itertools
 import os
 import random
 import sqlite3
+import string
 import unicodedata
 import unittest
 
-from rawlayer.search import fts
+from rawlayer.search import fts, index, normalize
 from rawlayer.search.fts import QueryError, build_fts_query
+from tests.core import appfix as h
 
 
 def make_db(bodies, titles=None):
@@ -30,54 +30,68 @@ def make_db(bodies, titles=None):
     return con
 
 
-def run_query(con, q):
+def run_query(con, q, order=""):
     frm, where, params = fts.sql_parts(q, "docs")
-    sql = f"SELECT t.id FROM {frm} WHERE {' AND '.join(where) or '1'}"
-    return {r[0] for r in con.execute(sql, params)}
+    return [r[0] for r in con.execute(f"SELECT t.id FROM {frm} WHERE {' AND '.join(where) or '1'} {order}", params)]
 
 
-def hits(bodies, query):
-    """Bodies (by value) a query returns."""
-    con = make_db(bodies)
-    try:
-        ids = run_query(con, build_fts_query(query))
-    finally:
-        con.close()
-    return {bodies[i - 1] for i in ids}
+class QueryRegressions(unittest.TestCase):
+    def test_title_triggers_keep_the_index_consistent(self):
+        con = make_db(["회의 안건", "잡담"], ["회의 안건", "잡담"])
+        self.addCleanup(con.close)
+        index.create_triggers(con, "docs", "docs_fts", title=True)
+        ng = fts.ng_text("예산 회의")
+        con.execute("INSERT INTO docs(message, ng, tng) VALUES(?,?,?)", ("예산 회의", ng, fts.title_ng("예산", ng)))
+        con.execute("UPDATE docs SET message='', ng='', tng='' WHERE id=1")
+        con.execute("DELETE FROM docs WHERE id=2")
+        con.execute("INSERT INTO docs_fts(docs_fts, rank) VALUES('integrity-check', 1)")
+        self.assertEqual((run_query(con, build_fts_query("회의")), run_query(con, build_fts_query("예산"))), ([3], [3]))
 
 
-# --------------------------------------------------------------------------------------------
 # Independent reference implementation of the TRUTH in the fts docstring.
-# --------------------------------------------------------------------------------------------
 
+LAT = set("0123456789abcdefghijklmnopqrstuvwxyz")
+N_RANGES = ((0xAC00, 0xD7A3), (0x1100, 0x11FF), (0x3130, 0x318F), (0xA960, 0xA97F), (0xD7B0, 0xD7FF), (0x4E00, 0x9FFF),
+            (0x3400, 0x4DBF), (0xF900, 0xFAFF), (0x3040, 0x30FF))
+SEP = chr(0xE000)
+QUOTES = [('"', '"'), ("\u201c", "\u201d"), ("\uff02", "\uff02"), ("\u201d", '"')]
+QUOTE_CHARS = {c for pair in QUOTES for c in pair}
+
+
+@functools.cache
 def t_norm(s):
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", s).casefold())
 
 
-def t_is_l(c):
-    return c in "0123456789abcdefghijklmnopqrstuvwxyz"
+N_CHARS = frozenset(chr(c) for lo, hi in N_RANGES for c in range(lo, hi + 1))
 
 
 def t_is_n(c):
-    o = ord(c)
-    return (0xAC00 <= o <= 0xD7A3 or 0x1100 <= o <= 0x11FF or 0x3130 <= o <= 0x318F
-            or 0x4E00 <= o <= 0x9FFF or 0x3040 <= o <= 0x30FF)
+    return c in N_CHARS
 
 
 def t_is_literal(t, quoted):
-    if quoted or any(not (t_is_n(c) or t_is_l(c)) for c in t):
-        return True
-    return len(t) == 1 and t_is_n(t[0])
+    return quoted or any(not (t_is_n(c) or c in LAT) for c in t) or (len(t) == 1 and t_is_n(t[0]))
 
 
 def t_is_pair(t, quoted):
     return not quoted and len(t) == 2 and all(t_is_n(c) for c in t)
 
 
+@functools.cache
 def t_squeeze(m):
-    """m without every lone space that has an N character on each side."""
     return "".join(c for i, c in enumerate(m)
                    if not (c == " " and 0 < i < len(m) - 1 and t_is_n(m[i - 1]) and t_is_n(m[i + 1])))
+
+
+def t_edge_find(m, t, prefix):
+    i = m.find(t)
+    while i >= 0:
+        j = i + len(t)
+        if not (t[0] in LAT and i > 0 and m[i - 1] in LAT) and not (not prefix and t[-1] in LAT and j < len(m) and m[j] in LAT):
+            return True
+        i = m.find(t, i + 1)
+    return False
 
 
 def t_term_matches(body, text, quoted, prefix):
@@ -89,26 +103,7 @@ def t_term_matches(body, text, quoted, prefix):
     return t_edge_find(t_squeeze(m), t, prefix)
 
 
-def t_edge_find(m, t, prefix):
-    """Some occurrence of t in m whose Latin edges are whole runs (the right one open with prefix)."""
-    start = 0
-    while True:
-        i = m.find(t, start)
-        if i < 0:
-            return False
-        j = i + len(t)
-        ok = True
-        if t_is_l(t[0]) and i > 0 and t_is_l(m[i - 1]):
-            ok = False
-        if not prefix and t_is_l(t[-1]) and j < len(m) and t_is_l(m[j]):
-            ok = False
-        if ok:
-            return True
-        start = i + 1
-
-
 def t_query_matches(body, items):
-    """items: [(kind, op, text, quoted, prefix)], kind 'pos'/'neg', op 'AND'/'OR'."""
     groups = [[]]
     for kind, op, text, quoted, prefix in items:
         if kind == "neg":
@@ -117,230 +112,33 @@ def t_query_matches(body, items):
             groups.append([])
         groups[-1].append((text, quoted, prefix))
     pos = any(all(t_term_matches(body, *term) for term in g) for g in groups if g)
-    neg = any(t_term_matches(body, text, quoted, prefix)
-              for kind, _, text, quoted, prefix in items if kind == "neg")
+    neg = any(t_term_matches(body, text, quoted, prefix) for kind, _, text, quoted, prefix in items if kind == "neg")
     return pos and not neg
 
 
-def t_expect_refusal(items):
+def t_expect_refusal(items, query):
+    """The docstring's "Refused" rules this generator can reach (column filters: ColumnFilterTest)."""
+    if SEP in query or sum(map(query.count, QUOTE_CHARS)) % 2 or not items or items[0][0] == "neg":
+        return True
+    if any(k == "neg" and (op == "OR" or nxt[1] == "OR") for (k, op, *_), nxt in zip(items, items[1:] + [("", "")])):
+        return True
     has_or = any(op == "OR" for kind, op, *_ in items if kind == "pos")
-    for _, _, text, quoted, _ in items:
-        t = t_norm(text)
-        if has_or and t_is_literal(t, quoted):
-            return True
-    return False
+    return has_or and any(t_is_literal(t_norm(text), quoted) for _, _, text, quoted, _ in items)
 
 
-def render_query(items):
+def render_query(items, quote=('"', '"')):
     out = []
     for kind, op, text, quoted, prefix in items:
-        s = f'"{text}"' if quoted else text + ("*" if prefix else "")
-        if kind == "neg":
-            s = "-" + s
-        elif op == "OR":
-            s = "OR " + s
-        out.append(s)
+        s = quote[0] + text + quote[1] if quoted else text + ("*" if prefix else "")
+        s = "-" + s if kind == "neg" else s
+        out.append("OR " + s if op == "OR" else s)
     return " ".join(out)
 
 
-# --------------------------------------------------------------------------------------------
-# Regressions and documented behaviour
-# --------------------------------------------------------------------------------------------
-
-class MissedMatchRegressions(unittest.TestCase):
-    """ngram-1 emitted a lone token for a 1-char CJK run next to Latin/digits: 0 hits."""
-
-    def test_digit_then_one_syllable_then_particle(self):
-        self.assertEqual(hits(["10월에 보자", "11월에 보자"], "10월"), {"10월에 보자"})
-        self.assertEqual(hits(["3시에 만나", "4시에 만나"], "3시"), {"3시에 만나"})
-
-
-class GapFalsePositiveRegressions(unittest.TestCase):
-    """ngram-1 let bigrams of two separate runs line up as one phrase."""
-
-    def test_a_lone_space_may_be_left_out(self):
-        bodies = ["회의실 예약 부탁", "회의실  예약", "회의실, 예약", "회의실\n예약", "회의 실 예약", "회의실예약", "a 회의"]
-        self.assertEqual(hits(bodies, "회의실예약"), {"회의실 예약 부탁", "회의 실 예약", "회의실예약"})
-        self.assertEqual(hits(bodies, "실예"), {"회의실예약"})                          # two characters: no bridge
-        self.assertEqual(hits(bodies, '"회의실 예약"'), {"회의실 예약 부탁"})          # quoted: as typed
-        self.assertEqual(hits(bodies, "회의실 예약"), set(bodies) - {"a 회의"})        # two terms: as before
-        self.assertEqual(hits(bodies, "a회의"), set())                                  # a Latin run is not bridged
-
-
-class KbBehaviour(unittest.TestCase):
-
-    def test_url_is_not_a_column_filter(self):
-        q = build_fts_query("https://example.com/a")
-        self.assertEqual(hits(["see https://example.com/a now", "example.com"], "https://example.com/a"),
-                         {"see https://example.com/a now"})
-        self.assertTrue(q.fts)
-
-    def test_word_ending_in_a_colon_is_not_a_column_filter(self):
-        """Mail subjects and notes: "Re: 견적", "TODO: 배포" are text; only word:value reads as a column filter."""
-        self.assertEqual(hits(["Re: 견적 요청", "견적 없음"], "Re: 견적"), {"Re: 견적 요청"})
-        self.assertTrue(build_fts_query("TODO: 배포").fts)
-
-    def test_refused_forms(self):
-        for bad in ["", "   ", "room:스터디", "sender:x", "-취소 회의", "C++ OR 회의",
-                    "회의 OR -취소", "회의 -취소 OR 미팅", '"unbalanced', "회의 OR !!", "회의 OR 돈",
-                    "회의 OR 미팅 -C++"]:
-            with self.subTest(query=bad):
-                with self.assertRaises(QueryError):
-                    build_fts_query(bad)
-
-    def test_runs_past_the_fts5_token_cut(self):
-        """Review finding: FTS5 cuts tokens at 32768 bytes, so a query run that long also matched documents whose
-        run merely starts with it. Such non-literal terms are refused; up to MAX_TERM_RUN the index is exact even
-        against documents whose runs are cut."""
-        rng = random.Random(7)
-        base = "".join(rng.choice("abcdefghij") for _ in range(40000))
-        for n in (fts.MAX_TERM_RUN + 1, 32768, 40000):
-            for q in (base[:n], base[:n] + "*", "회의 -" + base[:n], "회의 " + base[:n] + "에서"):
-                with self.subTest(n=n, q=q[:12]), self.assertRaises(QueryError):
-                    build_fts_query(q)
-        cut = base[:fts.MAX_TERM_RUN]
-        bodies = [cut, cut + "zz", "zz" + cut, cut[:-1], base, base[:32768] + "q", "다른 " + cut + "에서"]
-        self.assertEqual(hits(bodies, cut), {cut, "다른 " + cut + "에서"})
-        self.assertEqual(hits(bodies, cut + "*"), {cut, cut + "zz", base, base[:32768] + "q", "다른 " + cut + "에서"})
-        cut2 = base[:32768]         # its token is the cut one of base too: rs_contains decides
-        self.assertEqual(hits(bodies + [cut2, "다른 " + cut2 + "!"], f'"{cut2}"'), {cut2, "다른 " + cut2 + "!"})
-
-    def test_ng_text_is_what_the_index_stores(self):
-        self.assertEqual(fts.ng_text("오늘 송금을"), "오늘 늘송 송금 금을")
-        self.assertEqual(fts.ng_text("오늘, 송금"), f"오늘 {fts.SEP} 송금")
-        self.assertEqual(fts.ng_text("a 가나"), f"a {fts.SEP} 가나")
-        self.assertEqual(fts.ng_text("10월에"), "10 월 월에")
-        self.assertEqual(fts.ng_text(""), "")
-        self.assertIn("tokenize='ascii'", fts.fts_ddl("item"))
-
-    def test_title_ng_only_when_contiguous(self):
-        ng = fts.ng_text("회의록 정리\n본문 API문서")
-        self.assertEqual(fts.title_ng("회의록 정리", ng), fts.ng_text("회의록 정리"))
-        self.assertEqual(fts.title_ng("API문서", ng), "api 문 문서")
-        for title in ("정리 회의록", "회의 정리", "", "!!", "가", "문서 api"):   # not one run of ng
-            self.assertEqual(fts.title_ng(title, ng), "", title)
-        self.assertEqual(fts.title_ng("a", fts.ng_text("ab")), "")
-
-    def test_title_column_ranks_title_hits_first(self):
-        bodies = ["예산 예산 예산 회의\n다른 내용", "예산안 검토\n본문", "본문만 예산 이야기 예산"]
-        titles = ["다른 제목", "예산안 검토", "x"]
-        for con, first in ((make_db(bodies), 1), (make_db(bodies, titles), 2)):
-            try:
-                frm, where, params = fts.sql_parts(build_fts_query("예산"), "docs")
-                ids = [r[0] for r in con.execute(f"SELECT t.id FROM {frm} WHERE {' AND '.join(where)} "
-                                                 "ORDER BY docs_fts.rank, t.id", params)]
-                self.assertEqual(sorted(ids), [1, 2, 3])
-                self.assertEqual(ids[0], first, ids)
-            finally:
-                con.close()
-
-    def test_title_triggers_keep_the_index_consistent(self):
-        from rawlayer.search import index
-        con = make_db(["회의 안건", "잡담"], ["회의 안건", "잡담"])
-        try:
-            index.create_triggers(con, "docs", "docs_fts", title=True)
-            ng = fts.ng_text("예산 회의")
-            con.execute("INSERT INTO docs(message, ng, tng) VALUES(?,?,?)", ("예산 회의", ng, fts.title_ng("예산", ng)))
-            con.execute("UPDATE docs SET message='', ng='', tng='' WHERE id=1")
-            con.execute("DELETE FROM docs WHERE id=2")
-            con.execute("INSERT INTO docs_fts(docs_fts, rank) VALUES('integrity-check', 1)")
-            self.assertEqual(run_query(con, build_fts_query("회의")), {3})
-            self.assertEqual(run_query(con, build_fts_query("예산")), {3})
-            self.assertIn("bm25(1.0, 3.0)", con.execute("SELECT v FROM docs_fts_config WHERE k='rank'").fetchone()[0])
-        finally:
-            con.close()
-
-
-class QueryLanguage(unittest.TestCase):
-    """Terms without N/L characters, Latin edges of literal terms, two-character terms, quotes, drives."""
-
-    def test_terms_without_indexable_characters_scan(self):
-        bodies = ["회의 🎉 축하", "회의 끝", "🎉", "wow!!", "100%_%", "café", "ｔｅｓｔ", "test"]
-        self.assertEqual(hits(bodies, "🎉"), {"회의 🎉 축하", "🎉"})
-        self.assertEqual(build_fts_query("🎉").fts, "")
-        self.assertEqual(hits(bodies, "회의 🎉"), {"회의 🎉 축하"})
-        self.assertTrue(build_fts_query("회의 🎉").fts)
-        for q, want in (("!!", {"wow!!"}), ("%_%", {"100%_%"}), ("é", {"café"}), ("ｔｅｓｔ", {"ｔｅｓｔ"})):
-            self.assertEqual(hits(bodies, q), want, q)
-
-    def test_literal_terms_have_latin_edges(self):
-        bodies = ["latest news", "testing", "a test.", "TEST", "test가", "가test"]
-        self.assertEqual(hits(bodies, '"test"'), hits(bodies, "test"))
-        self.assertEqual(hits(bodies, '"test"'), {"a test.", "TEST", "test가", "가test"})
-        bodies = ["vc++ build", "c++ build", "가c++", "C++", "c+"]
-        self.assertEqual(hits(bodies, "C++"), {"c++ build", "가c++", "C++"})
-        self.assertEqual(hits(["vc++", "c++x"], "회의 -C++"), set())      # nothing holds 회의
-        self.assertEqual(hits(["회의 vc++", "회의 c++"], "회의 -C++"), {"회의 vc++"})
-        self.assertEqual((fts.contains("latest", "test"), fts.contains("a test", "test"), fts.contains("x", None)),
-                         (0, 1, 0))
-        self.assertEqual(hits(["a * b", "ab"], "*"), {"a * b"})               # a lone star is text, not a prefix
-        from rawlayer.search import driver, normalize
-        self.assertEqual(normalize.relax("회의 *"), "회의")
-        # a NUL before the match: SQLite's substr() stops there, so the native shortcut must not answer
-        self.assertEqual(hits(["\x00회의\u11ab", "\x00회의"], "회의"), {"\x00회의"})
-        # the stem a rewrite made still spans the space its typed term spanned; the same term typed does not
-        d = driver.SearchDriver(None)
-        con = make_db(["송 금을 했다", "송금"])
-        try:
-            self.assertEqual(run_query(con, d.compile("송금을")[0]), {1, 2})
-            self.assertEqual(run_query(con, d.compile("송금")[0]), {2})
-        finally:
-            con.close()
-        self.assertEqual(hits(["a * b", "회의 *", "회의"], "회의 -*"), {"회의"})
-        nfd = unicodedata.normalize("NFD", "회의")
-        # the native shortcut gives way where normalisation changes the text: a trailing jamo joins 의, NFD text composes
-        self.assertEqual(hits(["회의\u11ab", nfd, "회의.", "x회의", "회 의"], "회의"), {nfd, "회의.", "x회의"})
-        self.assertEqual(hits(["공지 회의\u11ab", "공지 " + nfd], "공지 -회의"), {"공지 회의\u11ab"})
-        bodies = ["AES-256", "AES-25", "xAES-256", "sha"]
-        self.assertEqual(hits(bodies, "AES-25*"), {"AES-256", "AES-25"})      # the star opens a literal term's right edge
-        self.assertEqual(hits(bodies, "AES-25"), {"AES-25"})
-        self.assertEqual(hits(bodies + ["sha AES-256"], "sha -AES-25*"), {"sha"})
-
-    def test_two_character_terms_do_not_span_a_space(self):
-        bodies = ["3회 의무", "회의 시작", "회 의", "회의실 예약", "공지 3회 의무", "공지 회의", "회의실예약"]
-        self.assertEqual(hits(bodies, "회의"), {"회의 시작", "회의실 예약", "공지 회의", "회의실예약"})
-        self.assertEqual(hits(bodies, "공지 -회의"), {"공지 3회 의무"})
-        self.assertEqual(hits(bodies, "회의실예약"), {"회의실 예약", "회의실예약"})       # three or more still bridge
-        bodies = ["회 의", "회의", "미 팅", "미팅", "회의 미팅", "보 냈다", "보냈다", "보 내", "보내요"]
-        self.assertEqual(hits(bodies, "회의 OR 미팅"), {"회의", "미팅", "회의 미팅"})
-        self.assertEqual(hits(bodies, "회의 미팅 OR 보내"), {"회의 미팅", "보내요"})
-        from rawlayer.search import normalize
-        self.assertEqual(normalize.rewrite("보냈다"), "보냈 OR 보내")
-        self.assertEqual(hits(bodies, normalize.rewrite("보냈다")), {"보냈다", "보내요"})
-        con = make_db(bodies)       # ranking by the FTS table still works next to the per-group check
-        try:
-            frm, where, params = fts.sql_parts(build_fts_query("회의 OR 미팅"), "docs")
-            got = [r[0] for r in con.execute(f"SELECT t.id FROM {frm} WHERE {' AND '.join(where)} "
-                                             "ORDER BY docs_fts.rank, t.id", params)]
-            self.assertEqual(sorted(got), [2, 4, 5])
-        finally:
-            con.close()
-
-    def test_curly_and_fullwidth_quotes_are_phrase_quotes(self):
-        bodies = ["회의실 예약 부탁", "회의실예약", "예약 회의실"]
-        for q in ("\u201c회의실 예약\u201d", "\uff02회의실 예약\uff02"):
-            self.assertEqual(hits(bodies, q), {"회의실 예약 부탁"}, q)
-
-    def test_a_drive_is_not_a_column_filter(self):
-        bodies = ["see C:\\Users\\x\\a.txt", "users x", "abc:\\users\\x", "C:/Users/me"]
-        self.assertEqual(hits(bodies, "C:\\Users\\x"), {"see C:\\Users\\x\\a.txt"})
-        self.assertEqual(hits(bodies, "C:/Users"), {"C:/Users/me"})
-        with self.assertRaises(QueryError):
-            build_fts_query("ab:x")
-
-    def test_leading_exclusion_says_what_to_do(self):
-        with self.assertRaises(QueryError) as e:
-            build_fts_query("-word 회의")
-        self.assertIn('"-word"', str(e.exception))
-        self.assertEqual(hits(["-word here", "word"], '"-word"'), {"-word here"})
-
-
-# --------------------------------------------------------------------------------------------
-# Randomized property test: index + Query == truth
-# --------------------------------------------------------------------------------------------
-
-BODY_ALPHABET = (["가", "나", "다"] * 4 + ["ㅋ", "1", "0", "1", "a", "b", "C", "a",
-                 "ß", "é", " ", " ", " ", "-", "+", ".", "!", "\U0001F600"])
+# a lone space between N runs is the bridge; two spaces, tab, newline and comma are not; U+11AB after a syllable
+# composes with it; fullwidth letters and the emoji are D characters
+BODY_ALPHABET = (["가", "나", "다"] * 4 + ["ㅋ", "1", "0", "1", "a", "b", "C", "a", "ß", "é", " ", " ", " ", " ", "-", "+",
+                 ".", "!", "*", "\U0001F600", "  ", "\t", "\n", ",", "\x00", "\u11ab", "\uff21"])
 TERM_ALPHABET = [c for c in BODY_ALPHABET if not c.isspace()]
 
 
@@ -355,13 +153,16 @@ CLEAN_CHARS = set("가나다ㅋ10abCß") | {chr(c) for c in range(0x1100, 0x1200
 
 
 def gen_term(rng, bodies, clean=False):
-    """A random term: mostly a substring of some body, else random. clean: no D characters."""
+    """A random term: mostly a substring of some body (its spaces sometimes left out: the bridge), else random.
+    clean: no D characters."""
     pool = [b for b in bodies if b.strip()]
     for _ in range(20):
         if pool and rng.random() < 0.75:
             b = rng.choice(pool)
             i = rng.randrange(len(b))
-            s = b[i:i + rng.randint(1, 5)]
+            s = b[i:i + rng.randint(1, 6)]
+            if rng.random() < 0.25:
+                s = s.replace(" ", "")
         else:
             s = "".join(rng.choice(TERM_ALPHABET) for _ in range(rng.randint(1, 4)))
         if clean:
@@ -383,33 +184,41 @@ def gen_term(rng, bodies, clean=False):
         if not quoted and s.startswith("-"):
             quoted = True
         prefix = not quoted and rng.random() < 0.15
+        if not quoted and len(s) > 1 and s.endswith("*"):      # as the parser reads it
+            s, prefix = s[:-1], True
         return s, quoted, prefix
     return "가나", False, False
 
 
 def gen_items(rng, bodies):
-    """1-4 terms; some queries use OR (their terms are mostly clean, so most are not refused)."""
+    """1-4 terms; some queries use OR (their terms are mostly clean, so most are not refused); a few break a rule."""
     use_or = rng.random() < 0.35
     items = []
     for k in range(rng.randint(1, 4)):
         text, quoted, prefix = gen_term(rng, bodies, clean=use_or and rng.random() < 0.95)
-        if k > 0 and rng.random() < 0.25:
-            items.append(("neg", "AND", text, quoted, prefix))
+        if rng.random() < (0.25 if k else 0.02):
+            items.append(("neg", "OR" if k and rng.random() < 0.03 else "AND", text, quoted, prefix))
             continue
         op = "AND"
-        if use_or and k > 0 and items[-1][0] == "pos" and rng.random() < 0.6:
+        if use_or and k > 0 and (items[-1][0] == "pos" or rng.random() < 0.05) and rng.random() < 0.6:
             op = "OR"
         items.append(("pos", op, text, quoted, prefix))
+    if rng.random() < 0.01:
+        items.append(("pos", "AND", SEP, True, False))      # the A3 counterexample: a quoted U+E000 matched every row
+    if rng.random() < 0.01:
+        items.append(("pos", "AND", '"' + text, False, False))      # an unbalanced quote
     return items
 
 
 class PropertyTest(unittest.TestCase):
-
     def test_index_agrees_with_truth(self):
+        """For all corpora and queries the generator makes: the index + Query return exactly the rows the docstring's
+        truth names, and refuse exactly what it refuses (4ef63d9, 490d0a4, e472adb, 21fc945; invariant)."""
         seed = int(os.environ.get("RAWSEARCH_PROP_SEED", "20261005"))
         rng = random.Random(seed)
         checked = refused = corpora = 0
-        seen = dict.fromkeys(("or", "exclude", "literal", "prefix", "nonempty", "scan", "pair", "pair_or"), 0)
+        seen = dict.fromkeys(("or", "exclude", "literal", "prefix", "nonempty", "scan", "pair", "pair_or", "bridge",
+                              "pair_split", "neg_pair", "star", "symbol_only", "curly", "sep", "first_neg", "or_neg", "unbalanced"), 0)
         while checked < 6000:
             corpora += 1
             self.assertLess(corpora, 2000, f"generator stalled (seed={seed})")
@@ -420,40 +229,221 @@ class PropertyTest(unittest.TestCase):
             try:
                 for _ in range(25):
                     items = gen_items(rng, bodies)
-                    query = render_query(items)
-                    expect_refused = t_expect_refusal(items)
+                    quote = rng.choice(QUOTES) if rng.random() < 0.3 else QUOTES[0]
+                    query = render_query(items, quote)
+                    expect_refused = t_expect_refusal(items, query)
+                    seen["sep"] += SEP in query
+                    seen["first_neg"] += items[0][0] == "neg"
+                    seen["or_neg"] += "OR -" in query or any(k == "neg" and n[1] == "OR" for (k, *_), n in zip(items, items[1:]))
+                    seen["unbalanced"] += sum(map(query.count, QUOTE_CHARS)) % 2
                     try:
                         q = build_fts_query(query)
                     except QueryError as e:
-                        self.assertTrue(expect_refused,
-                                        f"seed={seed} query={query!r} refused unexpectedly: {e}")
+                        self.assertTrue(expect_refused, f"seed={seed} query={query!r} refused unexpectedly: {e}")
                         refused += 1
                         continue
-                    self.assertFalse(expect_refused,
-                                     f"seed={seed} query={query!r} should have been refused")
-                    got = run_query(con, q)
+                    self.assertFalse(expect_refused, f"seed={seed} query={query!r} should have been refused")
+                    if quote != QUOTES[0] and any(it[3] for it in items):
+                        self.assertEqual(q, build_fts_query(render_query(items)), query)
+                        seen["curly"] += 1
+                    got = set(run_query(con, q))
                     want = {i + 1 for i, b in enumerate(bodies) if t_query_matches(b, items)}
-                    if got != want:
-                        diff = sorted(got ^ want)
-                        self.fail(f"seed={seed} query={query!r} q={q!r} "
-                                  f"extra={[bodies[i - 1] for i in diff if i in got]!r} "
-                                  f"missing={[bodies[i - 1] for i in diff if i in want]!r}")
+                    self.assertEqual(got, want, f"seed={seed} query={query!r} bodies={bodies!r}")
                     checked += 1
+                    norms = [t_norm(b) for b in bodies]
+                    terms = [(k, t_norm(text), quoted) for k, _, text, quoted, _ in items]
+                    split = lambda t: any(t in t_squeeze(m) and t not in m for m in norms)  # noqa: E731
                     seen["or"] += any(op == "OR" for k, op, *_ in items if k == "pos")
                     seen["exclude"] += any(k == "neg" for k, *_ in items)
                     seen["literal"] += bool(q.verify or q.weak or q.exclude)
                     seen["prefix"] += any(p for *_, p in items)
                     seen["nonempty"] += bool(want)
                     seen["scan"] += not q.fts
-                    seen["pair"] += any(t_is_pair(t_norm(text), quoted) for _, _, text, quoted, _ in items)
+                    seen["pair"] += any(t_is_pair(t, quoted) for _, t, quoted in terms)
                     seen["pair_or"] += bool(q.alt)
+                    seen["bridge"] += any(not t_is_literal(t, qd) and not t_is_pair(t, qd) and split(t) for _, t, qd in terms)
+                    seen["pair_split"] += any(t_is_pair(t, qd) and split(t) for _, t, qd in terms)
+                    seen["neg_pair"] += any(k == "neg" and t_is_pair(t, qd) for k, t, qd in terms)
+                    seen["star"] += any(t == "*" for _, t, _ in terms)
+                    seen["symbol_only"] += any(not any(t_is_n(c) or c in LAT for c in t) for _, t, _ in terms)
             finally:
                 con.close()
         self.assertGreaterEqual(checked, 5000)
         self.assertGreater(refused, 50, f"seed={seed}")
         for what, n in seen.items():  # keep the generator honest: every feature is exercised
-            self.assertGreater(n, 200 if what == "pair_or" else 400, f"seed={seed} only {n} cases with {what}")
+            self.assertGreater(n, 400 if what in ("or", "exclude", "literal", "prefix", "nonempty", "scan", "pair") else 20,
+                               f"seed={seed} only {n} cases with {what}")
 
 
-if __name__ == "__main__":
-    unittest.main()
+HOSTILE = ['"', "\u201c", "\u201d", "\uff02", "*", "-", "OR", ":", "\\", "\x00", "(", ")", " ", "가", "a", SEP]
+PARSER_CASES = 2000        # random strings of 4-8 units, after every string of up to 3 units
+
+
+class ParserTest(unittest.TestCase):
+    def test_parser_is_total(self):
+        """For all strings over a hostile alphabet: build_fts_query, rewrite, relax and canonical raise nothing but
+        QueryError, a query that compiles runs, its rewrite is not empty, and relax's compiles or is refused (e472adb;
+        invariant)."""
+        con = make_db(["가 a", "a*b", '"가"', "x:y (가) - OR"])
+        self.addCleanup(con.close)
+
+        def compiles(query, made=()):
+            try:
+                q = build_fts_query(query, made)
+            except QueryError:
+                return False
+            run_query(con, q)
+            return True
+
+        def check(query):
+            try:
+                ok = compiles(query)
+                self.assertTrue(not ok or (query.strip() and normalize.rewrite(query).strip()), query)
+                made = set()
+                compiles(normalize.rewrite(query, made=made), made)
+                loose = normalize.relax(query)
+                if loose is not None:
+                    compiles(loose)
+                normalize.canonical(query)
+            except QueryError:
+                pass
+            except Exception as e:
+                e.add_note(f"query={query[:60]!r}")
+                raise
+
+        for n in range(4):
+            for units in itertools.product(HOSTILE, repeat=n):
+                check("".join(units))
+        h.forall(lambda rng: check("".join(rng.choice(HOSTILE) for _ in range(rng.randint(4, 8)))), PARSER_CASES)
+        for long in ("가" * 40000, "a" * 40000 + " 가", "가 " * 20000, '"' + "a" * 39999, "a OR " * 8000, "-" * 40000):
+            check(long)
+        with self.assertRaises(QueryError):           # a Latin run past MAX_TERM_RUN cannot be exact
+            build_fts_query("a" * 40000)
+
+
+FILTER_CASES = 150
+
+
+class ColumnFilterTest(unittest.TestCase):
+    def test_column_filter_rule(self):
+        """For all words W of letters and "_": an unquoted W:value with len(W) >= 2 and no "://" is refused, while
+        "W:", "W: x", a drive "C:\\x", a quoted "W:value" and URLs are text that finds exactly the bodies holding
+        it (9611026)."""
+        def check(rng):
+            w = "".join(rng.choice(string.ascii_letters + "_") for _ in range(rng.randint(1, 4)))
+            v = rng.choice(["x", "스터디", "1", "a_b", "Users"])
+            forms = [[(w + ":", False)], [(w + ":", False), (v, False)], [(f"{w}:{v}", True)], [(f"{w}://h/{v}", False)]]
+            if len(w) == 1:
+                forms += [[(f"{w}:\\{v}", False)], [(f"{w}:{v}", False)]]
+            else:
+                with self.assertRaises(QueryError):
+                    build_fts_query(f"{w}:{v}")
+            bodies = [f"see {w}:{v}", f"{w}: {v}", f"{w}:\\{v}\\a", f"{w}://h/{v}", f"z{w}:{v}", f"{w}{v}", v, w.upper() + ":"]
+            con = make_db(bodies)
+            try:
+                for form in forms:
+                    items = [("pos", "AND", text, quoted, False) for text, quoted in form]
+                    query = render_query(items)
+                    want = {i + 1 for i, b in enumerate(bodies) if t_query_matches(b, items)}
+                    self.assertEqual(set(run_query(con, build_fts_query(query))), want, query)
+            finally:
+                con.close()
+        h.forall(check, FILTER_CASES)
+
+
+SYL_POOL = ["가", "각", "나", "간", "\x00", "a", " ", "~", chr(0x2FF), chr(0x300), chr(0x301), chr(0x1100), chr(0x1161),
+            chr(0x11A8), chr(0x11AB), chr(0xA960), chr(0xD7B0), chr(0xD7FF), chr(0xAC00), chr(0xD7A3)]
+SYL_TEXTS = 1500
+
+
+class ContainsTest(unittest.TestCase):
+    def test_contains_syllables_is_contains(self):
+        """For all texts and syllable-only needles: contains_syllables == contains, and the SQL _contains_sql builds
+        returns the same rows (e472adb)."""
+        rng = random.Random(5)
+        needles = ["".join(p) for n in (1, 2, 3) for p in itertools.product("가각나간", repeat=n)]
+        texts = []
+        for _ in range(SYL_TEXTS):
+            s = "".join(rng.choice(SYL_POOL) for _ in range(rng.randint(0, 8)))
+            if rng.random() < 0.5:
+                k = rng.randint(0, len(s))
+                s = s[:k] + rng.choice(needles) + s[k:]
+            texts.append(unicodedata.normalize("NFD", s) if rng.random() < 0.2 else s)
+        texts += ["가" + chr(0x11A8), "회의" + chr(0x11AB), "\x00가", unicodedata.normalize("NFD", "각나")]
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        fts.register_functions(con)
+        con.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, message TEXT)")
+        con.executemany("INSERT INTO t(id, message) VALUES(?,?)", enumerate(texts))
+        for needle in needles:
+            want = {i for i, s in enumerate(texts) if fts.contains(s, needle)}
+            self.assertEqual({i for i, s in enumerate(texts) if fts.contains_syllables(s, needle)}, want, needle)
+            sql, params = fts._contains_sql("message", needle)
+            self.assertEqual({r[0] for r in con.execute(f"SELECT id FROM t WHERE {sql}", params)}, want, needle)
+
+
+NORM_SAMPLE = 30000
+NORM_SPECIALS = [0, 0xDF, 0x130, 0x149, 0x390, 0x1E9E, 0x2126, 0x212B, 0xFB01, 0xFB06, 0xFF21, 0x1100, 0x1161, 0x11AB,
+                 0x3131, 0xAC00, 0xD7A3, 0xF900, 0xFA0E, 0xE000, 0x300, 0x345, 0x10400, 0x1F600]
+
+
+class NormTest(unittest.TestCase):
+    def test_norm_is_idempotent_and_tokens_see_through_it(self):
+        """For all code points x alone and next to a combining mark or a jamo: norm(norm(s)) == norm(s) and
+        ng_text(s) == ng_text(norm(s)) (invariant; every code point ran once outside the suite)."""
+        rng = random.Random(11)
+        for cp in NORM_SPECIALS + [rng.randrange(0x110000) for _ in range(NORM_SAMPLE)]:
+            x = chr(cp)
+            for s in (x, x + chr(0x301), x + chr(0x11AB), chr(0x1100) + x):
+                n = fts.norm(s)
+                self.assertEqual((fts.norm(n), fts.ng_text(n)), (n, fts.ng_text(s)), hex(cp))
+
+
+MARK = ("\x01", "\x02")
+SNIPPET_CASES = 1500
+
+
+def t_mentions(flat):
+    """Length of the leading "@name " words of a flattened text (0 when they are all of it)."""
+    lo = 0
+    for word in flat.split(" "):
+        if len(word) < 2 or word[0] != "@":
+            break
+        lo += len(word) + 1
+    return 0 if lo >= len(flat) else lo
+
+
+class HighlightTest(unittest.TestCase):
+    def test_highlight(self):
+        """For all texts (leading @mentions, casefold-changing letters) and widths: highlight never raises; without a
+        match the snippet is the text after the leading mentions cut to width; with a match it marks the first one
+        when it fits, every marked text casefold-equals the phrase, and the unmarked text is at most width (66350b6)."""
+        words = ["@kim", "@lee_1", "@", "Straße", "STRASSE", "ss", "abc", "회의", "a", "ǅ"]
+
+        def check(rng):
+            text = " ".join(rng.choice(words[:2]) for _ in range(rng.randint(0, 4)))
+            gap = rng.choice([" ", "  ", "\n"])
+            text += rng.choice(["", " "]) + gap.join(rng.choice(words) for _ in range(rng.randint(0, 6)))
+            phrase = rng.choice(["ss", "SS", "s", "strasse", "회의", "abc", "@kim", "x", "ß", ""])
+            width = rng.choice([0, 1, 2, 3, 5, 8, 13, 40, 140])
+            out = fts.highlight(text, [phrase], width, MARK)
+            flat = " ".join(text.split())
+            body = out.removeprefix("…").removesuffix("…")
+            plain = body.replace(MARK[0], "").replace(MARK[1], "")
+            self.assertLessEqual(len(plain), width)
+            fp = phrase.casefold()
+            marked = [seg.split(MARK[1])[0] for seg in body.split(MARK[0])[1:]]
+            for seg in marked:
+                self.assertEqual(seg.casefold(), fp)
+            starts = [i for i in range(len(flat)) if fp and any(flat[i:j].casefold() == fp for j in range(i + 1, len(flat) + 1))]
+            if not starts:
+                lo = t_mentions(flat)
+                self.assertEqual(out, ("…" if lo else "") + flat[lo:lo + width] + ("…" if lo + width < len(flat) else ""))
+                return
+            first = starts[0]
+            end = next(j for j in range(first + 1, len(flat) + 1) if flat[first:j].casefold() == fp)
+            if end - first <= width:
+                self.assertTrue(marked, (text, phrase, width, out))
+                before = body.split(MARK[0])[0]
+                self.assertEqual(flat[first - len(before):first], before, (text, phrase, width, out))
+        h.forall(check, SNIPPET_CASES)

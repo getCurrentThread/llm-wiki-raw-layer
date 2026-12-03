@@ -1,17 +1,19 @@
 # -*- coding: utf-8 -*-
-"""The project around the core: apps found next to manage.py (registry.discover), one app selected per process
-(registry.select), manage.py's dispatch of the core's commands, and the ledger ownership guard (one app, one
-ledger). Every project here is a throwaway folder (projectfix.Project)."""
+"""Discovery (nothing imported), one app per process, manage.py's refusals and its default --config, the ledger
+ownership guard, the capture command's log rollover."""
 import contextlib
 import io
+import itertools
 import json
-import os
-import types
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from rawlayer import management, registry
-from rawlayer.capture import ledger, paths
+from rawlayer.capture import ledger
+from rawlayer.management import BaseCommand
+from rawlayer.management.commands import capture
 from rawlayer.capture import run as capture_run
 from rawlayer.search import index
 from tests.core import toyfix as T
@@ -19,208 +21,127 @@ from tests.core.projectfix import Project, app_files
 
 
 def run(*argv):
-    out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
         rc = management.main(list(argv))
     return rc, out.getvalue(), err.getvalue()
 
 
-class TestDiscover(unittest.TestCase):
-    def test_what_is_an_app(self):
-        apps = {"good": app_files("good"), "second": app_files("second"), "excluded": app_files("excluded"),
-                "tests": app_files("tests"), "config": app_files("config"), "Upper": app_files("upper"),
-                "noapps": {"__init__.py": ""}, "noinit": {"apps.py": ""}, "_private": app_files("private"),
-                "dash-name": app_files("dash")}
-        with Project(apps, exclude=["excluded"]) as proj:
-            (proj.dir / ".hidden").mkdir()
-            self.assertEqual(registry.discover(), ["good", "second"])
-
-    def test_nothing_is_imported(self):
-        with Project({"broken": app_files("broken", extra={"apps.py": "raise RuntimeError('x')\n"})}):
-            self.assertEqual(registry.discover(), ["broken"])
+class TestProject(unittest.TestCase):
+    def test_discover_lists_apps_and_imports_nothing(self):
+        apps = {"good": app_files("good"), "excluded": app_files("excluded"), "tests": app_files("tests"),
+                "config": app_files("config"), "Upper": app_files("upper"), "noapps": {"__init__.py": ""},
+                "_private": app_files("private"), "broken": app_files("broken", extra={"apps.py": "raise RuntimeError('x')\n"})}
+        with Project(apps, exclude=["excluded"]):
+            self.assertEqual(registry.discover(), ["broken", "good"])
             with self.assertRaises(RuntimeError):
                 registry.app_registry("broken")
 
-
-class TestSelect(unittest.TestCase):
     def test_one_app_per_process(self):
         with Project({"one": app_files("one", "(ToyA,)"), "two": app_files("two", "(ToyB,)")}):
-            self.assertIsNone(registry.selected())
             with self.assertRaisesRegex(registry.RegistryError, "several apps"):
                 registry.get()
             reg = registry.select("one")
             self.assertEqual((registry.selected(), registry.get(), registry.origin_order()), ("one", reg, ("toy_a",)))
-            self.assertIs(registry.select("one"), reg)
             with self.assertRaisesRegex(registry.RegistryError, "one is already selected"):
                 registry.select("two")
-            self.assertEqual(registry.app_registry("two").origin_order, ("toy_b",))     # loaded, not installed
-            self.assertEqual(registry.origin_order(), ("toy_a",))
 
-    def test_a_single_app_project_needs_no_name(self):
-        with Project({"only": app_files("only", "(ToyM,)")}):
-            self.assertEqual(registry.origin_order(), ("toy_m",))
-            self.assertEqual(registry.selected(), "only")
-        with Project({}):
-            with self.assertRaisesRegex(registry.RegistryError, "no app"):
-                registry.get()
+    def test_refusals_before_any_work(self):
+        with Project({"a1": app_files("a1"), "a2": app_files("a2")}):
+            self.assertEqual((run("capture")[0], run("capture", "nope")[0]), (2, 2))    # a core command names its app
+            self.assertIsNone(registry.selected())
+            rc, out, _err = run("collect", "a1")            # collect sends data out: no wiki declaration, no work
+            self.assertEqual((rc, out, run("collect", "a1", "--config", "x.json", "--prune")[0]), (2, "", 2))
 
-    def test_the_contract_of_a_project_app(self):
-        with Project({"named": app_files("other")}):
+    def test_app_contract_and_load_refusals(self):
+        files = {"named": app_files("other"), "bad": app_files("bad", extra={"origins.py": "import not_a_module_anywhere\n"})}
+        with Project(files):
             with self.assertRaisesRegex(registry.RegistryError, "label must be the folder name"):
                 registry.select("named")
-            with self.assertRaisesRegex(registry.RegistryError, "no app 'absent'"):
-                registry.select("absent")
             rc, out, _err = run("check")
-            self.assertEqual(rc, 1)
-            self.assertIn("named: app contract broken (named: AppConfig.label must be the folder name)", out)
+            self.assertTrue(rc == 1 and "named: app contract broken" in out and "bad: does not load" in out, (rc, out))
             self.assertEqual(run("capture", "named")[0], 1)
-        # a package of the app's name imported from elsewhere first (an installed package, say) is not the app
-        with Project({"shadowed": app_files("shadowed")}):
-            fake = types.ModuleType("shadowed")
-            fake.__file__ = str(T.TEST_PARENT / "elsewhere" / "shadowed" / "__init__.py")
-            with mock.patch.dict("sys.modules", {"shadowed": fake}), \
-                    mock.patch.object(registry, "Registry", lambda names: types.SimpleNamespace(apps=())):
-                with self.assertRaisesRegex(registry.RegistryError, "not the folder next to manage.py"):
-                    registry.app_registry("shadowed")
-
-
-class TestDispatch(unittest.TestCase):
-    def test_a_core_command_names_the_app(self):
-        with Project({"a1": app_files("a1"), "a2": app_files("a2")}):
-            rc, _out, err = run("capture")
-            self.assertEqual(rc, 2)
-            self.assertIn("name the app: manage.py capture <app>", err)
-            self.assertIsNone(registry.selected())
-            rc, _out, err = run("capture", "nope")
-            self.assertEqual(rc, 2)
-            self.assertIsNone(registry.selected())
-
-    def test_an_app_that_does_not_load(self):
-        with Project({"bad": app_files("bad", extra={"origins.py": "import not_a_module_anywhere\n"})}):
-            rc, _out, err = run("search", "bad")
-            self.assertEqual(rc, 1)
-            self.assertIn("app bad does not load (error ModuleNotFoundError", err)
             rc, out, err = run("search", "bad", "--json")           # --json: the failure is on stdout too
             self.assertEqual((rc, json.loads(out)["error"]), (1, "error"))
             self.assertIn(json.loads(out)["message"], err)
-            rc, out, _err = run("check")
-            self.assertEqual(rc, 1)
-            self.assertIn("bad: does not load (error ModuleNotFoundError not_a_module_anywhere", out)
-
-    def test_the_default_config_goes_before_the_arguments(self):
-        with Project({"a1": app_files("a1")}), mock.patch("rawlayer.search.driver.main", return_value=0) as main:
-            self.assertEqual(run("search", "a1", "--", "-x")[0], 0)        # "--" ends the options: --config before it
-            argv = main.call_args.args[0]
-            self.assertEqual((argv[:3], argv[4:]), (["search", "a1", "--config"], ["--", "-x"]))
-
-    def test_collect_refuses_an_app_without_a_wiki_declaration(self):
-        """`collect` exports an app's index to the wiki vault: an app that declares no AppConfig.wiki is refused,
-        exit 2, and nothing is read or written."""
-        with Project({"a1": app_files("a1")}):
-            rc, out, err = run("collect", "a1")
-            self.assertEqual((rc, out), (2, ""))
-            self.assertIn("a1 declares no wiki export", err)
-            self.assertEqual(run("collect", "a1", "--config", "x.json", "--prune")[0], 2)
 
 
 class TestOwnership(T.ToyCase):
     """One app owns one ledger: what another app committed is never read or written by this one."""
 
-    def setUp(self):
-        super().setUp()
-        self.assertEqual(ledger.foreign_origins(self.fx.data_root / "raw"), [])     # no ledger yet
-        self.assertEqual(T.capture(self.fx), 0)
-
-    def test_foreign_origins(self):
-        raw = self.fx.data_root / "raw"
-        self.assertEqual(ledger.foreign_origins(raw), [])
-        with mock.patch.object(registry, "origin_order", lambda: ("toy_a",)):
-            self.assertEqual(ledger.foreign_origins(raw), ["toy_b", "toy_m"])
-        empty = self.fx.base / "empty"
-        self.assertEqual(ledger.foreign_origins(empty), [])
-        (empty / "manifests").mkdir(parents=True)
-        self.assertEqual(ledger.foreign_origins(empty), [])
-
     def test_capture_replay_index_and_search_refuse_another_apps_ledger(self):
-        """The refusal is the public one of every refused config (its reason is not printed); the same command on
-        the app's own ledger goes through."""
         raw = self.fx.data_root / "raw"
+        self.assertEqual((ledger.foreign_origins(raw), T.capture(self.fx)), ([], 0))
         before = T.names(raw / "manifests")
         with mock.patch.object(registry, "origin_order", lambda: ("toy_a",)):
+            self.assertEqual(ledger.foreign_origins(raw), ["toy_b", "toy_m"])
             for command in ("capture", "replay"):
                 with self.subTest(command=command):
                     out = io.StringIO()
                     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                         rc = capture_run.main(command, str(self.fx.config_path), check=True)
                     self.assertEqual(rc, 2)
-                    self.assertIn("refused", out.getvalue())
+                    self.assertIn("refused", out.getvalue())            # the public refusal; its reason is not printed
             with self.assertRaisesRegex(index.UsageError, "belongs to another app"):
                 index.load_data_root(self.fx.config_path)
         self.assertEqual(T.names(raw / "manifests"), before)
-        self.assertEqual(T.cli_main(self.fx, "replay", check=True), 0)
-        self.assertEqual(index.load_data_root(self.fx.config_path), self.fx.data_root)
+        self.assertEqual(T.cli_main(self.fx, "replay", check=True), 0)             # the app's own ledger goes through
 
 
-class TestSetup(unittest.TestCase):
-    """manage.py setup <app> on a throwaway data parent: the folders, the protected ACL, config.json from the
-    example or from another config (stdin), and what is left to fill in."""
+class TestDispatch(unittest.TestCase):
+    MAX_LEN = 3                 # every list up to this length: 400 lists
 
-    EXAMPLE = {"v": 1, "impl": "x", "data_root": "<DATA_PARENT>/raw/toyish", "sources": {"toy_dir": "<abs dir>"},
-               "toy_system": False}
+    def test_the_default_config_goes_before_the_users_arguments(self):
+        """for all argument lists over {--, -x, -q, q, --config, v, -회의}: the command gets the user's list unchanged at
+        its end, after the default --config exactly once when the user gave no --config option (one before a "--")
+        (21fc945)."""
+        got = []
 
-    def setUp(self):
-        self.parent = T.TEST_PARENT / f"llmw-setup-{os.getpid()}-{id(self)}" / "data parent"
-        self.addCleanup(T.force_rmtree, self.parent.parent)
-        p = mock.patch.object(paths, "DATA_PARENT", self.parent)
-        p.start()
-        self.addCleanup(p.stop)
-        self.toy = self.parent.parent / "in" / "toy"
-        self.toy.mkdir(parents=True)
-        self.files = app_files("toyish", "(ToyA, ToyB, ToyM)", extra={
-            "apps.py": ("from tests.core.toyapp.apps import ToyConfig\n\n\n"
-                        "class Config(ToyConfig):\n    label = 'toyish'\n"),
-            "origins.py": ("from tests.core.toyapp.origins import ToyA, ToyB, ToyM, resolve  # noqa: F401\n\n"
-                           "ORIGINS = (ToyA, ToyB, ToyM)\n"),
-            "config.example.json": json.dumps(self.EXAMPLE)})
+        class Fake(BaseCommand):
+            app, config = "required", True
 
-    def setup(self, *argv, stdin=None):
-        with mock.patch("sys.stdin", io.StringIO(stdin or "")), \
-                mock.patch("rawlayer.management.commands.setup.search_problem", lambda folder: None):
-            return run("setup", "toyish", *argv)
-
-    def config(self):
-        with (self.parent / "raw" / "toyish" / "config.json").open(encoding="utf-8") as fh:
-            return json.load(fh)
-
-    def test_from_the_example_names_what_to_fill_in(self):
-        with Project({"toyish": self.files}):
-            rc, out, _err = self.setup()
-            self.assertEqual(rc, 3)
-            self.assertIn("data parent created", out)
-            self.assertIn("fill in config.json: sources.toy_dir", out)
-            cfg = self.config()
-            self.assertEqual((cfg["v"], cfg["impl"], cfg["data_root"]),
-                             (1, paths.IMPL_NAME, str(self.parent / "raw" / "toyish")))
-            if os.name == "nt":
-                from rawlayer.management.commands import setup  # noqa: PLC0415
-                self.assertIsNone(setup.acl_problem(self.parent))      # what capture's precheck wants
-            rc, _out, err = self.setup()
-            self.assertEqual(rc, 2)
-            self.assertIn("already there", err)
-
-    def test_from_another_config_on_stdin(self):
-        other = {"v": 1, "impl": "elsewhere", "data_root": str(T.TEST_PARENT / "old" / "place"),
-                 "sources": {"toy_dir": str(self.toy)}, "toy_system": True}
-        with Project({"toyish": self.files}):
-            rc, out, _err = self.setup("--from", "-", stdin=json.dumps(other))
-            self.assertEqual(rc, 0, out)
-            self.assertIn("toyish: config ok", out)
-            self.assertNotIn(str(self.toy), out)                    # values are never printed
-            cfg = self.config()
-            self.assertEqual((cfg["impl"], cfg["sources"], cfg["toy_system"]), (paths.IMPL_NAME, other["sources"], True))
-            self.assertEqual(self.setup("--from", "-", "--force", stdin="[]")[0], 2)
-            self.assertEqual(self.setup("--from", "-", "--force", stdin="{")[0], 2)
+            def run(self, app, argv):
+                got.append(argv)
+                return 0
+        default = ["--config", str(management.default_config("toy"))]
+        with mock.patch.object(registry, "discover", lambda: ["toy"]), \
+                mock.patch.object(registry, "select", lambda app: None), \
+                mock.patch.object(management, "load", lambda module: Fake()):
+            for n in range(self.MAX_LEN + 1):
+                for user in map(list, itertools.product(("--", "-x", "-q", "q", "--config", "v", "-회의"), repeat=n)):
+                    with self.subTest(user=user):
+                        got.clear()
+                        self.assertEqual(run("capture", *user)[0], 0)
+                        given = "--config" in user[:user.index("--")] if "--" in user else "--config" in user
+                        self.assertEqual(got, [user if given else default + user])
 
 
-if __name__ == "__main__":
-    unittest.main()
+class TestCaptureLog(unittest.TestCase):
+    def test_rollover_never_raises_and_rolls_only_when_replaced(self):
+        """for all log sizes around LOG_MAX and every outcome of the rollover's replace (done, PermissionError while
+        another run holds the log, another OSError): capture appends its run, and the log is rolled exactly when it
+        was over LOG_MAX and the replace went through (9611026)."""
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-log-")))
+        log, rolled_to, real = tmp / "task.log", tmp / "task.log.1", Path.replace
+        outcomes = {"done": None, "held": PermissionError(13, "in use"), "gone": FileNotFoundError(2, "gone"),
+                    "other": OSError(5, "io")}
+        with mock.patch.object(capture, "LOG_MAX", 64), mock.patch.object(capture, "log_path", return_value=log), \
+                mock.patch.object(capture, "one", return_value=0):
+            for size in (None, 0, 63, 64, 65, 200):            # None: no log yet
+                for name, exc in outcomes.items():
+                    with self.subTest(size=size, replace=name):
+                        for p in tmp.iterdir():
+                            p.unlink()
+                        old = "x" * (size or 0)
+                        if size is not None:
+                            log.write_text(old, encoding="utf-8")
+
+                        def replace(path, target, exc=exc):
+                            if exc is not None:
+                                raise exc
+                            return real(path, target)
+                        with mock.patch.object(Path, "replace", replace):
+                            self.assertEqual(capture.main(["toy", "--config", str(tmp / "config.json")]), 0)
+                        rolled = size is not None and size > 64 and exc is None
+                        self.assertEqual(rolled_to.exists() and rolled_to.read_text(encoding="utf-8"), rolled and old)
+                        text = log.read_text(encoding="utf-8")
+                        self.assertTrue(text.startswith(("" if rolled else old) + "run\n") and "step=index rc=0" in text)

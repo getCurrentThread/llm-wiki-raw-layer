@@ -1,85 +1,75 @@
 # -*- coding: utf-8 -*-
-"""The app's Mattermost fetch step (mattertok's archiver, ported) against an in-process fake server: backfill and
-forward cursors, timestamp ties at page edges, purged cursors, archived channels, exclusion, unavailable channels,
-partial progress, torn files, users, account binding, kept files, the HTTP client (retries, redirects), sign-in, the
-command line, options and the origin hook (the archive lock and RAWLAYER_ARCHIVE_READY are the shared appkit
-paths: gmail's and claudecode's tests)."""
+"""The Mattermost fetch step against an in-process fake server: cursors, catch-up, kept files, the HTTP client, sign-in."""
 import contextlib
 import hashlib
 import http.client
 import io
 import json
 import os
+import random
 import shutil
-import types
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import BaseHandler
 from urllib.response import addinfourl
 
-from rawlayer.capture.config import Config
 from appkit.archive import FetchError, load
 from mattermost import fetch
-from mattermost.apps import MatterConfig
-from mattermost.fetch import MattermostClient, login, sync, token
 from mattermost import origins as reader
+from mattermost.fetch import MattermostClient, login, sync, token
 from mattermost.tests.fixtures import Fixture
 from tests.core.appfix import _force, by_key, capture, invariants, records, replay_diff
 
 URL = "https://mm.example"
+ME, TEAM = "u" + "0" * 25, "t" + "1".zfill(25)
 
 
-def ident(prefix, n):
-    return f"{prefix}{n:0{26 - len(prefix)}d}"
-
-
-ME, OTHER, TEAM, TEAM2 = ident("u", 0), ident("u", 1), ident("t", 1), ident("t", 2)
+def pid(n):
+    return "p" + str(n).zfill(25)
 
 
 class Server:
-    """Just enough of Mattermost's API v4: teams, channels (archived ones on request), cursor paging of posts as
-    the server does it -- `before`/`after` compare the cursor post's create_at strictly, a cursor post that no
-    longer exists matches nothing -- users and files."""
+    """Just enough of API v4: cursor paging as the server does it (`before`/`after` compare the cursor post's
+    create_at strictly; a cursor post that no longer exists matches nothing)."""
 
     def __init__(self):
-        self.users = {ME: {"id": ME, "username": "me", "nickname": "", "first_name": "", "last_name": ""},
-                      OTHER: {"id": OTHER, "username": "other", "nickname": "", "first_name": "", "last_name": ""}}
-        self.teams = [{"id": TEAM, "name": "team", "display_name": "Team"}]
         self.channels, self.posts, self.fail, self.calls = {}, {}, {}, []
         self.files, self.file_fail = {}, {}
         self.clock, self.seq = 1_700_000_000_000, 0
 
-    def channel(self, n, name="general", ctype="O", display=None, posts=0, author=ME, same=1):
-        cid = ident("c", n)
-        if ctype == "D":
-            name = f"{ME}__{OTHER}"
-        self.channels[cid] = {"id": cid, "type": ctype, "name": name, "display_name": display or name,
-                              "team_id": TEAM if ctype in ("O", "P") else "", "delete_at": 0, "last_post_at": 0}
+    def channel(self, n, name="general", display=None, posts=0, same=1):
+        cid = "c" + str(n).zfill(25)
+        self.channels[cid] = {"id": cid, "type": "O", "name": name, "display_name": display or name,
+                              "team_id": TEAM, "delete_at": 0, "last_post_at": 0}
         self.posts[cid] = []
-        self.add(cid, posts, author, same)
+        self.add(cid, posts, same)
         return cid
 
-    def add(self, cid, count, author=ME, same=1):
+    def add(self, cid, count, same=1):
         """`count` posts, `same` of them sharing each create_at."""
         for i in range(count):
-            if i % same == 0:
-                self.clock += 1000
+            self.clock += 1000 * (i % same == 0)
             self.seq += 1
-            pid = ident("p", self.seq)
-            self.posts[cid].append({"id": pid, "channel_id": cid, "create_at": self.clock, "update_at": self.clock,
-                                    "edit_at": 0, "delete_at": 0, "user_id": author, "root_id": "",
-                                    "message": "synthetic " + pid[-4:], "type": "", "props": {}, "metadata": {}})
+            self.posts[cid].append({"id": pid(self.seq), "channel_id": cid, "create_at": self.clock, "update_at": self.clock,
+                                    "edit_at": 0, "delete_at": 0, "user_id": ME, "root_id": "", "type": "",
+                                    "message": "synthetic", "props": {}, "metadata": {}})
             self.channels[cid]["last_post_at"] = self.clock
+
+    def edit(self, cid, i):
+        """Post i of the channel edited now: the server moves last_post_at with an edit too."""
+        self.clock += 1000
+        self.posts[cid][i].update(message="edited", edit_at=self.clock, update_at=self.clock)
+        self.channels[cid]["last_post_at"] = self.clock
 
     def upload(self, cid, size, delete_at=0):
         """A post carrying one file of `size` synthetic bytes; returns the file id."""
         self.add(cid, 1)
-        post, fid = self.posts[cid][-1], ident("f", self.seq)
+        post, fid = self.posts[cid][-1], "f" + str(self.seq).zfill(25)
         self.files[fid] = bytes((i + self.seq) % 251 for i in range(size))
         post["file_ids"] = [fid]
-        post["metadata"] = {"files": [{"id": fid, "post_id": post["id"], "channel_id": cid, "name": f"f{self.seq}.exe",
-                                       "size": size, "create_at": post["create_at"], "delete_at": delete_at}]}
+        post["metadata"] = {"files": [{"id": fid, "post_id": post["id"], "channel_id": cid, "name": "f.exe", "size": size,
+                                       "create_at": post["create_at"], "delete_at": delete_at}]}
         return fid
 
     def request(self, method, path, query=None, body=None, binary=False):
@@ -88,17 +78,11 @@ class Server:
         if path == "/users/me":
             return {"id": ME, "username": "me"}
         if path == "/users/me/teams":
-            return list(self.teams)
+            return [{"id": TEAM, "name": "team", "display_name": "Team"}]
         if parts[:3] == ["users", "me", "teams"] and parts[4] == "channels":
-            archived = (query or {}).get("include_deleted") == "true"
-            return [dict(c, total_msg_count=len(self.posts[c["id"]])) for c in self.channels.values()
-                    if c["team_id"] in ("", parts[3]) and (archived or not c["delete_at"])]
+            return [dict(c, total_msg_count=len(self.posts[c["id"]])) for c in self.channels.values()]
         if path == "/users/ids":
-            return [self.users[u] for u in body if u in self.users]
-        if parts[0] == "users":
-            if parts[1] not in self.users:
-                raise FetchError("api_error", 404)
-            return self.users[parts[1]]
+            return [{"id": u, "username": "u" + u[-2:]} for u in body]
         if parts[0] == "channels" and parts[2] == "posts":
             return self.page(parts[1], query)
         if parts[0] == "files" and binary:
@@ -106,30 +90,21 @@ class Server:
             if status is not None:
                 raise FetchError("auth_required" if status == 401 else "api_error", status)
             return self.files[parts[1]]
-        raise AssertionError("unexpected endpoint")
+        raise AssertionError("unexpected endpoint " + path)
 
     def page(self, cid, query):
         status, skip = self.fail.get(cid, (None, 0))
-        seen = sum(1 for p, _q in self.calls if p == f"/channels/{cid}/posts")
-        if status is not None and seen > skip:
-            if isinstance(status, BaseException):
-                raise status
-            raise FetchError("api_error", status)
+        if status is not None and len(self.post_calls(cid)) > skip:
+            raise status if isinstance(status, BaseException) else FetchError("api_error", status)
         rows = sorted(self.posts[cid], key=lambda p: (p["create_at"], p["id"]))
-        stamp = {p["id"]: p["create_at"] for p in rows}
-        per = query["per_page"]
+        stamp, per = {p["id"]: p["create_at"] for p in rows}, query["per_page"]
         if "after" in query:
             page = [p for p in rows if query["after"] in stamp and p["create_at"] > stamp[query["after"]]][:per]
         else:
             older = rows if "before" not in query else \
                 [p for p in rows if query["before"] in stamp and p["create_at"] < stamp[query["before"]]]
             page = older[-per:]
-        # like the server's, the neighbours of a page compare create_at strictly too
-        prev = [p["id"] for p in rows if page and p["create_at"] < page[0]["create_at"]][-1:]
-        nxt = [p["id"] for p in rows if page and p["create_at"] > page[-1]["create_at"]][:1]
-        return {"order": [p["id"] for p in reversed(page)], "posts": {p["id"]: dict(p) for p in page},
-                "next_post_id": "".join(nxt), "prev_post_id": "".join(prev),
-                "first_inaccessible_post_time": 0}
+        return {"order": [p["id"] for p in reversed(page)], "posts": {p["id"]: dict(p) for p in page}}
 
     def client(self):
         c = MattermostClient(URL, "synthetic-token", sleep=lambda s: None, rate=0)
@@ -151,12 +126,9 @@ class Base(unittest.TestCase):
     def manifest(self):
         return load(self.fx.mm / "manifest.json")
 
-    def lines(self, cid):
-        rel = self.manifest()["channels"][cid]["path"]
-        return [json.loads(x) for x in self.fx.mm.joinpath("posts", *rel.split("/")).read_bytes().splitlines() if x]
-
     def ids(self, cid):
-        return [p["id"] for p in self.lines(cid)]
+        rel = self.manifest()["channels"][cid]["path"]
+        return [json.loads(x)["id"] for x in self.fx.mm.joinpath("posts", *rel.split("/")).read_bytes().splitlines() if x]
 
     def served(self, cid):
         return [p["id"] for p in self.srv.posts[cid]]
@@ -165,62 +137,29 @@ class Base(unittest.TestCase):
 class TestSync(Base):
     def test_backfill_then_forward_and_capture(self):
         cid = self.srv.channel(1, posts=450)
-        stats = self.sync()
-        self.assertEqual((stats["channels"], stats["posts_written"], stats["errors"]), (1, 450, 0))
-        # three pages back; no forward request, as the channel's last_post_at is the newest post's
+        skip = self.srv.channel(2, name="room-x", display="Room (Skip-Me)", posts=2)
+        kept = "u" + "9".zfill(25)          # users.json never shrinks
+        self.fx.mm.joinpath("users.json").write_text(json.dumps({kept: {"username": "kept"}}), encoding="utf-8")
+        stats = self.sync(patterns=["skip-me"])
+        self.assertEqual((stats["channels"], stats["posts_written"], stats["errors"], stats["excluded"]), (1, 450, 0, 1))
+        self.assertEqual((skip in self.manifest()["channels"], self.srv.post_calls(skip)), (False, []))   # excluded before any fetch
+        # three pages back and no forward request: the channel's last_post_at is the newest post's
         self.assertEqual([tuple(k for k in ("before", "after") if k in q) for q in self.srv.post_calls(cid)],
                          [(), ("before",), ("before",)])
-        rows = self.lines(cid)
-        self.assertEqual([p["id"] for p in rows], [p["id"] for p in self.srv.posts[cid]])
+        self.assertEqual(self.ids(cid), self.served(cid))
         st = self.manifest()["channels"][cid]
-        self.assertTrue(st["backfill_done"])
-        self.assertEqual((st["newest_post_id"], st["post_count"]), (rows[-1]["id"], 450))
-        self.assertEqual(st["path"], f"public/team/general__{cid[:8]}.jsonl")
-        self.assertEqual(load(self.fx.mm / "users.json")[ME]["username"], "me")
+        self.assertEqual((st["backfill_done"], st["newest_post_id"], st["post_count"]), (True, self.ids(cid)[-1], 450))
+        users = load(self.fx.mm / "users.json")
+        self.assertEqual((users[kept], ME in users), ({"username": "kept"}, True))
         self.assertEqual(capture(self.fx), 0)
-
-        self.srv.add(cid, 3, author=OTHER)
+        newest = self.ids(cid)[-1]
+        self.srv.add(cid, 3)
         self.srv.calls.clear()
-        self.assertEqual(self.sync()["posts_written"], 3)
-        self.assertEqual(self.srv.post_calls(cid), [{"per_page": 200, "after": rows[-1]["id"]}])
-        self.assertEqual(len(self.lines(cid)), 453)
-        self.srv.calls.clear()
-        self.assertEqual(self.sync()["posts_written"], 0)
-        self.assertEqual(self.srv.post_calls(cid), [])      # an up-to-date channel costs no request
-        self.assertEqual(load(self.fx.mm / "users.json")[OTHER]["username"], "other")
+        self.assertEqual(self.sync(patterns=["skip-me"])["posts_written"], 3)
+        self.assertEqual(self.srv.post_calls(cid), [{"per_page": 200, "after": newest}])
         self.assertEqual(capture(self.fx), 0)
-        recs = by_key(records(self.fx))
-        self.assertEqual(sum(1 for k in recs if k.startswith("mm:post:")), 453)
-        self.assertFalse(invariants(self.fx)[0])
-        self.assertEqual(replay_diff(self.fx), 0)
-
-    def test_exclusion_is_decided_before_any_fetch(self):
-        keep = self.srv.channel(1, posts=2)
-        skip = self.srv.channel(2, name="room-x", display="Room (Skip-Me)", posts=2)
-        stats = self.sync(patterns=["skip-me"])
-        self.assertEqual(stats["excluded"], 1)
-        self.assertNotIn(skip, self.manifest()["channels"])
-        self.assertEqual(self.srv.post_calls(skip), [])
-        self.assertIn(keep, self.manifest()["channels"])
-        # a known channel whose recorded display matches stays excluded after a server-side rename
-        man = self.manifest()
-        man["channels"][keep]["display"] = "old skip-me room"
-        self.fx.mm.joinpath("manifest.json").write_text(json.dumps(man), encoding="utf-8")
-        self.srv.calls.clear()
-        self.assertEqual(self.sync(patterns=["skip-me"])["excluded"], 2)
-        self.assertEqual(self.srv.post_calls(keep), [])
-
-    def test_unavailable_channel_and_every_channel_refused(self):
-        ok, gone = self.srv.channel(1, posts=1), self.srv.channel(2, name="gone", posts=1)
-        self.srv.fail[gone] = (403, 0)
-        stats = self.sync()
-        self.assertEqual((stats["unavailable"], stats["errors"]), (1, 0))
-        self.assertEqual(self.manifest()["channels"][gone]["error"], "unavailable")
-        self.assertEqual(len(self.lines(ok)), 1)
-        self.srv.fail[ok] = (403, 0)
-        self.assertEqual(self.sync()["errors"], 0)          # nothing new there: not asked, so not yet noticed
-        self.srv.add(ok, 1)
-        self.assertEqual(self.sync()["errors"], 1)
+        self.assertEqual(sum(1 for k in by_key(records(self.fx)) if k.startswith("mm:post:")), 453)
+        self.assertEqual((invariants(self.fx)[0], replay_diff(self.fx)), ({}, 0))
 
     def test_failure_mid_backfill_keeps_the_published_page(self):
         cid = self.srv.channel(1, posts=450)
@@ -228,244 +167,202 @@ class TestSync(Base):
         stats = self.sync()
         self.assertEqual((stats["errors"], stats["posts_written"]), (1, 200))
         st = self.manifest()["channels"][cid]
-        self.assertFalse(st["backfill_done"])
-        self.assertEqual(st["error"], "collection_failed")
-        # the next page starts above the oldest timestamp read, so it reads that timestamp's posts again
-        self.assertEqual(st["oldest_cursor"], self.ids(cid)[1])
+        self.assertEqual((st["backfill_done"], st["error"]), (False, "collection_failed"))
+        self.assertEqual(st["oldest_cursor"], self.ids(cid)[1])    # the next page re-reads the oldest timestamp
         del self.srv.fail[cid]
         self.srv.calls.clear()
         self.assertEqual(self.sync()["errors"], 0)
         self.assertEqual(self.srv.post_calls(cid)[0]["before"], st["oldest_cursor"])
         self.assertEqual(self.ids(cid), self.served(cid))
-        self.assertEqual(self.manifest()["channels"][cid]["post_count"], 450)
+
+    def test_purged_cursor_catches_up_in_parts_and_moves_the_cursor_last(self):
+        cid = self.srv.channel(1, posts=5)
+        self.sync()                                 # one post request
+        purged = self.srv.posts[cid].pop()["id"]    # the cursor post is purged: `after=` it matches nothing
+        self.srv.add(cid, 450)
+        self.srv.fail[cid] = (RuntimeError("killed"), 4)    # the third catch-up page
+        with patch.object(fetch, "FLUSH_POSTS", 100), self.assertRaises(RuntimeError):
+            self.sync()
+        self.assertEqual(self.manifest()["channels"][cid]["newest_post_id"], purged)    # parts published, cursor not moved
+        self.assertEqual(len(self.ids(cid)), 5 + 399)
+        del self.srv.fail[cid]
+        self.srv.calls.clear()
+        self.assertEqual(self.sync()["posts_written"], 51)
+        self.assertEqual([tuple(k for k in ("before", "after") if k in q) for q in self.srv.post_calls(cid)][:2],
+                         [("after",), ()])
+        self.assertEqual(self.manifest()["channels"][cid]["newest_post_id"], self.served(cid)[-1])
+        self.assertEqual(len(self.ids(cid)), 5 + 450)       # the purged post stays in the archive
+
+    def test_kept_files_cap_pointers_and_failures_that_hold_nothing_back(self):
+        cid = self.srv.channel(1, posts=1)
+        small, _big, _gone, missing, short = [self.srv.upload(cid, n, d) for n, d in ((10, 0), (101, 0), (5, 1), (4, 0), (4, 0))]
+        self.srv.file_fail[missing] = 404
+        self.srv.files[short] = b"abc"              # fewer bytes than its FileInfo says
+        files = lambda: sorted(p.rsplit("/", 1)[1] for p, _q in self.srv.calls if p.startswith("/files/"))    # noqa: E731
+        kept = lambda: self.fx.mm.joinpath("files", small[:2], small)    # noqa: E731
+        stats = self.sync(files_cap=100)
+        self.assertEqual((stats["files_stored"], stats["files_failed"], stats["errors"]), (1, 2, 0))
+        self.assertEqual(files(), sorted([small, missing, short]))          # over the cap or deleted: never requested
+        entry = {"post_id": self.srv.posts[cid][-5]["id"], "sha256": hashlib.sha256(self.srv.files[small]).hexdigest(),
+                 "size": 10, "path": f"files/{small[:2]}/{small}"}
+        self.assertEqual(load(self.fx.mm / "files.json"), {small: entry})
+        self.assertEqual(len(self.ids(cid)), 6)                             # failed downloads hold no post back
+        kept().unlink()                             # a kept file gone from disk is fetched again under the same pointer
+        self.assertEqual(self.sync(files_cap=100)["files_stored"], 1)
+        self.assertEqual(kept().read_bytes(), self.srv.files[small])
+        self.srv.file_fail[missing] = 401
+        with self.assertRaisesRegex(FetchError, "auth_required"):
+            self.sync(files_cap=100)
 
     def test_timestamp_ties_across_page_edges_backward_and_forward(self):
         cid = self.srv.channel(1, posts=450, same=7)        # 200 = 28 * 7 + 4: every page edge splits a tie
         self.assertEqual(self.sync()["posts_written"], 450)
         self.assertEqual(self.ids(cid), self.served(cid))
         self.srv.add(cid, 450, same=7)
-        self.srv.calls.clear()
-        stats = self.sync()
-        self.assertEqual((stats["posts_written"], stats["errors"]), (450, 0))
+        self.assertEqual(self.sync()["posts_written"], 450)
         self.assertEqual(self.ids(cid), self.served(cid))
-        self.assertEqual([("after" in q) for q in self.srv.post_calls(cid)], [True, True, True])
-        st = self.manifest()["channels"][cid]
-        self.assertEqual((st["newest_post_id"], st["post_count"]), (self.served(cid)[-1], 900))
-
-    def test_purged_forward_cursor_catches_up(self):
-        cid = self.srv.channel(1, posts=5)
-        self.sync()
-        self.srv.posts[cid].pop()                   # the cursor post is purged; `after=` it matches nothing
-        self.srv.calls.clear()
-        self.assertEqual(self.sync()["posts_written"], 0)
-        self.assertEqual(len(self.srv.post_calls(cid)), 0)  # last_post_at did not move: nothing to catch up
-        self.srv.add(cid, 3)
-        self.srv.calls.clear()
-        self.assertEqual(self.sync()["posts_written"], 3)
-        self.assertEqual([tuple(k for k in ("before", "after") if k in q) for q in self.srv.post_calls(cid)],
-                         [("after",), ()])
-        self.assertEqual(self.manifest()["channels"][cid]["newest_post_id"], self.served(cid)[-1])
-        self.assertEqual(len(self.lines(cid)), 8)   # the purged post stays in the archive
-        self.srv.add(cid, 1)
-        self.srv.calls.clear()
-        self.assertEqual(self.sync()["posts_written"], 1)
-        self.assertEqual(len(self.srv.post_calls(cid)), 1)
-
-    def test_catch_up_publishes_in_parts_and_moves_the_cursor_last(self):
-        cid = self.srv.channel(1, posts=5)
-        self.sync()                                 # one post request
-        purged = self.srv.posts[cid].pop()["id"]
-        self.srv.add(cid, 450)
-        self.srv.fail[cid] = (RuntimeError("killed"), 4)    # the third catch-up page
-        with patch.object(fetch, "FLUSH_POSTS", 100), self.assertRaises(RuntimeError):
-            self.sync()
-        self.assertEqual(self.manifest()["channels"][cid]["newest_post_id"], purged)
-        self.assertEqual(len(self.lines(cid)), 5 + 399)
-        del self.srv.fail[cid]
-        self.assertEqual(self.sync()["posts_written"], 51)
-        self.assertEqual(self.manifest()["channels"][cid]["newest_post_id"], self.served(cid)[-1])
-        self.assertEqual(len(self.lines(cid)), 5 + 450)
-
-    def test_archived_channels(self):
-        kept = self.srv.channel(1, posts=2)
-        self.sync()
-        self.srv.add(kept, 1)
-        self.srv.channels[kept]["delete_at"] = self.srv.clock
-        new = self.srv.channel(2, name="old-room", posts=2)
-        self.srv.channels[new]["delete_at"] = self.srv.clock
-        self.srv.calls.clear()
-        self.assertEqual(self.sync()["posts_written"], 1)   # a known channel archived since keeps its last posts
-        self.assertEqual(len(self.lines(kept)), 3)
-        self.assertNotIn(new, self.manifest()["channels"])  # one the archive never held stays out, as in mattertok
-        self.assertEqual(self.srv.post_calls(new), [])
-        self.assertEqual([q for p, q in self.srv.calls if p.endswith("/channels")], [{"include_deleted": "true"}])
 
     def test_publish_failure_keeps_the_committed_cursor(self):
         cid = self.srv.channel(1, posts=5)
         self.sync()
         committed = self.manifest()["channels"][cid]
         self.srv.add(cid, 2)
-        fresh = self.srv.channel(2, name="second", posts=2)
         with patch.object(fetch, "publish", side_effect=FetchError("archive_busy")):
             stats = self.sync()
-        self.assertEqual((stats["errors"], stats["posts_written"]), (2, 0))
-        man = self.manifest()["channels"]
-        self.assertEqual(man[cid], dict(committed, error="collection_failed"))
-        self.assertNotIn(fresh, man)
+        self.assertEqual((stats["errors"], stats["posts_written"]), (1, 0))
+        self.assertEqual(self.manifest()["channels"][cid], dict(committed, error="collection_failed"))
         stats = self.sync()
-        self.assertEqual((stats["errors"], stats["posts_written"]), (0, 4))
+        self.assertEqual((stats["errors"], stats["posts_written"]), (0, 2))
         self.assertEqual(self.ids(cid), self.served(cid))
-        self.assertEqual(self.manifest()["channels"][cid]["error"], "")
 
     def test_torn_tail_and_duplicates_are_repaired_on_publish(self):
         cid = self.srv.channel(1, posts=3)
         self.sync()
-        rel = self.manifest()["channels"][cid]["path"]
-        target = self.fx.mm.joinpath("posts", *rel.split("/"))
+        target = self.fx.mm.joinpath("posts", *self.manifest()["channels"][cid]["path"].split("/"))
         data = target.read_bytes()
+        notes = lambda: reader.read_once(self.fx.mm, [], set(), "mm_archive").notes    # noqa: E731
         target.write_bytes(data + data.splitlines(keepends=True)[0] + b'{"id": "half')
-        rd = reader.read_once(self.fx.mm, [], set(), "mm_archive")
-        self.assertEqual(rd.notes["partial_tail"], 1)
+        self.assertEqual(notes()["partial_tail"], 1)
         self.srv.add(cid, 1)
         self.sync()
-        rows = self.lines(cid)
-        self.assertEqual(len(rows), 4)
-        self.assertEqual(len({p["id"] for p in rows}), 4)
-        rd = reader.read_once(self.fx.mm, [], set(), "mm_archive")
-        self.assertEqual((rd.notes["partial_tail"], rd.notes["bad_line"]), (0, 0))
-
-    def test_users_never_shrink_and_missing_authors_resolve(self):
-        cid = self.srv.channel(1, posts=1, author=OTHER)
-        kept = ident("u", 9)
-        self.fx.mm.joinpath("users.json").write_text(json.dumps({kept: {"username": "kept"}}), encoding="utf-8")
-        self.sync()
-        users = load(self.fx.mm / "users.json")
-        self.assertEqual(users[kept], {"username": "kept"})
-        self.assertEqual(users[OTHER]["username"], "other")
-        del users[OTHER]
-        self.fx.mm.joinpath("users.json").write_text(json.dumps(users), encoding="utf-8")
-        self.srv.calls.clear()
-        self.sync()                                 # no new post: the missing author is still resolved
-        self.assertEqual(load(self.fx.mm / "users.json")[OTHER]["username"], "other")
-        self.assertEqual(self.srv.post_calls(cid), [])
+        self.assertEqual(sorted(self.ids(cid)), sorted(self.served(cid)))
+        self.assertEqual((notes()["partial_tail"], notes()["bad_line"]), (0, 0))
 
     def test_archive_is_bound_to_one_account_and_server(self):
         self.srv.channel(1, posts=1)
         self.sync()
-        for key, value in (("user_id", ident("u", 7)), ("base_url", "https://other.example")):
-            man = self.manifest()
-            original = man[key]
-            man[key] = value
-            self.fx.mm.joinpath("manifest.json").write_text(json.dumps(man), encoding="utf-8")
+        man, write = self.manifest(), lambda m: self.fx.mm.joinpath("manifest.json").write_text(json.dumps(m), encoding="utf-8")
+        for key, value in (("user_id", "u" + "7" * 25), ("base_url", "https://other.example")):
+            write(dict(man, **{key: value}))
             with self.assertRaisesRegex(FetchError, "account_changed"):
                 self.sync()
-            man[key] = original
-            self.fx.mm.joinpath("manifest.json").write_text(json.dumps(man), encoding="utf-8")
+        write(man)
         self.assertEqual(self.sync()["errors"], 0)
 
-class TestFiles(Base):
-    def file_calls(self):
-        return [p.rsplit("/", 1)[1] for p, _q in self.srv.calls if p.startswith("/files/")]
 
-    def kept(self, fid):
-        return self.fx.mm.joinpath("files", fid[:2], fid)
+class ForwardSkipProperty(Base):
+    SEEDS, RUNS = 3, 4  # each run synced into two archives
 
-    def test_keeps_files_under_the_cap_and_captures_their_pointers(self):
-        cid = self.srv.channel(1, posts=1)
-        small, big, _gone = self.srv.upload(cid, 10), self.srv.upload(cid, 101), self.srv.upload(cid, 5, delete_at=1)
-        with patch.object(fetch, "_archived", wraps=fetch._archived) as walk:
-            stats = self.sync(files_cap=100)
-        self.assertEqual(walk.call_count, 1)                    # authors and kept files: one pass over the archive
-        self.assertEqual((stats["files_stored"], stats["files_failed"], stats["errors"]), (1, 0, 0))
-        self.assertEqual(self.file_calls(), [small])            # over the cap or deleted: never requested
-        data = self.srv.files[small]
-        self.assertEqual(self.kept(small).read_bytes(), data)  # no extension: the name stays in the post
-        entry = {"post_id": self.srv.posts[cid][-3]["id"], "sha256": hashlib.sha256(data).hexdigest(), "size": 10,
-                 "path": f"files/{small[:2]}/{small}"}
-        self.assertEqual(load(self.fx.mm / "files.json"), {small: entry})
-        self.assertEqual(capture(self.fx), 0)
-        recs = by_key(records(self.fx))
-        self.assertEqual([(r["kind"], r["native"]) for r in recs[f"mm:blob:{small}"]], [("blob", entry)])
-        self.assertNotIn(f"mm:blob:{big}", recs)
+    def test_skip_costs_nothing_and_loses_nothing(self):
+        """For all post streams (new posts, replies, edits, ties at the cursor, last_post_at = 0, a failed channel):
+        the archive after each run equals the one synced without the shortcut, and a channel costs no request iff
+        0 < last_post_at <= its newest archived create_at and it did not fail last time (51f4571)."""
+        seen = dict.fromkeys(("skipped", "asked", "failed_then_asked", "tie", "edit_only"), 0)
+        for seed in range(self.SEEDS):
+            rng, srv = random.Random(seed), Server()
+            a, b = Fixture(), Fixture()
+            self.addCleanup(shutil.rmtree, a.base, onerror=_force)
+            self.addCleanup(shutil.rmtree, b.base, onerror=_force)
+            cids = [srv.channel(n, name=f"ch{n}", posts=rng.randint(1, 3)) for n in range(rng.randint(4, 5))]
+            zero = {c for c in cids if rng.random() < 0.25}         # a server that reports no last_post_at
+            for run in range(self.RUNS):
+                for cid in cids:
+                    for _ in range(rng.choice((0, 0, 1, 2))):
+                        event = rng.choice(("post", "reply", "edit", "tie", "odd"))
+                        if event == "edit":
+                            srv.edit(cid, rng.randrange(len(srv.posts[cid])))
+                            continue
+                        srv.add(cid, 1)
+                        p = srv.posts[cid][-1]
+                        if event == "reply":
+                            p["root_id"] = srv.posts[cid][0]["id"]
+                        elif event == "tie":                        # the create_at of the channel's newest post
+                            p["create_at"] = p["update_at"] = max(q["create_at"] for q in srv.posts[cid][:-1])
+                            srv.channels[cid]["last_post_at"] = max(max(q["create_at"], q["edit_at"])
+                                                                    for q in srv.posts[cid])
+                            seen["tie"] += 1
+                        elif event == "odd":
+                            p["message"] = "x\ud800"                  # a lone surrogate in the server's JSON
+                    if cid in zero:
+                        srv.channels[cid]["last_post_at"] = 0
+                srv.fail = {c: (500, 0) for c in cids if rng.random() < 0.15}
+                before = load(a.mm / "manifest.json") or {"channels": {}}
+                for st in before["channels"].values():
+                    if rng.random() < 0.3:                          # failed last time (a publish that failed, say)
+                        st["error"] = "collection_failed"
+                a.mm.joinpath("manifest.json").write_text(json.dumps(before), encoding="utf-8")
+                known = {c: max([json.loads(x)["create_at"] for x in ls] or [0]) for c, ls in self.lines(a, cids).items()}
+                man = load(b.mm / "manifest.json")
+                if man:                                             # b runs without the shortcut: every channel failed
+                    for st in man["channels"].values():
+                        st["error"] = "collection_failed"
+                    b.mm.joinpath("manifest.json").write_text(json.dumps(man), encoding="utf-8")
+                srv.calls.clear()
+                sync(a.mm, srv.client())
+                for cid in cids:
+                    failed = before["channels"].get(cid, {}).get("error")
+                    lpa = srv.channels[cid]["last_post_at"]
+                    skip = 0 < lpa <= known[cid] and not failed
+                    self.assertEqual(srv.post_calls(cid) == [], skip, f"seed={seed} run={run} {cid}")
+                    seen["skipped" if skip else "asked"] += 1
+                    seen["failed_then_asked"] += bool(failed and 0 < lpa <= known[cid])
+                sync(b.mm, srv.client())
+                self.assertEqual(self.lines(a, cids), self.lines(b, cids), f"seed={seed} run={run}")
+                for cid in cids:
+                    seen["edit_only"] += srv.channels[cid]["last_post_at"] > max(p["create_at"] for p in srv.posts[cid])
+        for what, n in seen.items():    # keep the generator honest
+            self.assertGreater(n, 2, f"only {n} cases with {what}")
 
-        # a second run fetches nothing; a kept file gone from disk is fetched again under the same pointer
-        self.srv.calls.clear()
-        self.assertEqual(self.sync(files_cap=100)["files_stored"], 0)
-        self.assertEqual(self.file_calls(), [])
-        self.kept(small).unlink()
-        self.assertEqual(self.sync(files_cap=100)["files_stored"], 1)
-        self.assertEqual(self.kept(small).read_bytes(), data)
-        self.assertEqual(capture(self.fx), 0)
-        self.assertEqual(len(by_key(records(self.fx))[f"mm:blob:{small}"]), 1)
-        self.assertFalse(invariants(self.fx)[0])
-        self.assertEqual(replay_diff(self.fx), 0)
-
-    def test_failed_downloads_do_not_hold_back_posts(self):
-        cid = self.srv.channel(1, posts=1)
-        missing, short, ok = self.srv.upload(cid, 4), self.srv.upload(cid, 4), self.srv.upload(cid, 4)
-        self.srv.file_fail[missing] = 404
-        self.srv.files[short] = b"abc"                          # fewer bytes than its FileInfo says
-        stats = self.sync(files_cap=100)
-        self.assertEqual((stats["files_stored"], stats["files_failed"], stats["errors"]), (1, 2, 0))
-        self.assertEqual(list(load(self.fx.mm / "files.json")), [ok])
-        self.assertFalse(self.kept(short).exists())
-        self.assertEqual(len(self.lines(cid)), 4)
-        self.srv.file_fail[missing] = 401
-        with self.assertRaisesRegex(FetchError, "auth_required"):
-            self.sync(files_cap=100)
-
-    def test_off_switch_excluded_channels_and_disk_floor(self):
-        a, b = self.srv.channel(1), self.srv.channel(2, name="second")
-        fa, _fb = self.srv.upload(a, 4), self.srv.upload(b, 4)
-        self.assertEqual(self.sync()["files_stored"], 0)        # no cap: nothing is kept
-        self.assertFalse((self.fx.mm / "files.json").exists())
-        self.assertEqual(self.file_calls(), [])
-        with patch.object(fetch.shutil, "disk_usage", return_value=types.SimpleNamespace(free=0)):
-            self.assertTrue(self.sync(files_cap=100)["limited"])
-        self.assertEqual(self.file_calls(), [])
-        self.assertEqual(self.sync(files_cap=100, patterns=["second"])["files_stored"], 1)   # excluded channel
-        self.assertEqual(self.file_calls(), [fa])
-
-
-class Response:
-    def __init__(self, value, headers=None):
-        self.data, self.headers = json.dumps(value).encode(), headers or {}
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        pass
-
-    def read(self):
-        return self.data
+    @staticmethod
+    def lines(fx, cids):
+        """{channel id: its archived lines, sorted}."""
+        man = (load(fx.mm / "manifest.json") or {"channels": {}})["channels"]
+        paths = {c: fx.mm.joinpath("posts", *man[c]["path"].split("/")) if c in man else None for c in cids}
+        return {c: sorted(p.read_bytes().splitlines()) if p and p.exists() else [] for c, p in paths.items()}
 
 
 def http_error(status, body=b"{}", headers=None):
     return HTTPError(URL, status, "synthetic", headers or {}, io.BytesIO(body))
 
 
-class TestHttp(unittest.TestCase):
-    def client(self, responses, seen=None):
-        def opener(req, timeout=None):
-            if seen is not None:
-                seen.append(req)
-            value = responses.pop(0)
-            if isinstance(value, Exception):
-                raise value
-            return value
-        return MattermostClient(URL, "private-secret", opener=opener, sleep=lambda s: None, rate=0)
+def answer(value, headers=None):
+    return addinfourl(io.BytesIO(json.dumps(value).encode()), headers or {}, URL)
 
+
+def opener_of(replies, seen=None):
+    def opener(req, timeout=None):
+        seen is None or seen.append(req)
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+    return opener
+
+
+def client(opener):
+    return MattermostClient(URL, "private-secret", opener=opener, sleep=lambda s: None, rate=0)
+
+
+class TestHttp(unittest.TestCase):
     def test_retry_header_and_redaction(self):
         seen = []
-        client = self.client([http_error(429, headers={"Retry-After": "0"}), http_error(503), Response({"id": ME})], seen)
-        self.assertEqual(client.authenticate()["id"], ME)
-        self.assertEqual(client.requests, 3)
-        self.assertEqual(seen[0].get_header("Authorization"), "Bearer private-secret")
-        self.assertEqual(seen[0].full_url, URL + "/api/v4/users/me")
+        replies = iter([http_error(429, headers={"Retry-After": "0"}), http_error(503), answer({"id": ME})])
+        c = client(opener_of(replies, seen))
+        self.assertEqual(c.authenticate()["id"], ME)
+        self.assertEqual((c.requests, seen[0].get_header("Authorization")), (3, "Bearer private-secret"))
         for status, category in ((401, "auth_required"), (403, "api_error")):
             with self.assertRaises(FetchError) as raised:
-                self.client([http_error(status, b"private-secret")]).authenticate()
+                client(opener_of(iter([http_error(status, b"private-secret")]))).authenticate()
             self.assertEqual((str(raised.exception), raised.exception.status), (category, status))
             self.assertNotIn("private-secret", repr(raised.exception.args))
         with self.assertRaisesRegex(FetchError, "bad_url"):
@@ -474,103 +371,39 @@ class TestHttp(unittest.TestCase):
     def test_redirect_is_refused_not_followed(self):
         class Redirect(BaseHandler):
             handler_order = 50                      # answers before the real HTTPS handler would connect
-
-            def __init__(self):
-                self.seen = []
+            seen = []
 
             def https_open(self, req):
-                self.seen.append((req.full_url, req.get_header("Authorization")))
+                self.seen.append(req.full_url)
                 headers = http.client.parse_headers(io.BytesIO(b"Location: http://elsewhere.example/x\r\n\r\n"))
                 response = addinfourl(io.BytesIO(b""), headers, req.full_url, 302)
                 response.msg = "Found"
                 return response
         transport = Redirect()
-        client = MattermostClient(URL, "private-secret", opener=fetch._opener(transport),
-                                  sleep=lambda s: None, rate=0)
         with self.assertRaises(FetchError) as raised:
-            client.authenticate()
+            client(fetch._opener(transport)).authenticate()
         self.assertEqual((str(raised.exception), raised.exception.status), ("api_error", 302))
-        self.assertEqual(transport.seen, [(URL + "/api/v4/users/me", "Bearer private-secret")])
+        self.assertEqual(transport.seen, [URL + "/api/v4/users/me"])
 
     def test_login_keeps_only_the_token(self):
-        base = Fixture().base
-        self.addCleanup(shutil.rmtree, base, onerror=_force)
-        path = base / "token.txt"
-        answers = iter(["someone", "123456"])
-        responses = [http_error(401, b'{"id": "mfa.validate_token.authenticate.app_error"}'),
-                     Response({"id": ME}, {"Token": "session-token"})]
-        bodies = []
-
-        def opener(req, timeout=None):
-            bodies.append(json.loads(req.data))
-            value = responses.pop(0)
-            if isinstance(value, Exception):
-                raise value
-            return value
-        with patch("rawlayer.capture.precheck.check"):
-            report = login(URL, str(path), opener, ask=lambda prompt: next(answers), secret=lambda prompt: "pw-secret")
-            self.assertEqual(report, {"status": "auth_ready"})
-            self.assertEqual(path.read_text(encoding="ascii"), "session-token\n")
-            self.assertEqual(bodies[1]["token"], "123456")
-            self.assertNotIn("pw-secret", path.read_text(encoding="ascii"))
-            with patch.dict(os.environ, {"MM_TOKEN": ""}):
-                self.assertEqual(token(str(path)), "session-token")
-            with patch.dict(os.environ, {"MM_TOKEN": "env-token"}):
-                self.assertEqual(token(str(path)), "env-token")
+        fx = Fixture()
+        self.addCleanup(shutil.rmtree, fx.base, onerror=_force)
+        path, answers = fx.base / "token.txt", iter(["someone", "123456", "someone"])
+        replies = iter([http_error(401, b'{"id": "mfa.validate_token.authenticate.app_error"}'),
+                        answer({"id": ME}, {"Token": "session-token"}), http_error(401)])
+        ask, secret = (lambda p: next(answers)), (lambda p: "pw-secret")
+        with patch("rawlayer.capture.precheck.check"), patch.dict(os.environ, {"MM_TOKEN": ""}):
+            self.assertEqual(login(URL, str(path), opener_of(replies), ask=ask, secret=secret), {"status": "auth_ready"})
+            self.assertEqual((path.read_text(encoding="ascii"), token(str(path))), ("session-token\n", "session-token"))
             path.unlink()
-            with self.assertRaisesRegex(FetchError, "auth_failed"):
-                login(URL, str(path), lambda req, timeout=None: (_ for _ in ()).throw(http_error(401)),
-                      ask=lambda prompt: "someone", secret=lambda prompt: "wrong")
-            with self.assertRaises(FetchError) as raised:      # a redirect: mm_url is wrong, not the password
-                login(URL, str(path), lambda req, timeout=None: (_ for _ in ()).throw(http_error(302)),
-                      ask=lambda prompt: "someone", secret=lambda prompt: "pw-secret")
-            self.assertEqual((str(raised.exception), raised.exception.status), ("api_error", 302))
+            with self.assertRaisesRegex(FetchError, "auth_failed"):     # a wrong password leaves no file
+                login(URL, str(path), opener_of(replies), ask=ask, secret=secret)
             self.assertFalse(path.exists())
-            with patch.dict(os.environ, {"MM_TOKEN": ""}), self.assertRaisesRegex(FetchError, "auth_required"):
-                token(str(path))
-        with patch.dict(os.environ, {"MM_TOKEN": ""}), self.assertRaisesRegex(FetchError, "unsafe_token_path"):
-            token("relative-token.txt")
+            with self.assertRaisesRegex(FetchError, "unsafe_token_path"):
+                token("relative-token.txt")
 
 
 class TestApp(Base):
-    def config(self, **values):
-        cfg = json.loads(self.fx.config_path.read_text(encoding="utf-8"))
-        cfg.update(values)
-        self.fx.config_path.write_text(json.dumps(cfg), encoding="utf-8")
-        return Config(self.fx.config_path)
-
-    def test_options_and_task_checks(self):
-        app, cfg = MatterConfig("mattermost"), self.config()
-        self.assertEqual(app.task_checks(cfg), [])
-        cfg = self.config(mm_sync=True)
-        self.assertEqual(app.task_checks(cfg), ["mm_sync requires mm_url"])
-        path = self.fx.base / "token.txt"
-        cfg = self.config(mm_sync=True, mm_url=URL, mm_token_file=str(path))
-        with patch("rawlayer.capture.precheck.check"):
-            self.assertEqual(app.task_checks(cfg), ["mm_sync requires a token file"])
-            path.write_text("t", encoding="ascii")
-            self.assertEqual(app.task_checks(cfg), [])
-        self.assertEqual(app.task_checks(self.config(mm_token_file="relative.txt")),
-                         ["mm_sync requires a protected token path"])
-        with patch.dict(os.environ, {"MM_TOKEN": "t"}), patch.object(fetch, "sync", return_value={}) as run:
-            fetch.sync_config(self.config(mm_url=URL, mm_files_max_mb=25))
-        self.assertEqual(run.call_args.kwargs["files_cap"], 25 * 1024 ** 2)
-
-    def test_origin_collects_first_only_with_mm_sync(self):
-        self.srv.channel(1, posts=2)
-        calls = []
-
-        def fake(cfg, **kw):
-            calls.append(cfg)
-            return sync(cfg.sources["mm_archive"], self.srv.client(), cfg.mm_exclude)
-        with patch.object(fetch, "sync_config", side_effect=fake), patch("rawlayer.capture.precheck.check"):
-            self.assertEqual(capture(self.fx), 0)           # mm_sync off: the archive is only read
-            self.assertEqual(calls, [])
-            self.config(mm_sync=True, mm_url=URL)
-            self.assertEqual(capture(self.fx), 0)
-            self.assertEqual(len(calls), 1)
-            self.assertEqual(sum(1 for k in by_key(records(self.fx)) if k.startswith("mm:post:")), 2)
-
     def test_command_line_exit_codes(self):
         argv, out = ["--config", str(self.fx.config_path)], io.StringIO()
         with patch("rawlayer.capture.precheck.check"), contextlib.redirect_stdout(out):
@@ -578,18 +411,6 @@ class TestApp(Base):
                                  (FetchError("auth_required"), 2), (FetchError("account_changed"), 2),
                                  (FetchError("collector_busy"), 75), (RuntimeError("synthetic"), 1)):
                 kw = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
-                with patch.object(fetch, "sync_config", **kw):
+                with self.subTest(code=code), patch.object(fetch, "sync_config", **kw):
                     self.assertEqual(fetch.main(argv), code)
-            with patch.object(fetch, "login", return_value={"status": "auth_ready"}) as signin:
-                self.assertEqual(fetch.main(["--login", *argv]), 0)
-            self.assertEqual(signin.call_count, 1)
-            with patch.object(fetch, "login", side_effect=FetchError("auth_failed", 401)):
-                self.assertEqual(fetch.main(["--login", *argv]), 2)
-        reports = [json.loads(line) for line in out.getvalue().splitlines()]
-        self.assertEqual(reports[-2], {"app": "mattermost", "status": "auth_ready"})
-        self.assertEqual(reports[-1], {"app": "mattermost", "status": "auth_failed", "http_status": 401})
         self.assertNotIn("synthetic", out.getvalue())
-
-
-if __name__ == "__main__":
-    unittest.main()

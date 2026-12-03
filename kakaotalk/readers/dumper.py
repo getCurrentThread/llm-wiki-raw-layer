@@ -51,12 +51,11 @@ def make_row_native(cols, row, base, defaults):
     return out
 
 
-def iter_room_obs(con, chat_id, base_for, notes, asof_s, names=None, counts=None):
+def iter_room_obs(con, chat_id, base_for, notes, asof_s, counts, names=None):
     """Yield schema + row observations of one room DB. `base_for(schema_key)` returns the rev-1 column
     names (or None). `names`, when given ({str(authorId): account display name}, from the client's user
-    database), labels each message's sender. `counts`, when given (table_counts of the same frozen
-    connection), is each table's expected row count; otherwise COUNT(*) runs just before the table's rows
-    are read. Raises ContainerError('count_mismatch', ...) when the rows read disagree with it."""
+    database), labels each message's sender. `counts` (table_counts of the same frozen connection) is each
+    table's expected row count. Raises ContainerError('count_mismatch', ...) when the rows read disagree with it."""
     tables = list_tables(con)
     infos = {}
     for t in tables:
@@ -77,7 +76,7 @@ def iter_room_obs(con, chat_id, base_for, notes, asof_s, names=None, counts=None
         defaults = {name: d for _cid, name, _ty, _nn, d, _p in info}
         base = base_for(f"kakao:{chat_id}@{t}")
         base = set(base) if base is not None else None
-        expected = counts[t] if counts is not None else con.execute(f"SELECT COUNT(*) FROM {qi(t)}").fetchone()[0]
+        expected = counts[t]
         cur = con.execute(f"SELECT * FROM {qi(t)} ORDER BY " + ", ".join(qi(c) for c in pk))
         cols = [d[0] for d in cur.description]
         idx = [cols.index(c) for c in pk]

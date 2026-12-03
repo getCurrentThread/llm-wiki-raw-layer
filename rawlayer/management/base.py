@@ -17,9 +17,6 @@ class BaseCommand:
     app = None
     config = False
 
-    def __init__(self, name):
-        self.name = name
-
     def run(self, app, argv):
         raise NotImplementedError
 
@@ -32,6 +29,9 @@ def default_config(app):
 
 
 def has_option(argv, option):
+    """`option` (or option=VALUE) among argv's options, those before a "--" (every argument after it is
+    positional)."""
+    argv = argv[:argv.index("--")] if "--" in argv else argv
     return any(a == option or a.startswith(option + "=") for a in argv)
 
 

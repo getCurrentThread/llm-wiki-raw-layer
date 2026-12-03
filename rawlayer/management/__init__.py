@@ -32,11 +32,11 @@ def core_commands():
             if n.endswith(".py") and not n.startswith("_") and n[:-3].isidentifier()}
 
 
-def load(name, module):
+def load(module):
     cls = getattr(importlib.import_module(module), "Command", None)
     if not (isinstance(cls, type) and issubclass(cls, BaseCommand)):
         raise registry.RegistryError(f"{module} defines no Command")
-    return cls(name)
+    return cls()
 
 
 def _err(msg, rc=2, argv=()):
@@ -52,13 +52,13 @@ def usage(topic=None):
     if topic is not None:
         if topic not in core:
             return None
-        c = load(topic, core[topic])
+        c = load(core[topic])
         app = {"required": " <app>", "optional": " [<app>]"}.get(c.app, "")
         return f"manage.py {topic}{app} {c.args}".rstrip() + f"\n  {c.help}"
     lines = [__doc__.split("\n\n")[0], "", "commands:"]
     for name, mod in core.items():
         try:
-            c = load(name, mod)
+            c = load(mod)
             lines.append(f"  {name:<13} {c.help}")
         except Exception as e:  # noqa: BLE001 -- a help listing never fails on one command
             lines.append(f"  {name:<13} (does not load: error {type(e).__name__})")
@@ -83,7 +83,7 @@ def main(argv=None):
         core = core_commands()
         if name not in core:
             return _err(f"unknown command {name!r} (manage.py help)", argv=rest)
-        cmd = load(name, core[name])
+        cmd = load(core[name])
     except registry.RegistryError as e:
         return _err(str(e), 1, rest)
     except Exception as e:  # noqa: BLE001 -- a command module that does not import
@@ -111,6 +111,3 @@ def main(argv=None):
             # before the user's arguments: a "--" among them ends the options
             rest = ["--config", str(default_config(app))] + rest        # argv is text
     return cmd.run(app, rest)
-
-
-__all__ = ["BaseCommand", "main", "usage", "core_commands", "load", "default_config"]

@@ -68,10 +68,13 @@ class OriginRun:
         self.guard_prev = 0
         self.guard_obs = 0
         # keys a settled container of this run recorded: one record per key per run.
-        # shortcut: a key read under two containers at once, with different values, still gets one rev per run
-        # (the containers take turns), and a key that moves unchanged is first marked absent, then put again; no
-        # app's reader yields either today (keys embed their container, or the fetch step refuses a duplicate id).
-        # Track every observed key per run if a source ever can.
+        # shortcut: a key is assumed to stay under one container. One read under two with different values exits 75
+        # once (dup_key), then 0 while every run appends a rev (the containers take turns). One that moves unchanged
+        # is not recorded and its head keeps the old container: while that is still read, a plain origin calls the
+        # key vanished (exit 3 every run) and a two-phase one makes it pending, then absent and put again; once it is
+        # gone, nothing reports the key missing, so its deletion is hidden. No app's reader yields either today (keys
+        # embed their container, the fetch step refuses a duplicate id, or the origin is diffed whole instead:
+        # MultiVersionMixin); track every observed key per run, with its container, if a source ever can.
         self.recorded = set()
         # At genesis no key can sit under another container, so skip the per-key fallback lookup.
         self.origin_has_heads = ctx.state.execute(
@@ -350,9 +353,6 @@ class OriginRead:
         if (self.origin, ob.key) in self.denylist:
             self.notes["denied"] += 1
             return
-        self.observe(ob, sid)
-
-    def observe(self, ob, sid):
         try:
             h = canon.record_h(ob.native, ob.derived)
         except (ValueError, TypeError):

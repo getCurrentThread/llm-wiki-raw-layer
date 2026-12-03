@@ -1,10 +1,14 @@
 # -*- coding: utf-8 -*-
-"""The search index driver (rawlayer.search.index) on the toy index, built from a real three-round toy ledger:
-reports, incremental catch-up == full rebuild, ledger reset / genesis redone / a non-capture manifest (rebuilds),
-mid-commit (stops, then resumes), defects (stop with exit 1, roll back), crashes and a killed catch-up (hot journal),
-the version gate, the stale envelope, the writer lock, several indexes in one project (index --source all, one
-failing does not stop the other), and the edges of a missing index and a data root outside the data parent; then
-the query half every app shares (driver.SearchDriver): group rows and their labels, and the --context window."""
+"""The search index driver (rawlayer.search.index) and the query half every app shares (driver.SearchDriver, the
+output forms, search all) on the toy index: a three-round toy ledger for the reports, rebuild triggers, damaged and
+crashed catch-ups and busy exits; then properties over generated toy corpora (folded by the toy applier in memory, or
+indexed from a written ledger), envelopes and command lines."""
+import contextlib
+import copy
+import datetime as _dt
+import gzip
+import io
+import itertools
 import json
 import shutil
 import sqlite3
@@ -13,31 +17,33 @@ import sys
 import tempfile
 import types
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
 from rawlayer.capture import fsio
-from rawlayer.search import driver as drv, index
+from rawlayer.management.commands import search as search_cmd
+from rawlayer.search import driver as drv, fts, index
+from tests.core import appfix as h
 from tests.core import toyfix as T
 from tests.core.toyapp import search as toy
-from tests.core.toyapp2 import search as toy2
 from tests.core.toyfix import item, run_search
 
-COLS = "key, origin, rev, seq, held, v, ng"
+COLS = "id, key, origin, rev, seq, held, ts_ms, ts, message, ng"
+D = toy.DRIVER
+PARSER = drv._parser({"toy": toy})
 
 
-def ipath(data_root, name="toy"):
-    return Path(data_root) / "index" / (name + ".sqlite")
+def ipath(data_root):
+    return Path(data_root) / "index" / "toy.sqlite"
 
 
-def dump(data_root, name="toy"):
+def dump(data_root):
     """Everything the index derives from the ledger (row ids and build timestamps excluded)."""
-    con = sqlite3.connect(fsio.ro_uri(ipath(data_root, name), immutable=False), uri=True)
+    con = sqlite3.connect(fsio.ro_uri(ipath(data_root), immutable=False), uri=True)
     try:
-        out = {"item": sorted(con.execute(f"SELECT {COLS} FROM item").fetchall())}
-        for t in ("facet", "counts"):
-            out[t] = sorted(con.execute(f"SELECT * FROM {t}").fetchall())
-        meta = dict(con.execute("SELECT k, v FROM meta").fetchall())
+        out = {t: sorted(con.execute(f"SELECT {COLS if t == 'item' else '*'} FROM {t}")) for t in ("item", "facet", "counts")}
+        meta = dict(con.execute("SELECT k, v FROM meta"))
         out["head"] = (meta["head_seq"], meta["head_sha256"], meta["head_run"])
         return out
     finally:
@@ -45,18 +51,57 @@ def dump(data_root, name="toy"):
 
 
 def fts_ok(data_root):
-    con = sqlite3.connect(ipath(data_root))
-    try:
-        con.execute("INSERT INTO item_fts(item_fts, rank) VALUES('integrity-check', 1)")
-        return True
-    except sqlite3.DatabaseError:
-        return False
-    finally:
-        con.close()
+    with contextlib.closing(sqlite3.connect(ipath(data_root))) as con:
+        try:
+            con.execute("INSERT INTO item_fts(item_fts, rank) VALUES('integrity-check', 1)")
+            return True
+        except sqlite3.DatabaseError:
+            return False
 
 
-def search(cfg, *args, source="toy"):
-    rc, out, err = run_search("search", source, "--config", cfg, "--json", *args)
+def args(*argv):
+    """A parsed toy search command line (what run() hands the driver's queries)."""
+    return PARSER.parse_args(["search", "toy", "--config", "-", *argv])
+
+
+def rec(key, rev, op="put", v="", ts=T.T0, origin="toy_a"):
+    return {"origin": origin, "key": key, "rev": rev, "op": op, "kind": "item", "ts_ms": ts, "native": {"v": v}}
+
+
+def corpus(recs):
+    """An in-memory toy index of these records, as a full build folds them, opened as a search opens one."""
+    con = sqlite3.connect(":memory:")
+    con.executescript(index.META_DDL)
+    toy.SPEC.create_tables(con)
+    app = toy.SPEC.applier(con, True)
+    for r in recs:
+        app.record(r, 1)
+    app.end_manifest(1)
+    app.finish()
+    con.execute("INSERT INTO item_fts(item_fts) VALUES('rebuild')")
+    con.row_factory = sqlite3.Row
+    fts.register_functions(con)
+    return con
+
+
+def write_manifest(data_root, seq, recs, run=None):
+    """A committed manifest number seq holding recs (one segment per origin), as capture writes it."""
+    raw = Path(data_root) / "raw"
+    run = run or f"{1_700_000_000_000 + seq}-abcd"
+    segs = []
+    for origin in sorted({r["origin"] for r in recs}):
+        rel = f"ledger/{origin}/2026/seg-{seq:08d}-{origin}-000.jsonl.gz"
+        mine = [json.dumps(r, ensure_ascii=False) + "\n" for r in recs if r["origin"] == origin]
+        (raw / rel).parent.mkdir(parents=True, exist_ok=True)
+        (raw / rel).write_bytes(gzip.compress("".join(mine).encode()))
+        segs.append({"path": rel, "origin": origin, "records": len(mine)})
+    (raw / "manifests").mkdir(parents=True, exist_ok=True)
+    T.write_json(raw / "manifests" / f"{seq:08d}-{run}.json",
+                 {"v": 1, "type": "capture", "seq": seq, "run": run, "segments": segs})
+
+
+def search(cfg, *args):
+    rc, out, err = run_search("search", "toy", "--config", cfg, "--json", *args)
     if rc != 0:
         raise AssertionError(f"rc={rc} err={err}")
     return json.loads(out)
@@ -64,9 +109,8 @@ def search(cfg, *args, source="toy"):
 
 def manifest_path(data_root, seq):
     d = Path(data_root) / "raw" / "manifests"
-    names = [n for n in T.names(d) if n.startswith(f"{seq:08d}-") and n.endswith(".json")]
-    assert len(names) == 1, names
-    return d / names[0]
+    (name,) = [n for n in T.names(d) if n.startswith(f"{seq:08d}-") and n.endswith(".json")]
+    return d / name
 
 
 def segments(data_root, seq):
@@ -76,8 +120,7 @@ def segments(data_root, seq):
 
 
 class ToyRounds:
-    """Round 1: the standard inputs plus a non-string value (a:4). Round 2: a:2 edited, m:1 gets a new version,
-    b:5 goes missing (pending). Round 3: b:5 absent, m:3 moves to c1, a new container a/c3 (a:5)."""
+    """Round 1: the standard inputs plus a non-string value; 2: an edit, a new version, a missing b:5; 3: m:3 moves, a new container."""
 
     def __init__(self):
         self.fx = T.ToyFixture().standard()
@@ -87,21 +130,21 @@ class ToyRounds:
         self.rounds += 1
         fx, r = self.fx, self.rounds
         fx.a_put("c2", [item(3, "API 키 발급"), item(4, 7)])
+        thread = [item(1, "rapid 배포 준비"), item(1, "배포 완료"), item(2, "답글 하나")]
         if r >= 2:
             fx.a_put("c1", [item(1, "회의는 10월에 합니다"), item(2, "가나 나다 라마")])
-            fx.m_put("c1", [item(1, "rapid 배포 준비"), item(1, "배포 완료"), item(2, "답글 하나")])
+            fx.m_put("c1", thread)
             fx.b_put("r1", [item(i, f"b{i}") for i in range(1, 21) if i != 5])
         if r >= 3:
-            fx.m_put("c1", [item(1, "rapid 배포 준비"), item(1, "배포 완료"), item(2, "답글 하나"),
-                            item(3, "잡담 메시지")])
+            fx.m_put("c1", thread + [item(3, "잡담 메시지")])
             fx.m_put("c2", [])
             fx.a_put("c3", [item(5, "새 메시지 10월에")])
         return T.capture(fx)
 
 
 class Scenario(T.ToyCase):
-    """One three-round ledger, indexed incrementally after each round; tests that change anything work on clones."""
-    APPS = (T.TOY, T.TOY2)
+    """One three-round ledger, indexed after each round; tests that change anything work on clones."""
+    APPS = (T.TOY,)
     STANDARD = False
 
     @classmethod
@@ -113,26 +156,22 @@ class Scenario(T.ToyCase):
         cls.reports, cls.dumps = [], {}
         for rnd in (1, 2, 3):
             assert cls.sc.next_round() == 0
-            rc, out, err = run_search("index", "--config", cls.cfg, "--source", "toy", "--json")
+            rc, rep, err = cls.index(cls.cfg)
             assert rc == 0, err
-            cls.reports.append(json.loads(out)["toy"])
+            cls.reports.append(rep)
             cls.dumps[rnd] = dump(cls.dr)
 
     @classmethod
-    def clone(cls, src=None):
-        """A copy of a data root (ledger + index) with a config for it -> (config path, data root)."""
-        base = Path(tempfile.mkdtemp(prefix="rsx-", dir=T.TEST_PARENT))
+    def clone(cls):
+        """A copy of the data root (ledger + index) with a config for it -> (config path, data root)."""
+        base, cfg, dr = h.clone_data_root(cls.dr, T.TEST_PARENT)
         cls.addClassCleanup(T.force_rmtree, base)
-        dr = base / "data"
-        shutil.copytree(src or cls.dr, dr)
-        cfg = base / "config.json"
-        T.write_json(cfg, {"v": 1, "data_root": dr})
         return cfg, dr
 
-    def index(self, cfg, *extra, source="toy"):
-        rc, out, err = run_search("index", "--config", cfg, "--source", source, "--json", *extra)
-        rep = json.loads(out) if out.strip() else None
-        return rc, (rep[source] if rep and source != "all" else rep), err
+    @staticmethod
+    def index(cfg, *extra):
+        rc, out, err = run_search("index", "--config", cfg, "--source", "toy", "--json", *extra)
+        return rc, (json.loads(out)["toy"] if out.strip() else None), err
 
     def round2_index_with_ledger3(self):
         """A clone whose index stands at seq 2 while its ledger has seq 3."""
@@ -146,74 +185,29 @@ class Scenario(T.ToyCase):
 
 
 class TestBuild(Scenario):
-    def test_reports(self):
+    def test_reports_of_three_capture_rounds(self):
         r1, r2, r3 = self.reports
-        self.assertEqual((r1["action"], r1["reason"], r1["seq"], r1["ledger_seq"], r1["records"], r1["behind"]),
-                         ("rebuilt", "missing", 1, 1, 37, False))
-        self.assertEqual((r2["action"], r2["reason"], r2["seq"], r2["manifests"], r2["records"]),
-                         ("updated", None, 2, 1, 2))
-        self.assertEqual((r3["action"], r3["seq"], r3["records"], r3["bad_value"]), ("updated", 3, 3, 1))
-        self.assertTrue("rows" in r1 and "rows" not in r3)      # the row totals are a rebuild's: a scan of the table
-        rc, rep, _ = self.index(self.cfg)
-        self.assertEqual((rc, rep["action"], rep["manifests"]), (0, "current", 0))
-
-    def test_fold(self):
-        rows = {r[0]: r for r in self.dumps[3]["item"]}
-        self.assertEqual(rows["toy:toy_a:2"][1:6], ("toy_a", 2, 2, 1, "가나 나다 라마"))
-        self.assertEqual(rows["toy:toy_b:5"][1:6], ("toy_b", 2, 3, 0, "b5"))           # absent: kept, not held
-        self.assertEqual(rows["toy:toy_m:1"][1:6], ("toy_m", 2, 2, 1, "배포 완료"))
-        self.assertEqual(rows["toy:toy_m:3"][1:6], ("toy_m", 2, 3, 1, "잡담 메시지"))  # the move: a put
-        self.assertEqual(rows["toy:toy_a:4"][5], "")
-        self.assertEqual(self.dumps[3]["facet"], [("toy_a", 5), ("toy_b", 29), ("toy_m", 3)])
-
-    def test_search(self):
-        self.assertEqual(search(self.cfg, "10월")["keys"], ["toy:toy_a:1", "toy:toy_a:5"])
-        self.assertEqual(search(self.cfg, "가나다")["total"], 0)          # '가나 나다' is not '가나다'
-        self.assertEqual(search(self.cfg, "배포")["keys"], ["toy:toy_m:1"])
-        self.assertEqual(search(self.cfg, "b5")["total"], 0)
-        self.assertEqual(search(self.cfg, "b5", "--include-gone")["keys"], ["toy:toy_b:5"])
-        rc, out, _ = run_search("search", "toy", "--config", self.cfg, "10월")
-        self.assertEqual((rc, out.split()), (0, ["toy:toy_a:1", "toy:toy_a:5"]))
-
-    def test_incremental_equals_rebuild(self):
-        self.assertTrue(fts_ok(self.dr))
-        cfg, dr = self.clone()
-        rc, rep, _ = self.index(cfg, "--rebuild")
-        self.assertEqual((rc, rep["action"], rep["reason"], rep["seq"], rep["manifests"], rep["records"]),
-                         (0, "rebuilt", "requested", 3, 3, 42))
-        self.assertEqual(dump(dr), self.dumps[3])
-        self.assertTrue(fts_ok(dr))
-        for q in ("10월", "배포", "b5", "메시지", "api"):
-            self.assertEqual(search(cfg, q, "--include-gone"), search(self.cfg, q, "--include-gone"))
+        self.assertEqual([(r["action"], r["seq"]) for r in self.reports], [("rebuilt", 1), ("updated", 2), ("updated", 3)])
+        self.assertEqual((r1["reason"], r1["records"], r3["bad_value"]), ("missing", 37, 1))
+        self.assertEqual((self.index(self.cfg)[1]["action"], fts_ok(self.dr)), ("current", True))
 
 
 class TestLedgerChanges(Scenario):
-    def test_reset_shorter_ledger_rebuilds(self):
-        cfg, dr = self.clone()
+    def test_a_ledger_that_does_not_continue_the_index_rebuilds(self):
+        cfg, dr = self.clone()                                  # a shorter ledger
         manifest_path(dr, 3).unlink()
         rc, rep, _ = self.index(cfg)
         self.assertEqual((rc, rep["action"], rep["reason"], rep["seq"]), (0, "rebuilt", "ledger_reset", 2))
         self.assertEqual(dump(dr), self.dumps[2])
-
-    def test_genesis_redone_rebuilds(self):
-        sc = ToyRounds()
-        try:
-            self.assertEqual(sc.next_round(), 0)
-            self.assertEqual(self.index(sc.fx.config_path)[1]["reason"], "missing")
-            T.force_rmtree(sc.fx.data_root / "raw")
-            self.assertEqual(sc.next_round(), 0)                 # a new genesis from round-2 inputs
-            self.assertEqual(search(sc.fx.config_path, "가나")["index"],      # the same seq of another run
-                             {"seq": 1, "ledger_seq": 1, "stale": True})
-            rc, rep, _ = self.index(sc.fx.config_path)
-            self.assertEqual((rc, rep["action"], rep["reason"], rep["seq"], rep["rows"]),
-                             (0, "rebuilt", "ledger_reset", 1, 36))
-            rows = {r[0]: r for r in dump(sc.fx.data_root)["item"]}
-            self.assertEqual(rows["toy:toy_a:2"][2:6], (1, 1, 1, "가나 나다 라마"))
-        finally:
-            T.force_rmtree(sc.fx.base)
-
-    def test_non_capture_manifest_rebuilds(self):
-        cfg, dr = self.clone()
+        sc = ToyRounds()                                        # the genesis redone: the same seq of another run
+        self.addCleanup(T.force_rmtree, sc.fx.base)
+        self.assertEqual(sc.next_round(), 0)
+        self.assertEqual(self.index(sc.fx.config_path)[1]["reason"], "missing")
+        T.force_rmtree(sc.fx.data_root / "raw")
+        self.assertEqual(sc.next_round(), 0)
+        rc, rep, _ = self.index(sc.fx.config_path)
+        self.assertEqual((rc, rep["action"], rep["reason"], rep["seq"]), (0, "rebuilt", "ledger_reset", 1))
+        cfg, dr = self.clone()                                  # a manifest that is not a capture
         with (dr / "raw" / "manifests" / "00000004-1700000000000-abcd.json").open("w", encoding="ascii") as fh:
             json.dump({"v": 1, "type": "purge", "seq": 4, "run": "1700000000000-abcd", "segments": []}, fh)
         rc, rep, _ = self.index(cfg)
@@ -226,130 +220,91 @@ class TestLedgerChanges(Scenario):
         seg.chmod(0o600)
         seg.rename(part)
         rc, rep, _ = self.index(cfg)
-        self.assertEqual((rc, rep["action"], rep["seq"], rep["blocked"], rep["blocked_seq"], rep["behind"]),
-                         (0, "current", 2, "mid_commit", 3, True))
+        self.assertEqual((rc, rep["action"], rep["seq"], rep["blocked"], rep["behind"]), (0, "current", 2, "mid_commit", True))
+        self.assertEqual(search(cfg, "배포")["index"], {"seq": 2, "ledger_seq": 3, "stale": True})
         part.rename(seg)
         rc, rep, _ = self.index(cfg)
         self.assertEqual((rc, rep["action"], rep["seq"], rep["blocked"]), (0, "updated", 3, None))
         self.assertEqual(dump(dr), self.dumps[3])
 
-    def test_missing_segment_is_a_defect(self):
-        cfg, dr = self.round2_index_with_ledger3()
-        seg = segments(dr, 3)[0]
-        seg.chmod(0o600)
-        seg.unlink()
-        rc, rep, _ = self.index(cfg)
-        self.assertEqual((rc, rep["seq"], rep["blocked"]), (1, 2, "defect"))
+    def test_a_missing_or_corrupt_segment_is_a_defect_and_the_index_is_left_alone(self):
+        for damage in ("missing", "corrupt"):
+            with self.subTest(damage=damage):
+                cfg, dr = self.round2_index_with_ledger3()
+                seg = segments(dr, 3)[0]
+                seg.chmod(0o600)
+                if damage == "missing":
+                    seg.unlink()
+                else:
+                    with seg.open("r+b") as fh:
+                        fh.seek(30)
+                        fh.write(b"\xff" * 16)
+                before = dump(dr)
+                rc, rep, _ = self.index(cfg)
+                self.assertEqual((rc, rep["seq"], rep["blocked"]), (1, 2, "defect"))
+                self.assertEqual(self.index(cfg, "--rebuild")[0], 1)
+                self.assertEqual(dump(dr), before)              # the failed rebuild left the index alone
+                self.assertFalse(T.suffixed(ipath(dr), ".new").exists())
 
-    def test_corrupt_segment_rolls_back(self):
-        cfg, dr = self.round2_index_with_ledger3()
-        seg = segments(dr, 3)[0]
-        seg.chmod(0o600)
-        with seg.open("r+b") as fh:
-            fh.seek(30)
-            fh.write(b"\xff" * 16)
-        before = dump(dr)
-        rc, rep, _ = self.index(cfg)
-        self.assertEqual((rc, rep["seq"], rep["blocked"]), (1, 2, "defect"))
-        self.assertEqual(dump(dr), before)
-        rc, _rep, _err = self.index(cfg, "--rebuild")
-        self.assertEqual(rc, 1)
-        self.assertEqual(dump(dr), before)                    # the failed rebuild left the index alone
-        self.assertFalse(T.suffixed(ipath(dr), ".new").exists())
-
-    def test_crash_mid_catch_up_keeps_previous_manifest(self):
-        cfg, dr = self.round2_index_with_ledger3()
-        before = dump(dr)
-        with mock.patch.object(toy.ToyApplier, "end_manifest", side_effect=RuntimeError("boom")):
-            rc, _out, err = run_search("index", "--config", cfg, "--source", "toy")
-        self.assertEqual(rc, 1)
-        self.assertIn("RuntimeError", err)
-        self.assertEqual(dump(dr), before)
-        self.assertTrue(fts_ok(dr))
-        self.assertEqual(self.index(cfg)[1]["seq"], 3)
-        self.assertEqual(dump(dr), self.dumps[3])
+    def test_a_crash_keeps_the_previous_index_and_the_next_run_catches_up(self):
+        for hook, extra in (("end_manifest", ()), ("finish", ("--rebuild",))):      # mid catch-up, mid rebuild
+            with self.subTest(hook=hook):
+                cfg, dr = self.round2_index_with_ledger3()
+                before = dump(dr)
+                with mock.patch.object(toy.ToyApplier, hook, side_effect=RuntimeError("boom")):
+                    rc, _out, err = run_search("index", "--config", cfg, "--source", "toy", *extra)
+                self.assertEqual((rc, dump(dr), fts_ok(dr), T.suffixed(ipath(dr), ".new").exists()), (1, before, True, False))
+                self.assertIn("RuntimeError", err)
+                self.assertEqual(self.index(cfg)[1]["seq"], 3)
+                self.assertEqual(dump(dr), self.dumps[3])
 
     def test_killed_catch_up_leaves_hot_journal_then_recovers(self):
         cfg, dr = self.round2_index_with_ledger3()
-        before = dump(dr)
         code = ("import os, sqlite3; c = sqlite3.connect(%r, isolation_level=None); c.execute('PRAGMA cache_size=1'); "
-                "c.execute('BEGIN'); c.execute(\"UPDATE item SET v = v || 'x', ng = ng || ' zz'\"); "
+                "c.execute('BEGIN'); c.execute(\"UPDATE item SET message = message || 'x', ng = ng || ' zz'\"); "
                 "c.execute(\"UPDATE meta SET v = '3' WHERE k = 'head_seq'\"); os._exit(1)") % str(ipath(dr))
         subprocess.run([sys.executable, "-s", "-B", "-c", code], cwd=T.REPO, check=False)
         self.assertTrue(T.suffixed(ipath(dr), "-journal").exists())
-        rc, _out, err = run_search("search", "toy", "--config", cfg, "가나다")
-        self.assertEqual(rc, 2)
+        self.assertEqual(run_search("search", "toy", "--config", cfg, "가나다")[0], 2)
         rc, rep, _ = self.index(cfg)                 # rolls the journal back, then catches up from seq 2
         self.assertEqual((rc, rep["action"], rep["seq"], rep["manifests"]), (0, "updated", 3, 1))
-        self.assertFalse(T.suffixed(ipath(dr), "-journal").exists())
-        self.assertNotEqual(dump(dr), before)
-        self.assertEqual(dump(dr), self.dumps[3])
-        self.assertTrue(fts_ok(dr))
-
-    def test_crash_mid_rebuild_keeps_old_index(self):
-        cfg, dr = self.clone()
-        with mock.patch.object(toy.ToyApplier, "finish", side_effect=RuntimeError("boom")):
-            rc, _out, _err = run_search("index", "--config", cfg, "--source", "toy", "--rebuild")
-        self.assertEqual(rc, 1)
-        self.assertFalse(T.suffixed(ipath(dr), ".new").exists())
-        self.assertEqual(dump(dr), self.dumps[3])
-        self.assertEqual(search(cfg, "배포")["total"], 1)
+        self.assertEqual((T.suffixed(ipath(dr), "-journal").exists(), dump(dr), fts_ok(dr)), (False, self.dumps[3], True))
 
     def test_version_gate(self):
         for k, v in (("tokenizer", "ngram-1"), ("extractor_version", "toy-0"), ("schema_version", "1.toy-0")):
             with self.subTest(stamp=k):
                 cfg, dr = self.clone()
-                con = sqlite3.connect(ipath(dr))
-                con.execute("UPDATE meta SET v=? WHERE k=?", (v, k))
-                con.commit()
-                con.close()
+                with contextlib.closing(sqlite3.connect(ipath(dr))) as con, con:
+                    con.execute("UPDATE meta SET v=? WHERE k=?", (v, k))
                 self.assertEqual(run_search("search", "toy", "--config", cfg, "배포")[0], 2)
                 rc, rep, _ = self.index(cfg)
                 self.assertEqual((rc, rep["action"], rep["reason"]), (0, "rebuilt", "version"))
                 self.assertEqual(search(cfg, "배포")["total"], 1)
 
-    def test_stale_warning(self):
-        cfg, _dr = self.round2_index_with_ledger3()
-        env = search(cfg, "배포")
-        self.assertEqual(env["index"], {"seq": 2, "ledger_seq": 3, "stale": True})
-        with mock.patch.object(index.LedgerView, "file_sha", side_effect=AssertionError("manifest read")):
-            self.assertFalse(search(self.cfg, "배포")["index"]["stale"])      # by run id: no manifest is read
-        self.assertEqual(search(cfg, "b5")["keys"], ["toy:toy_b:5"])   # only pending at seq 2: still held
-
 
 class TestLocks(Scenario):
-    def hold(self, dr, name):
-        code = ("import sys; from rawlayer.search.index import IndexLock; "
-                f"l = IndexLock({str(dr / 'index')!r}, {name!r}); print('locked', flush=True); sys.stdin.read()")
-        holder = subprocess.Popen([sys.executable, "-s", "-B", "-c", code], cwd=T.REPO, stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, text=True)
-        self.assertEqual(holder.stdout.readline().strip(), "locked")
-
-        def release():
-            holder.stdin.close()
-            holder.wait(10)
-            holder.stdout.close()
-        return release
-
     def test_lock_busy_exit_75(self):
         cfg, dr = self.clone()
-        release = self.hold(dr, "toy")
+        code = ("import sys; from rawlayer.search.index import IndexLock; "
+                f"l = IndexLock({str(dr / 'index')!r}, 'toy'); print('locked', flush=True); sys.stdin.read()")
+        holder = subprocess.Popen([sys.executable, "-s", "-B", "-c", code], cwd=T.REPO, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
         try:
+            self.assertEqual(holder.stdout.readline().strip(), "locked")
             self.assertEqual(run_search("index", "--config", cfg, "--source", "toy")[0], 75)
             self.assertEqual(search(cfg, "배포")["total"], 1)       # readers are not blocked
         finally:
-            release()
+            holder.stdin.close()
+            holder.wait(10)
+            holder.stdout.close()
         self.assertEqual(self.index(cfg)[0], 0)
 
     def test_index_write_transaction_is_busy_not_damaged(self):
         """A read that waits out an index write transaction exits 75 (busy), not 2 ("damaged ... --rebuild-index")."""
-        from rawlayer.search import index
         cfg, dr = self.clone()
         writer = sqlite3.connect(ipath(dr), isolation_level=None)
         writer.execute("BEGIN EXCLUSIVE")
-
-        def quick(path):                    # open_ro without its 15 s wait
-            return sqlite3.connect(fsio.ro_uri(path, immutable=False), uri=True, timeout=0.05)
+        quick = lambda path: sqlite3.connect(fsio.ro_uri(path, immutable=False), uri=True, timeout=0.05)  # noqa: E731
         try:
             with mock.patch.object(index, "open_ro", quick):
                 rc, _, err = run_search("search", "toy", "--config", cfg, "--json", "배포")
@@ -358,30 +313,6 @@ class TestLocks(Scenario):
         finally:
             writer.rollback()
             writer.close()
-        self.assertEqual(search(cfg, "배포")["total"], 1)
-
-    def test_index_all_sources(self):
-        cfg, _dr = self.clone()
-        rc, reps, err = self.index(cfg, source="all")
-        self.assertEqual(rc, 0, err)
-        self.assertEqual((reps["toy"]["action"], reps["toy2"]["action"], reps["toy2"]["rows"]),
-                         ("current", "rebuilt", 38))
-        self.assertEqual(search(cfg, "배포", source="toy2")["keys"], ["toy:toy_m:1"])
-
-    def test_one_source_failing_does_not_stop_the_other(self):
-        """An unexpected error in one index update is reported for it (exit 1) and the other is still built."""
-        cfg, dr = self.clone()
-        ipath(dr).unlink()
-        with mock.patch.object(toy2.Toy2Index, "applier", side_effect=sqlite3.OperationalError("disk I/O error")):
-            rc, out, err = run_search("index", "--config", cfg, "--json")
-        self.assertEqual(rc, 1, err)
-        rep = json.loads(out)
-        self.assertEqual((rep["toy2"]["action"], rep["toy2"]["reason"]),
-                         ("failed", "error OperationalError: disk I/O error"))
-        self.assertEqual((rep["toy"]["action"], rep["toy"]["seq"]), ("rebuilt", 3))
-        self.assertFalse(ipath(dr, "toy2").exists())
-        self.assertFalse(T.suffixed(ipath(dr, "toy2"), ".new").exists())
-        self.assertEqual(run_search("index", "--config", cfg)[0], 0)
 
 
 class TestEdges(T.ToyCase):
@@ -393,158 +324,560 @@ class TestEdges(T.ToyCase):
         T.write_json(cfg, {"v": 1, "data_root": data_root})
         return cfg
 
-    def test_missing_index_and_empty_ledger(self):
-        cfg = self.bare_config(self.fx.data_root)
-        self.assertEqual(run_search("search", "toy", "--config", cfg, "x")[:2], (2, ""))
-        rc, out, err = run_search("search", "toy", "--config", cfg, "x", "--js")     # --json, abbreviated
-        self.assertEqual(json.loads(out), {"error": "usage", "message": err.strip().removeprefix("search: "), "rc": 2})
-        self.assertIn("index", err)
-        rc, out, _ = run_search("index", "--config", cfg, "--source", "toy", "--json")
-        rep = json.loads(out)["toy"]
-        self.assertEqual((rc, rep["action"], rep["seq"], rep["rows"]), (0, "rebuilt", 0, 0))
-        env = search(cfg, "가나다")
-        self.assertEqual((env["total"], env["index"]["stale"]), (0, False))
-        self.assertEqual(run_search("index", "--config", cfg, "--source", "toy")[0], 0)
-
-    def test_a_query_that_starts_with_a_dash(self):
-        cfg = self.bare_config(self.fx.data_root)
-        for args in (["-회의"], ["-q", "-회의"]):                # argparse reads it as an option: the hint says how
-            rc, _out, err = run_search("search", "toy", "--config", cfg, *args)
-            self.assertEqual(rc, 2)
-            self.assertIn("cannot start with '-'", err)
-        for args in (["--", "-회의"], ["-q=-회의"], ["--query=-회의"]):     # these reach the query compiler
-            rc, _out, err = run_search("search", "toy", "--config", cfg, *args)
-            self.assertEqual(rc, 2)
-            self.assertIn("bad query", err)
-        self.assertIn("--max-text must not be negative", run_search("search", "toy", "--config", cfg, "x",
-                                                                    "--max-text", "-1")[2])
+    def test_missing_index_is_a_json_error_with_exit_2(self):
+        rc, out, err = run_search("search", "toy", "--config", self.bare_config(self.fx.data_root), "x", "--json")
+        self.assertEqual((rc, json.loads(out)), (2, {"error": "usage", "message": err.strip().removeprefix("search: "), "rc": 2}))
 
     def test_data_root_outside_parent_refused(self):
-        cfg = self.bare_config(T.TEST_PARENT.parent)        # outside the data parent wherever the checkout is
-        self.assertEqual(run_search("index", "--config", cfg)[0], 2)
-        self.assertEqual(run_search("index", "--config", self.bare_config("relative"))[0], 2)
-        self.assertEqual(run_search("index", "--config", self.fx.base / "none.json")[0], 2)
+        for root in (T.TEST_PARENT.parent, "relative"):         # outside the data parent wherever the checkout is
+            self.assertEqual(run_search("index", "--config", self.bare_config(root))[0], 2, root)
 
 
-# ---- the query half every app shares (driver.SearchDriver), on a driver with no app behind it
+class TestOutputForms(unittest.TestCase):
+    """The envelope's output forms and search all, over generated envelopes and rows."""
+    CELLS = ("plain", "a\nb", "a\r\nb", "a | b", "", "넓은 한글 칸", "x\N{LINE SEPARATOR}y", "tab\there")
+    CASES = 300
 
-GROUP_SCHEMA = """
-CREATE TABLE msgs(id INTEGER PRIMARY KEY, room TEXT NOT NULL, ts_ms INTEGER NOT NULL, sid INTEGER NOT NULL,
-  deleted INTEGER NOT NULL, message TEXT NOT NULL);
-CREATE TABLE users(user_id TEXT PRIMARY KEY, name TEXT NOT NULL, nick TEXT NOT NULL);
-CREATE TABLE rooms(chat_id TEXT PRIMARY KEY, title TEXT NOT NULL);
-CREATE TABLE labels(label_id TEXT PRIMARY KEY, name TEXT NOT NULL);
-"""
+    def test_one_line_per_row(self):
+        """For all envelopes (hits, group and timeline rows, search all with apps, notes and errors, context rows, a page)
+        whose values hold line breaks, bars, tabs or wide text, and all widths >= 20: lines() prints one "#" header, one
+        "#" line per app and per note, at most one page line, then one line per row and per context row ("> " the hit),
+        a context row showing its hit's place and app unless it has its own (613e2c6, CX-C)."""
+        seen = Counter()
 
+        def check(rnd):
+            cell = lambda: rnd.choice(self.CELLS)  # noqa: E731
+            every = rnd.random() < 0.5                      # search all: rows and their apps
+            kind = rnd.choice(("hits", "group", "timeline"))
+            rows = []
+            for _ in range(rnd.randint(0, 4)):
+                if kind == "hits":
+                    r = {"date": cell(), rnd.choice(drv.PLACE_KEYS): cell(), rnd.choice(("sender", "role")): cell(),
+                         rnd.choice(("text", "snippet")): cell()}
+                    if rnd.random() < 0.5:
+                        r.update({drv.PLACE_KEYS[0]: "HITPLACE"}, **({"app": "HITAPP"} if every else {}))
+                        r["context"] = [{"date": cell(), "text": cell(), "hit": rnd.random() < 0.3,
+                                         **({drv.PLACE_KEYS[0]: "OWNPLACE"} if rnd.random() < 0.5 else {}),
+                                         **({"app": "OWNAPP"} if rnd.random() < 0.5 else {})}
+                                        for _ in range(rnd.randint(0, 3))]
+                else:
+                    r = {"label" if kind == "group" else "bucket": cell(), "n": rnd.randint(0, 9)}
+                if every and "app" not in r:
+                    r["app"] = cell()
+                rows.append(r)
+            env = {"source": "all" if every else cell(), "mode": kind, "total": rnd.randint(0, 9), "rows": rows,
+                   "notes": [cell() for _ in range(rnd.randint(0, 2))], "relaxed": rnd.random() < 0.3,
+                   "index": {"stale": rnd.random() < 0.3}}
+            if every:
+                env["apps"] = {f"app{i}{cell()}": ({"error": "usage", "message": cell(), "rc": 2} if rnd.random() < 0.3
+                                                   else {"total": 1, "notes": [cell() for _ in range(rnd.randint(0, 2))]})
+                               for i in range(rnd.randint(1, 3))}
+            elif rnd.random() < 0.5:
+                env["page"] = {"before": cell(), "after": cell(), "more_older": True}
+            out = drv.lines(env, rnd.randint(20, 200))
+            lines = out.split("\n")
+            heads = 1 + sum(1 + len(e.get("notes", [])) for e in env.get("apps", {}).values()) + len(env["notes"]) \
+                + ("page" in env)
+            self.assertEqual(out.splitlines(), lines)
+            self.assertEqual(len(lines), heads + sum(1 + len(r.get("context", [])) for r in rows))
+            self.assertTrue(lines[0].startswith(index.flat(f"# {env['source']} {kind} total=")))
+            self.assertTrue(all(ln.startswith("#") for ln in lines[:heads]))
+            body = iter(lines[heads:])
+            for r in rows:
+                self.assertFalse(next(body).startswith(("#", "> ", "  ")))
+                for c in r.get("context", []):
+                    ln = next(body)
+                    self.assertTrue(ln.startswith("> " if c["hit"] else "  "))
+                    self.assertIn("OWNPLACE" if drv.PLACE_KEYS[0] in c else "HITPLACE", ln)
+                    self.assertNotIn("HITPLACE" if drv.PLACE_KEYS[0] in c else "OWNPLACE", ln)
+                    if every:
+                        self.assertIn("OWNAPP" if "app" in c else "HITAPP", ln)
+                        self.assertNotIn("HITAPP" if "app" in c else "OWNAPP", ln)
+                    seen["context"] += 1
+            seen["apps"] += "apps" in env
+            seen["page"] += "page" in env
+            seen["break"] += any(len(str(v).splitlines()) > 1 for r in rows for v in r.values())
+        h.forall(check, self.CASES)
+        self.assertTrue(all(seen[k] > 20 for k in ("context", "apps", "page", "break")), seen)
 
-class Fake(drv.SearchDriver):
-    name, table, fts_table = "fake", "msgs", "msgs_fts"
-    sort_cols = ("ts_ms", "sid")
-    context_col = "room"
-    group_modes = {
-        "senders": drv.Group("t.user", "user_id", "users", "name", extra=(("nickname", "nick"),),
-                             fallback=(None, "?")),
-        "rooms": drv.Group("t.room", "chat_id", "rooms", "title", fallback=("(untitled)",)),
-        "kinds": drv.Group("t.kind", "kind"),
-        "labels": drv.Group("m.label", "id", "labels", "name", "label_id", keep_empty=True),
-    }
+    def test_search_all_help_is_the_first_apps(self):
+        """For -h or --help at any place among `search all`'s arguments and any exit code of the first app's help: only
+        that app is asked, for --help; the answer is what `all` takes (--max-text too) and that app's help text, never
+        an envelope; the exit code is that help's (f7097d5)."""
+        for flag, pos, code in itertools.product(("-h", "--help"), (0, 1, 3), (0, 2)):
+            argv, asked = ["회의", "--limit", "3"], []
+            argv.insert(pos, flag)
 
-    def hit(self, r, tz, marks, width):
-        return {"id": r["id"]}
+            def fake_run(cmd, **_kw):
+                asked.append(cmd)
+                return types.SimpleNamespace(stdout="usage: app0 help", returncode=code)
+            with self.subTest(argv=argv, code=code), mock.patch("subprocess.run", fake_run), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = search_cmd.search_all(["app0", "app1"], argv)
+                self.assertEqual((rc, len(asked), asked[0][-3:]), (code, 1, ["search", "app0", "--help"]))
+                text = out.getvalue()
+                self.assertTrue(text.startswith("search all:") and "usage: app0 help" in text and "--max-text" in text)
+                self.assertFalse(text.lstrip().startswith("{"))
 
+    def test_search_all_merges_the_apps(self):
+        """For 0-6 apps each answering an envelope (random rows, totals and dates, some missing or "?"), an error
+        envelope, text or a JSON non-object, and any --limit and --sort: the total is the sum of the apps' totals; at most
+        --limit rows, each naming its app; by rank the apps take turns, each keeping its order; by date the rows are
+        the date-sorted ones with the undated last; every app is asked for whole texts; the exit code is 0 iff an app
+        answered, else the first app's (66350b6, 613e2c6, CX-E2)."""
+        dates = ("2024-01-02 10:00", "2024-01-02 10:00", "2023-12-31 23:59", "2025-06-01 00:00", "?", None)
+        seen = Counter()
 
-class CutTexts(unittest.TestCase):
-    def test_text_and_tools_cut_with_their_context_rows(self):
-        rows = [{"text": "abcdef", "tools": "ab", "context": [{"text": "ab"}, {"text": "abcdefg", "hit": True}]},
-                {"text": "abc", "n": 1}, {"bucket": "2024-10", "n": 2}]
-        self.assertEqual(drv.cut_texts(rows, 3), 2)
-        self.assertEqual(rows, [{"text": "abc…", "tools": "ab", "cut": True,
-                                 "context": [{"text": "ab"}, {"text": "abc…", "hit": True, "cut": True}]},
-                                {"text": "abc", "n": 1}, {"bucket": "2024-10", "n": 2}])
+        def check(rnd):
+            apps, answers, rcs, per = [f"app{i}" for i in range(rnd.randint(0, 6))], {}, [], {}
+            for app in apps:
+                kind = rnd.choice(("env", "env", "error", "text", "non-object"))
+                if kind == "env":
+                    per[app] = [{"text": f"{app}-{i}", **({"date": d} if (d := rnd.choice(dates)) else {})}
+                                for i in range(rnd.randint(0, 5))]
+                    env = {"mode": "hits", "total": len(per[app]) + rnd.randint(0, 3), "rows": per[app]}
+                    answers[app], rc = (json.dumps(env), 0), 0
+                elif kind == "error":
+                    rc = rnd.choice((1, 2, 75))
+                    answers[app] = (json.dumps({"error": "usage", "message": "m", "rc": rc}), rc)
+                else:
+                    rc = rnd.choice((0, 1, 2))
+                    text = "Traceback (most recent call last):" if kind == "text" else rnd.choice(("null", "[]", "3"))
+                    answers[app], rc = (text, rc), rc or 1
+                rcs.append(rc)
+                seen[kind] += 1
+            limit, sort, asked = rnd.randint(1, 8), rnd.choice(("rank", "newest", "oldest")), []
 
-    def test_fields_keep_only_the_named_keys(self):
-        rows = [{"date": "d", "text": "t", "id": 1, "context": [{"text": "c", "id": 2}]}]
-        drv.keep_fields(rows, {"date", "text"})
-        self.assertEqual(rows, [{"date": "d", "text": "t", "context": [{"text": "c"}]}])
+            def fake_run(cmd, **_kw):
+                asked.append(cmd)
+                out, rc = answers[cmd[cmd.index("search") + 1]]
+                return types.SimpleNamespace(stdout=out, returncode=rc)
+            with mock.patch("subprocess.run", fake_run), contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = search_cmd.search_all(apps, ["회의", "--limit", str(limit), "--sort", sort])
+            env = json.loads(out.getvalue())
+            self.assertEqual(rc, 0 if 0 in rcs else (rcs[0] if rcs else 2))
+            self.assertEqual(env["total"], sum(json.loads(answers[a][0])["total"] for a in per))
+            self.assertTrue(all(c[c.index("--max-text") + 1] == "0" for c in asked) and len(asked) == len(apps))
+            tagged = [[dict(r, app=a) for r in rows] for a, rows in per.items()]
+            if sort == "rank":
+                want = [r for turn in itertools.zip_longest(*tagged) for r in turn if r]
+            else:
+                rows = list(itertools.chain(*tagged))
+                dated = [r for r in rows if r.get("date") not in (None, "?")]
+                want = sorted(dated, key=lambda r: r["date"], reverse=sort == "newest") + \
+                    [r for r in rows if r.get("date") in (None, "?")]
+                seen["undated"] += len(want) > len(dated) > 0
+            self.assertEqual(env["rows"], want[:limit])
+        h.forall(check, self.CASES)
+        self.assertTrue(min(seen.values()) > 10, seen)
 
-    def test_dedup_folds_the_same_text_into_its_first_row(self):
+    def test_cut_texts(self):
+        """For all rows (context rows nested in them) holding strings, other values or none under "text", "tools",
+        "recipients" and other keys, and n in 1..5: cut_texts leaves every such string at most n + 1 long, cuts the
+        longer ones to their first n characters and "…", sets cut: true on exactly the rows it changed, returns how
+        many strings it cut, and cuts nothing the second time (21fc945, e472adb)."""
+        keys = ("text", "tools", "recipients")
+
+        def rows_of(rnd, depth=0):
+            vals = ("", "abc", "abcd", "abcdef", "abcdefg", "가나다라마바", None, 7)
+            return [{**{k: rnd.choice(vals) for k in (*keys, "date") if rnd.random() < 0.6},
+                     **({"context": rows_of(rnd, depth + 1)} if depth < 2 and rnd.random() < 0.4 else {})}
+                    for _ in range(rnd.randint(0, 3))]
+
+        def each(rows):
+            for r in rows:
+                yield r
+                yield from each(r.get("context", []))
+
+        def verify(rows, n):
+            before = copy.deepcopy(rows)
+            longer = lambda v: isinstance(v, str) and len(v) > n + 1  # noqa: E731
+            self.assertEqual(drv.cut_texts(rows, n), sum(longer(r.get(k)) for r in each(before) for k in keys))
+            for b, r in zip(each(before), each(rows), strict=True):
+                self.assertEqual(r.get("cut"), True if any(longer(b.get(k)) for k in keys) else None)
+                for k, v in b.items():
+                    if k != "context":
+                        self.assertEqual(r[k], v[:n] + "…" if k in keys and longer(v) else v)
+            again = copy.deepcopy(rows)
+            self.assertEqual((drv.cut_texts(rows, n), rows), (0, again))
+        verify([{"text": "abcdef", "context": [{"text": "abcdefg", "hit": True}]}, {"text": "abc"}], 3)   # 21fc945's
+        h.forall(lambda rnd: verify(rows_of(rnd), rnd.randint(1, 5)), self.CASES)
+
+    def test_dedup_and_fields(self):
+        """For all rows whose texts are drawn from copies of one notice (other whitespace, leading @mentions), texts
+        shorter than DEDUP_MIN, empty or missing ones: dedup keeps the first row of each text (whitespace and leading
+        @mentions aside) in order, folds the later ones into it, listing each in its "also" with the ALSO_KEYS only,
+        never folds a text shorter than DEDUP_MIN, returns how many it folded and folds nothing the second time; for
+        all field lists keep_fields drops no row and keeps only the named keys, "context" and "also", in context rows
+        too (66350b6)."""
         notice = "2학기 수료식 일정 안내입니다 (synthetic)"
-        rows = [{"text": notice, "date": "d1", "room": "a"}, {"text": "네", "date": "d2"},
-                {"text": "@all @here  " + notice, "date": "d3", "room": "b", "id": 9}, {"text": "네", "date": "d4"}]
-        self.assertEqual(drv.dedup(rows), 1)
-        self.assertEqual(rows, [{"text": notice, "date": "d1", "room": "a", "also": [{"date": "d3", "room": "b"}]},
-                                {"text": "네", "date": "d2"}, {"text": "네", "date": "d4"}])
+        texts = (notice, "@all @here  " + notice, notice.replace(" ", "\n "), notice + " 2", "x" * (drv.DEDUP_MIN - 1),
+                 "x" * drv.DEDUP_MIN, "@a " + "x" * drv.DEDUP_MIN, "@ " + "x" * drv.DEDUP_MIN, "@only", "", None)
+        keys = (*drv.ALSO_KEYS, "id", "text", "snippet")
 
-    def test_search_all_merges_the_apps_envelopes(self):
-        from rawlayer.management.commands.search import merge  # noqa: PLC0415
-        envs = {"a": {"total": 3, "rows": [{"date": "2024-01-02", "text": "x", "id": 1},
-                                           {"date": "2024-01-04", "text": "y", "id": 2}], "notes": ["n"]},
-                "b": {"total": 1, "rows": [{"date": "2024-01-03", "text": "z", "id": 3}]},
-                "c": {"error": "usage", "message": "m", "rc": 2}}
-        env = merge(envs)
-        self.assertEqual((env["total"], [r["id"] for r in env["rows"]]), (4, [1, 3, 2]))      # taking turns
-        self.assertEqual(env["apps"], {"a": {"total": 3, "notes": ["n"]}, "b": {"total": 1},
-                                       "c": {"error": "usage", "message": "m", "rc": 2}})
-        env = merge(envs, limit=2, sort="newest", fields=["date"])
-        self.assertEqual(env["rows"], [{"date": "2024-01-04", "app": "a"}, {"date": "2024-01-03", "app": "b"}])
+        def norm(t):
+            words = str(t or "").split()
+            while words and words[0].startswith("@") and len(words[0]) > 1:
+                words.pop(0)
+            return " ".join(words)
 
-    def test_search_all_help_prints_the_first_apps_help(self):
-        import contextlib, io  # noqa: E401, PLC0415
-        from rawlayer.management.commands import search as cmd  # noqa: PLC0415
-        done = subprocess.CompletedProcess([], 0, stdout="usage: manage.py search a\n")
-        with mock.patch.object(cmd.subprocess, "run", return_value=done) as run, \
-                contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(cmd.search_all(["a", "b"], ["--help"]), 0)
-        self.assertEqual(run.call_count, 1)
-        self.assertEqual(run.call_args[0][0][-3:], ["search", "a", "--help"])
-        self.assertIn("search all", out.getvalue())
-        self.assertIn("usage: manage.py search a", out.getvalue())
+        def check(rnd):
+            rows = [{**{k: f"{k}{i}" for k in keys if rnd.random() < 0.5}, "text": rnd.choice(texts),
+                     **({"context": [{"id": 1, "text": "c", "date": "d"}]} if rnd.random() < 0.3 else {})}
+                    for i in range(rnd.randint(0, 8))]
+            want, first = [], {}
+            for r in copy.deepcopy(rows):
+                t = norm(r["text"])
+                if len(t) >= drv.DEDUP_MIN and t in first:
+                    first[t].setdefault("also", []).append({k: r[k] for k in drv.ALSO_KEYS if k in r})
+                else:
+                    first.setdefault(t, r)
+                    want.append(r)
+            before = len(rows)
+            self.assertEqual((drv.dedup(rows), rows), (before - len(want), want))
+            self.assertEqual(drv.dedup(rows), 0)
+            fields = set(rnd.sample(keys, rnd.randint(0, 4)))
+            drv.keep_fields(rows, fields)
+            self.assertEqual(len(rows), len(want))
+            for r, w in zip(rows, want):
+                self.assertEqual(r, {k: v for k, v in w.items() if k in fields | {"also"}} | (
+                    {"context": [{k: v for k, v in c.items() if k in fields} for c in w["context"]]} if "context" in w else {}))
+        h.forall(check, self.CASES)
 
-    def test_format_lines_is_one_line_per_row_whatever_the_app_calls_its_place(self):
-        env = {"source": "all", "total": 9, "relaxed": True, "notes": ["n1"],
-               "apps": {"a": {"mode": "hits", "total": 4, "index": {"stale": True}, "notes": ["n2"]},
-                        "b": {"error": "usage", "message": "m", "rc": 2}},
-               "rows": [{"date": "d1", "app": "a", "room": "방", "sender": "s", "snippet": "x\n[y]",
-                         "context": [{"date": "d0", "sender": "t", "text": "c" * 30, "hit": True}]},
-                        {"date": "d2", "app": "b", "page_title": "쪽", "role": "user", "text": "z"}]}
-        self.assertEqual(drv.lines(env, 20).split("\n"), [
-            "# all hits total=9 shown=2 relaxed", "# a total=4 stale", "# note [a]: n2", "# b error: m",
-            "# note: n1", "d1 | a | 방 | s | x [y]", "> d0 | a | 방 | t | " + "c" * 19 + "…", "d2 | b | 쪽 | user | z"])
-        env = {"source": "all", "total": 5, "apps": {"a": {"mode": "senders", "total": 5}},
-               "rows": [{"app": "a", "label": "두\n줄", "n": 5}]}
-        self.assertEqual(drv.lines(env).split("\n"), ["# all senders total=5 shown=1", "# a total=5", "a | 두 줄 | 5"])
-        env = {"source": "toy", "mode": "timeline", "total": 3, "rows": [{"bucket": "2024-10", "n": 3}],
-               "page": {"before": "1.2"}}
-        self.assertEqual(drv.lines(env).split("\n"),
-                         ["# toy timeline total=3 shown=1", '# page {"before": "1.2"}', "2024-10 | 3"])
+    def test_is_locked(self):
+        """For the errors a query can raise: is_locked is true exactly for an sqlite3.OperationalError whose text says
+        locked or busy, as a read that waited out an index write gets (9611026)."""
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(dir=T.TEST_PARENT)))
+        writer = self.enterContext(contextlib.closing(sqlite3.connect(tmp / "x.sqlite", isolation_level=None)))
+        writer.execute("CREATE TABLE t(a)")
+        writer.execute("BEGIN EXCLUSIVE")
+        reader = self.enterContext(contextlib.closing(sqlite3.connect(tmp / "x.sqlite", timeout=0)))
+        (tmp / "junk.sqlite").write_bytes(b"not a database" * 100)
+        junk = self.enterContext(contextlib.closing(sqlite3.connect(tmp / "junk.sqlite")))
+        raised = []
+        for con, sql in ((reader, "SELECT * FROM t"), (reader, "SELECT * FROM nothing"), (junk, "SELECT 1 FROM t")):
+            try:
+                con.execute(sql).fetchall()
+            except sqlite3.Error as e:
+                raised.append(e)
+        writer.execute("ROLLBACK")
+        made = [sqlite3.OperationalError("database table is locked"), sqlite3.OperationalError("database is busy"),
+                sqlite3.OperationalError("disk I/O error"), sqlite3.DatabaseError("database is locked"),
+                ValueError("locked"), OSError("busy")]
+        self.assertEqual([index.is_locked(e) for e in raised + made], [True, False, False, True, True, False, False,
+                                                                       False, False])
 
-    def test_a_snippet_without_a_match_starts_after_the_leading_mentions(self):
-        self.assertEqual(drv.fts.highlight("@a @b 공지 본문", []), "…공지 본문")
-        self.assertEqual(drv.fts.highlight("@a @b", []), "@a @b")
-        self.assertEqual(drv.fts.highlight("@a @b 공지 본문", ["공지"]), "@a @b [공지] 본문")
+
+class TestQueries(unittest.TestCase):
+    """The driver's queries on generated toy corpora, compared with what the documented rule says they return."""
+    WORDS = ("배포", "배포가", "회의록", "서버", "장애", "회", "a", "api", "보냈다", "보내", "잡담", "x")
+    QUERIES = ("배포", "배포가", "회의록 서버", "회", "서버 회", "api", "보냈다", "서버 -장애", '"배포 서버"', "장애 OR 잡담",
+               "x a", "-x", "회의록*", "배포 -서버", "회의록 -잡담 -a")
+    TS = (0, -1, -86_400_000, 999, 1000, T.T0, T.T0, T.T0 + 1, T.T0 + 3_600_000, 10 ** 15, 2 ** 62, -2 ** 62)
+    TZ = ("+09:00", "UTC", "-09:30", "+14:00")
+    CASES = 120
+
+    def corpus(self, recs):
+        con = corpus(recs)
+        self.addCleanup(con.close)
+        return con
+
+    def random_corpus(self, rnd, deletes=True):
+        recs = []
+        for i in range(rnd.randint(1, 12)):
+            origin = rnd.choice(T.ORIGINS)
+            recs.append(rec(f"toy:{i}", 1, v=" ".join(rnd.choices(self.WORDS, k=rnd.randint(1, 4))),
+                            ts=rnd.choice(self.TS), origin=origin))
+            if deletes and rnd.random() < 0.2:
+                recs.append(rec(f"toy:{i}", 2, op=rnd.choice(("absent", "purged")), origin=origin))
+        return self.corpus(recs)
+
+    def test_ranked_is_the_sorted_verified_set(self):
+        """For all toy corpora (equal dates, deleted rows among them), queries with verified, single-character,
+        normalized-alternative and excluded terms, --sort rank/newest/oldest and limits n in 1..len+1: ranked() gives
+        the first n of the fully verified matches in that order, newest is oldest reversed, and the hits total does not
+        depend on n or the sort (66350b6)."""
+        seen = Counter()
+
+        def check(rnd):
+            con, query = self.random_corpus(rnd), rnd.choice(self.QUERIES)
+            a = args(*(["--include-deleted"] if rnd.random() < 0.3 else []))
+            tz, flt = index.parse_tz(a.tz), D.filters(a, index.parse_tz(a.tz))
+            try:
+                q, exact, _n, _m = D.compile(query)
+            except index.UsageError:
+                seen["bad query"] += 1
+                return
+            matched = None
+            for qq in (q, exact) if exact else (q,):
+                body, params = D.body(qq, flt)
+                full = {}
+                for sort in ("rank", "newest", "oldest"):
+                    full[sort] = [r[0] for r in con.execute(f"SELECT t.id {body} ORDER BY {D.order(qq, sort)}", params)]
+                    for n in range(1, len(full[sort]) + 2):
+                        self.assertEqual(D.ranked(con, qq, flt, n, sort), full[sort][:n], (sort, n))
+                self.assertEqual(full["newest"], full["oldest"][::-1])
+                for k in ("verify", "weak", "alt", "exclude"):
+                    seen[k] += bool(getattr(qq, k)) and bool(full["rank"])
+                matched = matched if qq is exact else len(full["rank"])
+            totals = {D.hits(con, args("--limit", str(n), "--sort", s), q, flt, tz, exact)["total"]
+                      for n in (1, 99) for s in ("rank", "newest", "oldest")}
+            self.assertEqual(totals, {matched})
+        h.forall(check, self.CASES)
+        self.assertTrue(all(seen[k] > 5 for k in ("verify", "weak", "alt", "exclude")), seen)
+
+    def test_totals_agree(self):
+        """For all toy corpora, queries (or none, with a date filter), filters and time zones: the hits total, the
+        count total, the sum of the timeline's months plus the undated matches and the sum of the group rows are the
+        same number (invariant; 627a2e9)."""
+        seen = Counter()
+
+        def check(rnd):
+            con = self.random_corpus(rnd)
+            query = rnd.choice((None, *self.QUERIES))
+            flags = ["--tz", rnd.choice(self.TZ)] + (["--include-deleted"] if rnd.random() < 0.3 else []) \
+                + (["--since", rnd.choice(("1970", "2020-09", "2020-09-13 21:00"))] if rnd.random() < 0.5 or not query
+                   else [])
+            a = args(*flags)
+            tz, flt = index.parse_tz(a.tz), D.filters(a, index.parse_tz(a.tz))
+            try:
+                q, exact = D.compile(query)[:2] if query else (None, None)
+            except index.UsageError:
+                return
+            hits = D.hits(con, a, q, flt, tz, exact) if q else D.browse(con, a, None, flt, None, tz)
+            body, params = D.body(q, flt)
+            undated = sum(index.fmt_ts(r[0], tz) == "?" for r in con.execute(f"SELECT t.ts {body}", params))
+            count = D.aggregate(con, args(*flags, "--mode", "count"), q, flt, tz)["total"]
+            timeline = D.aggregate(con, args(*flags, "--mode", "timeline", "--limit", "0"), q, flt, tz)
+            groups = D.aggregate(con, args(*flags, "--mode", "origins", "--limit", "99"), q, flt, tz)
+            self.assertEqual({hits["total"], count, timeline["total"], groups["total"],
+                              sum(r["n"] for r in timeline["rows"]) + undated, sum(r["n"] for r in groups["rows"])},
+                             {count})
+            seen["undated"] += 0 < undated < count
+        h.forall(check, self.CASES)
+        self.assertGreater(seen["undated"], 10)
+
+    def test_paging_visits_every_row_once(self):
+        """For all toy corpora (equal timestamps, ts 0, negative and past year 9999) and limits 1, 3 and 7: following
+        --before from the newest page, and --after from the oldest row, visits every row once in sort-key order; every
+        printed cursor parses back to the sort key it was made from (invariant; CX-E1; 21fc945)."""
+        def check(rnd):
+            con = self.random_corpus(rnd, deletes=False)
+            want = [r[0] for r in con.execute("SELECT id FROM item ORDER BY ts, ts_ms, id")]
+            keys = {r[0]: tuple(r) for r in con.execute("SELECT id, ts, ts_ms, id FROM item")}
+            for limit in (1, 3, 7):
+                a = args("--limit", str(limit))
+                tz, flt = index.parse_tz(a.tz), D.filters(a, index.parse_tz(a.tz))
+                for way, more in (("before", "more_older"), ("after", "more_newer")):
+                    got, cursor = [], None if way == "before" else ("after", *keys[want[0]][1:])
+                    while True:
+                        res = D.browse(con, a, None, flt, cursor, tz)
+                        ids = [r["id"] for r in res["rows"]]
+                        got = ids + got if way == "before" else got + ids
+                        for r in res["rows"]:
+                            self.assertEqual(D.parse_cursor(r["cursor"], "--" + way, way == "before"), keys[r["id"]][1:])
+                        if not res["page"][more]:
+                            break
+                        cursor = (way, *D.parse_cursor(res["page"][way], "--" + way, way == "before"))
+                    self.assertEqual(got, want if way == "before" else want[1:], (way, limit))
+        h.forall(check, self.CASES // 2)
+
+    def test_timestamps_are_total(self):
+        """For rows with ts 0, negative, at the end of year 9999, past it or at the int64 bounds, in four time zones:
+        they index, list, page, bucket, group and print without an exception, and a row whose ts is not positive or
+        whose date in that zone is past 9999 prints its date as "?" (invariant; B8; CE-1)."""
+        stamps = (0, -1, -1000, -5_000_000_000_000, 1, 253_402_300_799_999, 253_402_300_800_000, 10 ** 15,
+                  2 ** 63 - 1, -2 ** 63, T.T0)
+        con = self.corpus([rec(f"toy:{i}", 1, v="공통 본문", ts=ts) for i, ts in enumerate(stamps)])
+        for tz_text in self.TZ:
+            a = args("--tz", tz_text, "--limit", "2")
+            tz, flt = index.parse_tz(tz_text), D.filters(a, index.parse_tz(tz_text))
+            q = D.compile("공통")[0]
+            rows = D.hits(con, args("--tz", tz_text, "--limit", "99"), q, flt, tz)["rows"]
+            for r in rows:
+                s = r["ts_ms"] // 1000 + index.tz_offset_s(tz)
+                self.assertEqual(r["date"] == "?", not (r["ts_ms"] >= 1000 and s < 253_402_300_800), r)
+            page = D.browse(con, a, None, flt, None, tz)
+            while page["page"]["more_older"]:
+                page = D.browse(con, a, None, flt, ("before", *D.parse_cursor(page["page"]["before"], "--before")), tz)
+            for mode in ("timeline", "origins"):
+                res = D.aggregate(con, args("--tz", tz_text, "--mode", mode), q, flt, tz)
+                drv.lines(dict(res, source="toy"), 40)
+            self.assertEqual(len(rows), len(stamps))
+
+    def test_date_bounds_are_inclusive(self):
+        """For four time zones and every date form --help lists (year, month, day, minute with a space or a T, and
+        durations back from now): --since/--until X take a row at the first and at the last millisecond of X and not
+        one a millisecond outside, --since alone the rows from X on and --until alone the rows up to X; the last year
+        9999 holds too (invariant; B8)."""
+        now = 1_750_000_000
+        forms = ("2024", "2024-02", "2024-12", "2023-02-28", "2024-02-29 23:59", "2024-12-31T23:59", "1999-12-31",
+                 "9999", "9999-12", "9999-12-31 23:59", "30m", "12h", "3d", "2w")
+
+        def bounds(form, off):
+            """The first and last ms of the period, counted in days from 1970-01-01 (no datetime past 9999)."""
+            if form[-1] in "mhdw":
+                start = now - int(form[:-1]) * {"m": 60, "h": 3600, "d": 86400, "w": 604800}[form[-1]]
+                return start * 1000, start * 1000 + 999
+            nums = [int(x) for x in form.replace("T", "-").replace(" ", "-").replace(":", "-").split("-")]
+            y, mo, d, hh, mi = (nums + [1, 1, 0, 0][len(nums) - 1:])[:5]
+            day = lambda y, mo, d: _dt.date(y, mo, d).toordinal() - _dt.date(1970, 1, 1).toordinal()  # noqa: E731
+            start = day(y, mo, d) * 86400 + hh * 3600 + mi * 60 - off
+            if len(nums) == 1:
+                end = (day(y, 12, 31) + 1) * 86400 - off
+            elif len(nums) == 2:
+                end = (day(y, 12, 31) + 1 if mo == 12 else day(y, mo + 1, 1)) * 86400 - off
+            else:
+                end = start + (86400 if len(nums) == 3 else 60)
+            return start * 1000, end * 1000 - 1
+
+        cases = [(tz, form, *bounds(form, index.tz_offset_s(index.parse_tz(tz)))) for tz in self.TZ for form in forms]
+        con = self.corpus([rec(f"{i}.{edge}", 1, v="본문", ts=ts) for i, (_tz, _f, lo, hi) in enumerate(cases)
+                      for edge, ts in enumerate((lo - 1, lo, hi, hi + 1))])
+        with mock.patch.object(index.time, "time", return_value=now):
+            for i, (tz, form, _lo, _hi) in enumerate(cases):
+                for flags, want in ((("--since", form, "--until", form), {1, 2}), (("--since", form), {1, 2, 3}),
+                                    (("--until", form), {0, 1, 2})):
+                    flt = D.filters(args("--tz", tz, *flags), index.parse_tz(tz))
+                    got = {int(r[0].split(".")[1]) for r in con.execute(
+                        f"SELECT key FROM item t WHERE {' AND '.join(flt.where)} AND key LIKE '{i}.%'", flt.params)}
+                    self.assertEqual(got, want, (tz, flags))
 
 
-class Context(unittest.TestCase):
-    def setUp(self):
-        self.con = sqlite3.connect(":memory:")
-        self.con.row_factory = sqlite3.Row
-        self.addCleanup(self.con.close)
-        self.con.executescript(GROUP_SCHEMA)
-        #            id room  ts  sid deleted
-        rows = [(1, "A", 10, 1, 0), (2, "A", 10, 2, 0), (3, "A", 20, 1, 0), (4, "A", 30, 1, 1), (5, "A", 40, 1, 0),
-                (6, "B", 25, 1, 0), (7, "A", 50, 9, 0)]
-        self.con.executemany("INSERT INTO msgs VALUES(?,?,?,?,?,'')", rows)
-        self.d, self.tz = Fake(None), index.parse_tz("+09:00")
+class TestIndexProperties(T.ToyCase):
+    """The index driver over written ledgers: catch-up against rebuild, the stale flag."""
+    STANDARD = False
 
-    def around(self, hit, n, deleted=False):
-        r = self.con.execute("SELECT * FROM msgs WHERE id=?", (hit,)).fetchone()
-        a = types.SimpleNamespace(include_deleted=deleted, width=40)
-        return [(c["id"], c["hit"]) for c in self.d.context(self.con, r, n, a, self.tz)]
+    def root(self):
+        base = Path(tempfile.mkdtemp(prefix="rsx-", dir=T.TEST_PARENT))
+        self.addCleanup(T.force_rmtree, base)
+        return base
 
-    def test_window_of_the_sort_key_inside_the_context_column(self):
-        self.assertEqual(self.around(3, 1), [(2, False), (3, True), (5, False)])      # id 4 is deleted, B is another room
-        self.assertEqual(self.around(3, 1, deleted=True), [(2, False), (3, True), (4, False)])
-        self.assertEqual(self.around(3, 9), [(1, False), (2, False), (3, True), (5, False), (7, False)])
-        self.assertEqual(self.around(2, 1), [(1, False), (2, True), (3, False)])      # same ts_ms: the sid orders them
-        self.assertEqual(self.around(7, 2), [(3, False), (5, False), (7, True)])      # nothing after the last row
-        self.assertEqual(self.around(6, 3), [(6, True)])                              # the only row of room B
+    def test_incremental_equals_rebuild(self):
+        """For every list of capture runs holding up to three records of one key (put, an edit as a later put, a
+        delete as absent, a put again) after a run holding another origin's row: catching the index up run by run
+        leaves the same rows, ids, counts and head, a sound FTS index and the same answers as a rebuild of that ledger
+        from scratch (invariant: the index is a pure function of the ledger)."""
+        base, q, tz, runs = self.root(), D.compile("본문")[0], index.parse_tz("+09:00"), Counter()
+
+        def answers(dr):
+            con = index.open_ro(index.index_path(dr, toy.SPEC))
+            con.row_factory = sqlite3.Row
+            fts.register_functions(con)
+            try:
+                return [D.hits(con, a, q, D.filters(a, tz), tz) for a in (args(), args("--include-deleted"))]
+            finally:
+                con.close()
+
+        def visit(dr, seq, done, rev):
+            for size in range(1, 4 - len(done)):
+                for group in itertools.product(("put", "absent"), repeat=size):
+                    runs[len(done + group)] += 1
+                    child = base / str(sum(runs.values()))
+                    shutil.copytree(dr, child)
+                    write_manifest(child, seq + 1, [rec("toy:k", rev + i, op, f"본문 {rev + i}", T.T0 + rev + i, "toy_m")
+                                                    for i, op in enumerate(group, 1)])
+                    self.assertEqual(index.update(child, toy.SPEC)["action"], "updated")
+                    caught_up = dump(child), answers(child)
+                    index.update(child, toy.SPEC, rebuild=True)
+                    self.assertEqual((dump(child), answers(child), fts_ok(child)), (*caught_up, True), done + group)
+                    visit(child, seq + 1, done + group, rev + size)
+                    T.force_rmtree(child)
+
+        write_manifest(base / "0", 1, [rec("toy:seed", 1, v="씨앗 본문", origin="toy_b")])
+        index.update(base / "0", toy.SPEC)
+
+        def lax(path):                      # durability is not what this checks, and fsync costs most of its time
+            con = writer(path)
+            con.execute("PRAGMA synchronous=OFF")
+            return con
+        writer = index._writer
+        with mock.patch.object(index, "_writer", lax):
+            visit(base / "0", 1, (), 0)
+        self.assertEqual(runs, {1: 2, 2: 8, 3: 32})
+
+    def test_stale_flag(self):
+        """For a ledger of three manifests, an index built at each seq h, each manifest file removed (or none), before
+        and after an update: stale is true exactly when the index is not at the head of an unbroken ledger, and an
+        update past a missing manifest reports it as a defect (051cf8a; CX-1)."""
+        recs = [[rec(f"toy:{s}", 1, v=f"단어{s} 공통")] for s in (1, 2, 3)]
+        for at, missing, update in itertools.product((1, 2, 3), (None, 1, 2, 3), (False, True)):
+            dr = self.root() / "data"
+            for s in (1, 2, 3):
+                write_manifest(dr, s, recs[s - 1])
+                if s == at:
+                    index.update(dr, toy.SPEC)
+            if missing:
+                manifest_path(dr, missing).unlink()
+            present = [s for s in (1, 2, 3) if s != missing]
+            unbroken = present == list(range(1, len(present) + 1))
+            rep = index.update(dr, toy.SPEC) if update else None
+            with contextlib.closing(index.open_ro(index.index_path(dr, toy.SPEC))) as con:
+                fresh = index.freshness(dr, dict(con.execute("SELECT k, v FROM meta")))
+            case = (at, missing, update)
+            self.assertEqual(fresh["stale"], not unbroken if update else not (unbroken and at == present[-1]), case)
+            if update:
+                self.assertEqual((rep["blocked"], rep["behind"]), (None, False) if unbroken else ("defect", True), case)
+        dr = self.fx.data_root                  # CX-1 end to end: index at 1, ledger 1..3, manifest 2 gone
+        for s in (1, 2, 3):
+            write_manifest(dr, s, recs[s - 1])
+            if s == 1:
+                index.update(dr, toy.SPEC)
+        manifest_path(dr, 2).unlink()
+        rc, out, _ = run_search("index", "--config", self.fx.config_path, "--source", "toy")
+        self.assertEqual((rc, "STOPPED: manifest 2" in out), (1, True))
+        env = search(self.fx.config_path, "단어3")
+        self.assertEqual((env["total"], env["index"]), (0, {"seq": 1, "ledger_seq": 3, "stale": True}))
+
+
+class TestRunCommand(T.ToyCase):
+    """run() end to end on a written toy ledger."""
+    STANDARD = False
+
+    def index(self, texts):
+        write_manifest(self.fx.data_root, 1, [rec(f"toy:{i}", 1, v=t, ts=T.T0 + i) for i, t in enumerate(texts)])
+        index.update(self.fx.data_root, toy.SPEC)
+
+    def test_dedup_compares_whole_texts(self):
+        """For --max-text N from 1 to past the longest text: search --dedup --max-text N folds exactly the rows that
+        --dedup --max-text 0 folds, though two notices share their first 30 characters, and so does search all's merge
+        (CX-B)."""
+        notice = "2학기 수료식 일정 안내입니다 (synthetic) 장소: "
+        texts = [notice + "본관", notice + "별관", "@all " + notice + "본관", notice + "본관", "네", "네"]
+        self.index(texts)
+        envs = {"a": {"total": 6, "rows": [{"text": t, "date": "d"} for t in texts]}}
+
+        def folded(n):                  # every row, oldest first (a browse)
+            env = search(self.fx.config_path, "--since", "2000", "--dedup", "--max-text", str(n))
+            merged = search_cmd.merge(copy.deepcopy(envs), dedup=True, max_text=n)
+            return [(r["key"], len(r.get("also", []))) for r in env["rows"]], [len(r.get("also", [])) for r in merged["rows"]]
+        whole = folded(0)
+        self.assertEqual(whole, ([("toy:0", 2), ("toy:1", 0), ("toy:4", 0), ("toy:5", 0)], [2, 0, 0, 0]))
+        for n in (1, 5, 20, len(notice), len(notice) + 2, 60):
+            self.assertEqual(folded(n), whole, n)
+
+    def test_a_query_that_starts_with_a_dash(self):
+        """For the queries "-회의", "-", "--x", '"-w"', "a -b" and "": after -- or as -q=QUERY each reaches the query
+        compiler (a result, or a refusal that is not argparse's); given bare, one that starts with a single '-' is
+        refused with a hint naming those two forms, one that starts with '--' gets argparse's plain message as a
+        mistyped --option does, and the rest reach the compiler (e472adb, 21fc945)."""
+        self.index(["회의 -w a -b 본문"])
+        errors, error = [], index.Parser.error
+
+        def spy(parser, message):
+            errors.append(message)
+            error(parser, message)
+        with mock.patch.object(index.Parser, "error", spy):
+            for query in ("-회의", "-", "--x", '"-w"', "a -b", ""):
+                for form in (("--", query), (f"-q={query}",), (query,)):
+                    errors.clear()
+                    rc, out, _ = run_search("search", "toy", "--config", self.fx.config_path, "--json", *form)
+                    case, msg = (query, form), json.loads(out).get("message", "")
+                    if form == (query,) and query.startswith("-") and query != "-":
+                        self.assertEqual((rc, len(errors)), (2, 1), case)
+                        self.assertEqual("after --" in msg and "-q=" in msg, not query.startswith("--"), case)
+                    else:
+                        self.assertEqual(errors, [], case)
+                        self.assertTrue(rc == 0 or msg.startswith("bad query") or msg == D.browse_hint, case)
+            rc, out, _ = run_search("search", "toy", "--config", self.fx.config_path, "--json", "--limt", "3", "회의")
+            self.assertEqual((rc, errors[-1].startswith("unrecognized arguments: --limt"), "-q=" in errors[-1]), (2, True, False))

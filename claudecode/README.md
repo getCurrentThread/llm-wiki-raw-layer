@@ -124,7 +124,9 @@ publishes the manifest last.
 ## Search
 
 Containers are sessions; `senders` groups by role. `--session ID` prints a whole session in order and
-`--project` filters by working folder (`search claudecode --help`).
+`--project` filters by working folder (`search claudecode --help`). `--before` / `--after` take `<ts_ms>.<n>.<row>`:
+the row id breaks ties between rows that share a time and `n` (history prompts of one millisecond), so no page
+boundary skips one; cursors of the older `ts_ms.sid.container` form are refused.
 
 ## Privacy
 

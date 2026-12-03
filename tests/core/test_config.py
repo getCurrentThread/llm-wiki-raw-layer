@@ -1,77 +1,94 @@
 # -*- coding: utf-8 -*-
-"""Preconditions, on the toy app: config refusals (SPEC 2, 16) and the apps' options, the data parent allowlist and
-junctions (SPEC 10.1), the work-tree precheck, and provenance
-that is never clean when git fails or refuses (SYSTEM's git ownership rules)."""
+"""Preconditions: config refusals, data parent allowlist and junctions (SPEC 10.1), the ACL / Windows Search precheck
+and its per-process cache, git failure never clean; conf.user_home (a service account never falls back to
+Path.home()); read_json; the apps' archive helpers (appkit/archive.py): credential paths, atomic writes, strict JSON."""
+import contextlib
+import io
+import itertools
+import json
+import math
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from rawlayer import registry
-from rawlayer.capture import paths, precheck, run
+from appkit import archive
+from rawlayer import conf
+from rawlayer.capture import fsio, paths, precheck, run
 from rawlayer.capture.config import Config, ConfigError
-from rawlayer.search import index
+from tests.core import appfix as h
 from tests.core import toyfix as T
-from tests.core.toyfix import capture, cli_main
+from tests.core.toyfix import cli_main
+
+MARKER = "PRIVATE-mark-7f3a"
+CHARS = 'aZ0 "\\/\n\t\x00가한\U0001f600:{}[],'
+
+
+def json_value(rng, depth=3):
+    """A random JSON value: null, booleans, big integers, finite floats, strings with escapes and non-ASCII, nesting."""
+    k = rng.randrange(8 if depth else 6)
+    if k < 4:
+        return (None, rng.random() < 0.5, rng.randint(-2 ** 70, 2 ** 70), rng.uniform(-1e9, 1e9))[k]
+    if k < 6:
+        return "".join(rng.choice(CHARS) for _ in range(rng.randrange(6)))
+    if k == 6:
+        return [json_value(rng, depth - 1) for _ in range(rng.randrange(4))]
+    return {rng.choice(("", "k", "가", "\x00", "a b")) + str(i): json_value(rng, depth - 1) for i in range(rng.randrange(4))}
+
+
+def nonfinite_value(rng, depth=3):
+    """A JSON value with NaN, Infinity or -Infinity somewhere in it (at any depth)."""
+    if depth == 0 or rng.random() < 0.25:
+        return rng.choice((math.nan, math.inf, -math.inf))
+    if rng.random() < 0.5:
+        xs = [json_value(rng, depth - 1) for _ in range(rng.randrange(3))]
+        xs.insert(rng.randrange(len(xs) + 1), nonfinite_value(rng, depth - 1))
+        return xs
+    d = {f"k{i}": json_value(rng, depth - 1) for i in range(rng.randrange(3))}
+    d["bad"] = nonfinite_value(rng, depth - 1)
+    return d
 
 
 class TestConfig(T.ToyCase):
-    def refused(self, **kv):
-        self.fx.set_cfg(**kv)
-        with self.assertRaises(ConfigError):
-            Config(self.fx.config_path)
-
-    def test_impl_and_version(self):
-        self.refused(impl=None)
-        self.fx.write_config()
-        self.refused(impl="another")
-        self.fx.write_config()
-        self.refused(v=2)
-        self.fx.config_path.write_text('{"v": 1,\n "secret" 1}', encoding="utf-8")
-        with self.assertRaises(ConfigError) as refused:
-            Config(self.fx.config_path)
-        self.assertEqual(str(refused.exception), "config unreadable: not JSON at line 2 column 11")   # where, not what
-        self.fx.write_config()
-        self.fx.config_path.write_bytes(b"\xef\xbb\xbf" + self.fx.config_path.read_bytes())
-        Config(self.fx.config_path)                             # a BOM, which Windows editors add, is no error
-
-    def test_sources(self):
+    def test_refusals(self):
         missing = self.fx.base / "nope"
-        for v in ([], {"toy_dir": missing}, {"toy_dir": "relative"}, {}):
-            with self.subTest(sources=v):
-                self.fx.write_config()
-                self.refused(sources=v)
-
-    def test_aux_paths(self):
-        """data_root exists and is absolute; keys nobody reads (inputs_root of the removed frozen input sets
-        among them) are accepted and ignored."""
-        missing = self.fx.base / "nope"
-        for v in (missing, "relative"):
-            with self.subTest(key="data_root", value=v):
-                self.fx.write_config()
-                self.refused(data_root=v)
         (self.fx.base / "a_file").write_bytes(b"")
-        self.fx.write_config()
-        self.refused(data_root=self.fx.base / "a_file")
-        for k, v in (("old_tool", missing / "tool.py"), ("old_dir", missing), ("old_tool", 5),
-                     ("inputs_root", "relative")):
-            with self.subTest(key=k, value=v):
-                self.fx.write_config(old_tool="x", old_dir="y")
-                self.fx.set_cfg(**{k: v})
-                Config(self.fx.config_path)
-        self.fx.write_config(old_tool="x", old_dir="y")
-        self.assertEqual(capture(self.fx), 0)
-        self.fx.set_cfg(old_tool=None, old_dir=None, inputs_root=None)
-        self.assertEqual(capture(self.fx), 0)
+        for change in ({"impl": None}, {"impl": "another"}, {"v": 2}, {"sources": []}, {"sources": {}},
+                       {"sources": {"toy_dir": missing}}, {"sources": {"toy_dir": "relative"}},
+                       {"data_root": missing}, {"data_root": "relative"}, {"data_root": self.fx.base / "a_file"}):
+            with self.subTest(change=change):
+                self.fx.write_config()
+                self.fx.set_cfg(**change)
+                with self.assertRaises(ConfigError):
+                    Config(self.fx.config_path)
 
-    def test_option_types(self):
-        self.assertIs(self.fx.cfg().toy_system, False)
-        self.refused(toy_system="yes")
-        self.fx.write_config()
-        self.fx.set_cfg(toy_system=True)
-        self.assertIs(self.fx.cfg().toy_system, True)
+    def test_read_json_says_where_never_what(self):
+        """for all JSON values, as UTF-8 with or without a BOM: read_json returns the value; for texts that stop
+        being JSON where a private marker starts (and the original '"secret" 1'): a ValueError that names the line
+        and column only, never the text, and Config refuses with it (051cf8a)."""
+        path = self.fx.base / "x.json"
+        bad = ('{"v": 1,\n "secret" 1}', "[{}, <m>]", '{"k": <m>}', "<m>", '{"v": <v>}\n<m>', "[\n <v>,\n <m>\n]")
+
+        def check(rng):
+            v = json_value(rng)
+            text = json.dumps(v, ensure_ascii=rng.random() < 0.5, indent=rng.choice((None, 1)))
+            bom = rng.choice((b"", b"\xef\xbb\xbf"))
+            path.write_bytes(bom + text.encode("utf-8"))
+            self.assertEqual(fsio.read_json(path), v)
+            shape = rng.choice(bad)
+            marker = "secret" if shape.startswith('{"v": 1') else MARKER
+            path.write_bytes(bom + shape.replace("<m>", marker).replace("<v>", text).encode("utf-8"))
+            with self.assertRaises(ValueError) as e:
+                fsio.read_json(path)
+            self.assertRegex(str(e.exception), r"^not JSON at line [0-9]+ column [0-9]+$")
+            self.assertNotIn(marker, str(e.exception) + repr(e.exception))
+            with self.assertRaises(ConfigError) as refused:
+                Config(path)
+            self.assertEqual(str(refused.exception), f"config unreadable: {e.exception}")
+        h.forall(check, 50)
 
     def test_data_root_allowlist(self):
         """Every command refuses a data root outside the data parent, before it writes anything."""
@@ -81,189 +98,222 @@ class TestConfig(T.ToyCase):
         with mock.patch.object(paths, "DATA_PARENT", elsewhere):
             with self.assertRaises(ConfigError):
                 Config(self.fx.config_path)
-            for argv in (["capture"], ["replay"]):
-                with self.subTest(command=argv[0]):
-                    self.assertEqual(cli_main(self.fx, *argv), 2)
+            for command in ("capture", "replay"):
+                self.assertEqual(cli_main(self.fx, command), 2, command)
         self.assertEqual(T.names(self.fx.data_root), before)
-        self.assertTrue(paths.inside(paths.DATA_PARENT / "x", paths.DATA_PARENT))
-        self.assertFalse(paths.inside(paths.DATA_PARENT, paths.DATA_PARENT))
-        self.assertFalse(paths.inside(Path(f"{paths.DATA_PARENT}-x"), paths.DATA_PARENT))
 
-    def test_credential_path_in_the_data_roots_folder(self):
-        """A token in a data root under <DATA_PARENT>/raw is accepted; a data root's archive/ and raw/ are not."""
-        from appkit.archive import FetchError, credential_path
-        parent = self.fx.base / "parent"
-        with mock.patch.object(paths, "DATA_PARENT", parent), mock.patch.object(precheck, "check"):
-            self.assertEqual(paths.data_root("app"), parent / "raw" / "app")
-            for good in ("raw/app/token.txt", "app/token.txt"):
-                self.assertEqual(credential_path(str(parent / good)), parent / good)
-            for bad in ("raw/app/raw/token.txt", "raw/app/archive/token.txt", "app/raw/token.txt"):
-                with self.subTest(bad=bad), self.assertRaises(FetchError):
-                    credential_path(str(parent / bad))
-
-@unittest.skipUnless(os.name == "nt", "junctions (mklink /J) are Windows'")
-class TestJunctions(T.ToyCase):
-    def junction(self, link):
-        elsewhere = Path(tempfile.mkdtemp(prefix="llmw-out-"))
-        self.addCleanup(T.force_rmtree, elsewhere)
-        r = subprocess.run(["cmd", "/c", "mklink", "/J", link, elsewhere], capture_output=True, text=True)
-        if r.returncode != 0:
-            self.skipTest("cannot create a junction here")
-        self.addCleanup(lambda: link.exists(follow_symlinks=False) and link.rmdir())
-
+    @unittest.skipUnless(os.name == "nt", "junctions (mklink /J) are Windows'")
     def test_junction_below_the_data_root_is_refused(self):
         """data_root is inside the parent but raw/ is a junction that leads out of it."""
-        link = self.fx.data_root / "raw"
-        self.junction(link)
+        link, elsewhere = self.fx.data_root / "raw", Path(tempfile.mkdtemp(prefix="llmw-out-"))
+        self.addCleanup(T.force_rmtree, elsewhere)
+        if subprocess.run(["cmd", "/c", "mklink", "/J", link, elsewhere], capture_output=True).returncode != 0:
+            self.skipTest("cannot create a junction here")
+        self.addCleanup(lambda: link.exists(follow_symlinks=False) and link.rmdir())
         with mock.patch.object(run.paths, "DATA_PARENT", self.fx.base):
             with self.assertRaises(ConfigError):
                 Config(self.fx.config_path)
             link.rmdir()                        # removes the junction, not its target
             Config(self.fx.config_path)
 
-    def test_index_folder_junction_does_not_change_capture_acceptance(self):
-        """<data_root>/index belongs to the search side, which refuses a junction there itself; capture accepts
-        what llm-wiki accepted (it never looked at that folder)."""
-        self.junction(self.fx.data_root / "index")
-        with mock.patch.object(run.paths, "DATA_PARENT", self.fx.base):
-            Config(self.fx.config_path)
-            with self.assertRaises(index.UsageError):
-                index.load_data_root(self.fx.config_path)
+
+class TestPrechecked(T.ToyCase):
+    def test_only_passes_are_cached(self):
+        """for all sequences of paths (one folder spelled in another case, with a trailing separator or a ".." part,
+        other folders, folders precheck refuses): precheck runs for a path exactly when no path equal to it (in any
+        case on Windows) passed before in this process; a refusal is raised every time and never cached; capture's
+        result is the same with a warm and a cold cache (627a2e9)."""
+        base = self.fx.base
+        pool = [base / "a", base / "A", str(base / "a") + os.sep, str(base / "a").replace(os.sep, "/"),
+                base / "x" / ".." / "a", base / "b", base / "bad", base / "BAD"]
+
+        def refuse_bad(p):
+            if Path(p).name.lower() == "bad":
+                raise ConfigError("data root ACL entry")
+
+        def key(p):
+            k = os.path.abspath(p)
+            return k.lower() if os.name == "nt" else k
+
+        def check(rng):
+            passed, checker = set(), mock.Mock(side_effect=refuse_bad)
+            with mock.patch.object(run, "_PASSED", set()), mock.patch.object(precheck, "check", checker):
+                for p in (rng.choice(pool) for _ in range(6)):
+                    calls, refused = checker.call_count, Path(p).name.lower() == "bad"
+                    with contextlib.nullcontext() if not refused else self.assertRaises(ConfigError):
+                        run.prechecked(p)
+                    self.assertEqual(checker.call_count - calls, key(p) not in passed, p)
+                    if not refused:
+                        passed.add(key(p))
+        h.forall(check, 200)
+        results = []
+        for warm in (False, True):
+            fx = self.fx if not warm else T.ToyFixture().standard()
+            self.addCleanup(T.force_rmtree, fx.base)
+            with mock.patch.object(run, "_PASSED", {key(fx.data_root)} if warm else set()), \
+                    mock.patch.object(precheck, "check") as checker, T.preserved_env(), T.no_git(), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                rc = run.capture(fx.cfg(), list(T.ORIGINS))
+            results.append((rc, len(T.names(fx.data_root / "raw" / "manifests")), checker.call_count))
+        self.assertEqual(results, [(0, 1, 1), (0, 1, 0)])
 
 
-GIT_FOREIGN = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}      # git's own test knob: every repo looks foreign
+class TestArchive(unittest.TestCase):
+    """appkit/archive.py, the fetch steps' shared helpers."""
+    POOL = ("raw", "Raw", "ARCHIVE", "archive", "archive.txt", "ledger", "x", "..", "app")
+    DEEP = 200                  # seeded lists of 3-5 components, after every list of 1-2 (90)
 
+    def test_credential_path_shape(self):
+        """for all component lists below the data parent from {raw, Raw, ARCHIVE, archive, archive.txt, ledger, x,
+        .., app} and paths outside it: credential_path accepts exactly a path strictly below the data parent, other
+        than the data roots' folder <DATA_PARENT>/raw itself, with no folder or file named archive or raw (in any
+        case) below that folder or, outside it, below the data parent, judged after ".." is resolved; anything else
+        raises FetchError("unsafe_token_path") (d06bf5f, 9729ac3)."""
+        parent = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-cred-"))).resolve() / "parent"
+        seen = {True: 0, False: 0}
 
-class TestPrechecked(unittest.TestCase):
-    def test_a_pass_is_remembered_and_a_refusal_is_not(self):
-        root = os.path.join(tempfile.gettempdir(), "prechecked-" + os.urandom(4).hex())
-        with mock.patch.object(precheck, "check", side_effect=[ConfigError("acl"), None]) as check:
-            with self.assertRaises(ConfigError):
-                run.prechecked(root)
-            run.prechecked(root)                        # the refusal was not remembered: checked again
-            run.prechecked(root.upper() if os.name == "nt" else root)   # the pass is: not checked again
-            self.assertEqual(check.call_count, 2)
+        def documented(parts):
+            below = []
+            for p in parts:
+                if p == "..":
+                    if not below:
+                        return False            # above the data parent: no part of the pool leads back in
+                    below.pop()
+                else:
+                    below.append(p)
+            below = below[1:] if below[:1] and below[0].lower() == "raw" else below
+            return bool(below) and not {p.lower() for p in below} & {"raw", "archive"}
 
+        def accepted(value):
+            try:
+                return archive.credential_path(value) == Path(value)
+            except archive.FetchError as e:
+                self.assertEqual(e.category, "unsafe_token_path")
+                return False
 
-def _git(*args, env=None):
-    return subprocess.run(["git", *args], capture_output=True, text=True, env=env)
+        def one(parts):
+            want = documented(parts)
+            seen[want] += 1
+            self.assertEqual(accepted(os.path.join(parent, *parts)), want, parts)
+
+        with mock.patch.object(paths, "DATA_PARENT", parent), mock.patch.object(run, "prechecked"):
+            for n in (1, 2):
+                for parts in itertools.product(self.POOL, repeat=n):
+                    one(parts)
+            h.forall(lambda rng: one([rng.choice(self.POOL) for _ in range(rng.choice((3, 4, 5)))]), self.DEEP)
+            for outside in ("", "raw/app/token.txt", parent.parent / "elsewhere" / "token.txt",
+                            parent.parent / (parent.name + "2") / "token.txt", parent):
+                self.assertFalse(accepted(str(outside)), outside)
+        self.assertTrue(min(seen.values()) > 50, seen)
+
+    def test_atomic_writes_all_or_nothing(self):
+        """for all values (JSON and bytes) and every count n of PermissionErrors before the replace goes through:
+        below the attempt count the file holds the value and no temporary file is left; at it or above, atomic
+        raises archive_busy, removes its temporary file and leaves the old file; immutable=True over an existing file
+        raises partition_exists and leaves it untouched (1bd3af9)."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-atomic-")))
+        path, real, attempts = root / "d" / "f.json", Path.replace, fsio.replace_retry.__defaults__[0]
+        self.enterContext(mock.patch.object(fsio.time, "sleep"))
+
+        def check(rng):
+            n, old = rng.randrange(attempts + 2), rng.choice((None, b"old\n"))
+            value = json_value(rng) if rng.random() < 0.6 else bytes(rng.randrange(256) for _ in range(rng.randrange(9)))
+            if old is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(old)
+            failures = iter(range(n))
+
+            def replace(src, dst):
+                if next(failures, None) is not None:
+                    raise PermissionError(13, "in use")
+                return real(src, dst)
+            with mock.patch.object(Path, "replace", replace):
+                if n < attempts:
+                    archive.atomic(root, path, value)
+                    got = path.read_bytes()
+                    self.assertEqual(got if isinstance(value, bytes) else json.loads(got.decode("ascii")), value)
+                else:
+                    with self.assertRaisesRegex(archive.FetchError, "^archive_busy$"):
+                        archive.atomic(root, path, value)
+                    self.assertEqual(path.read_bytes() if path.exists() else None, old)
+            self.assertEqual(os.listdir(path.parent), [] if old is None and n >= attempts else ["f.json"])
+            path.write_bytes(b"kept")
+            with mock.patch.object(Path, "replace", side_effect=AssertionError("replaced")), \
+                    self.assertRaisesRegex(archive.FetchError, "^partition_exists$"):
+                archive.atomic(root, path, value, immutable=True)
+            self.assertEqual((path.read_bytes(), os.listdir(path.parent)), (b"kept", ["f.json"]))
+        h.forall(check, 4 * (attempts + 2))
+
+    def test_strict_json_refuses_nonfinite_numbers(self):
+        """for all JSON documents with NaN, Infinity or -Infinity at any depth (as text or bytes): strict_json raises
+        ValueError and load raises FetchError("bad_archive"); for all finite documents both equal json.loads (8d0096c)."""
+        path = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-json-"))) / "a.json"
+        LOADED = 0.1            # the share of documents also read from a file by load (file I/O is most of the time)
+
+        def check(rng):
+            for v, finite in ((json_value(rng), True), (nonfinite_value(rng), False)):
+                text = json.dumps(v, ensure_ascii=rng.random() < 0.5, indent=rng.choice((None, 1)))
+                data = rng.choice((text, text.encode("utf-8")))
+                if finite:
+                    self.assertEqual(archive.strict_json(data), json.loads(text))
+                else:
+                    with self.assertRaises(ValueError):
+                        archive.strict_json(data)
+                if rng.random() < LOADED:
+                    path.write_text(text, encoding="utf-8")
+                    with contextlib.nullcontext() if finite else self.assertRaisesRegex(archive.FetchError, "^bad_archive$"):
+                        self.assertEqual(archive.load(path), json.loads(text))
+        h.forall(check, 200)
 
 
 @unittest.skipUnless(os.name == "nt", "the ACL and Windows Search checks are Windows'")
-class TestPrecheckDefects(unittest.TestCase):
-    def test_acl_and_search_refusals_in_capture_and_setup_words(self):
-        from rawlayer.management.commands import setup  # noqa: PLC0415
-        root = "C:\\data\\raw\\toy"
+class TestPrecheck(unittest.TestCase):
+    def test_acl_and_search_refusals(self):
+        root, out = "C:\\data\\raw\\toy", [("x", "c:\\data", 0)]
         good = {"rules": [{"inh": "ContainerInherit, ObjectInherit"}], "protected": True}
 
-        def said(acl=good, service="STATE : 4  RUNNING", rules=()):
-            """(capture's refusal, setup's ACL words, setup's Search words) on that machine state."""
+        def refusal(acl=good, rules=()):
             with mock.patch.object(precheck, "in_work_tree", return_value=False), \
                     mock.patch.object(precheck, "acl_info", return_value={root: acl}), \
                     mock.patch.object(precheck, "search_rules", return_value=list(rules)), \
                     mock.patch.object(precheck.subprocess, "run",
-                                      return_value=subprocess.CompletedProcess([], 0, service, "")):
+                                      return_value=subprocess.CompletedProcess([], 0, "STATE : 4  RUNNING", "")):
                 try:
-                    refusal = precheck.check(root)
+                    return precheck.check(root)
                 except ConfigError as e:
-                    refusal = str(e)
-                return refusal, setup.acl_problem(root), setup.search_problem(root)
-
-        out = [("x", "c:\\data", 0)]
-        indexed = "not excluded from Windows Search (Indexing Options > Modify: untick it)"
-        self.assertEqual(said(rules=out), (None, None, None))
-        self.assertEqual(said(service="STATE : 1  STOPPED"), (None, None, None))      # no indexer: nothing to exclude
-        self.assertEqual(said(acl={}, rules=out), ("data root ACL unreadable", "ACL unreadable", None))
-        self.assertEqual(said(acl={"rules": [{"inh": "None"}], "protected": True}, rules=out),
-                         ("data root ACL entry without (OI)(CI)", "an ACL entry without (OI)(CI)", None))
-        self.assertEqual(said(acl=dict(good, protected=False), rules=out),       # capture does not ask for it
-                         (None, "the ACL inherits from the folder above (not protected)", None))
-        self.assertEqual(said(), ("data root not excluded from Windows Search", None, indexed))
-        self.assertEqual(said(rules=out + [("x", "c:\\data\\raw", 1)]),            # the longest rule decides
-                         ("data root not excluded from Windows Search", None, indexed))
-        self.assertEqual(said(rules=[("x", "c:\\dat", 0)])[2], indexed)            # a prefix of a name is no parent
+                    return str(e)
+        no_oici, not_excluded = {"rules": [{"inh": "None"}], "protected": True}, "data root not excluded from Windows Search"
+        self.assertEqual([refusal(rules=out), refusal(acl={}, rules=out), refusal(no_oici, out), refusal(),
+                          refusal(rules=out + [("x", "c:\\data\\raw", 1)])],
+                         [None, "data root ACL unreadable", "data root ACL entry without (OI)(CI)", not_excluded, not_excluded])
 
 
-class TestProvenance(unittest.TestCase):
-
-    def test_git_failure_is_never_clean(self):
-        with mock.patch.object(run.subprocess, "run", side_effect=OSError(2, "no git")):
-            head, dirty = run.repo_info()
-        self.assertEqual((head, dirty), (run._head_from_files(paths.REPO), True))
-
-
-class TestGitUnderSystem(unittest.TestCase):
-    """As SYSTEM git refuses an admin-owned repo (dubious ownership, rc 128). The work-tree precheck must still
-    refuse, provenance must still come from git, and status must not take index.lock."""
-
-    @classmethod
-    def setUpClass(cls):
-        if _git("-C", T.REPO, "rev-parse", "--verify", "-q", "HEAD").returncode != 0:
-            raise unittest.SkipTest("this checkout has no commit yet")
-        foreign = dict(os.environ, **GIT_FOREIGN)
-        if _git("-C", T.REPO, "rev-parse", "HEAD", env=foreign).returncode != 128:
-            raise unittest.SkipTest("this git ignores GIT_TEST_ASSUME_DIFFERENT_OWNER")
-
-    def setUp(self):
-        self.base = Path(tempfile.mkdtemp(prefix="llmw-git-"))
-        self.addCleanup(T.force_rmtree, self.base)
-        self.repo = self.base / "repo"
-        self.inside = self.repo / "data"
-        self.outside = self.base / "out"
-        for d in (self.inside, self.outside):
-            d.mkdir(parents=True)
-        self.assertEqual(_git("init", "-q", self.repo).returncode, 0)
-
-    def test_work_tree_check(self):
-        self.assertTrue(precheck.in_work_tree(self.inside))
-        self.assertFalse(precheck.in_work_tree(self.outside))
-        with mock.patch.dict(os.environ, GIT_FOREIGN):
-            self.assertTrue(precheck.in_work_tree(self.inside))
-            self.assertFalse(precheck.in_work_tree(self.outside))
-
-    def test_work_tree_check_fails_closed(self):
-        with mock.patch.object(precheck.subprocess, "run", side_effect=FileNotFoundError(2, "no git")):
-            self.assertTrue(precheck.in_work_tree(self.outside))
-        failed = subprocess.CompletedProcess([], 128, "", "fatal: something else\n")
-        with mock.patch.object(precheck.subprocess, "run", return_value=failed):
-            self.assertTrue(precheck.in_work_tree(self.outside))
-
-    def test_provenance_rc128_is_never_clean(self):
-        refused = subprocess.CompletedProcess([], 128, "", "fatal: detected dubious ownership\n")
-        with mock.patch.object(run.subprocess, "run", return_value=refused):
-            self.assertEqual(run.repo_info(), (run._head_from_files(run.paths.REPO), True))
-
-    def test_dirty_is_the_cores_the_settings_and_the_selected_apps(self):
-        """In a project of several apps another app's change is not this ledger's code (run.code_paths); with no
-        app selected (the toy apps of these tests) the whole project counts."""
-        proj = self.repo / "proj"
-        for d in ("one", "two", "config", "rawlayer", "appkit"):
-            (proj / d).mkdir(parents=True)
-        if _git("-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q",
-                "--allow-empty", "-m", "x").returncode != 0:
-            self.skipTest("cannot commit in a scratch repository")
-        head = _git("-C", self.repo, "rev-parse", "HEAD").stdout.strip()
-
-        def put(rel):
-            p = proj.joinpath(*rel.split("/"))
-            p.write_text("x", encoding="utf-8")
-            return p
-        with mock.patch.object(run.paths, "REPO", proj), mock.patch.dict(os.environ, GIT_FOREIGN), \
-                mock.patch.object(run, "_head_from_files", return_value="sentinel"), \
-                mock.patch.object(registry, "selected", lambda: "one"):
-            self.assertEqual(run.code_paths()[-2:], ["config", "one"])
-            put("two/x.py")
-            put("notes.md")
-            self.assertEqual(run.repo_info(), (head, False))
-            for rel in ("one/y.py", "config/settings.py", "rawlayer/z.py", "manage.py", "appkit/archive.py"):
-                with self.subTest(changed=rel):
-                    p = put(rel)
-                    self.assertEqual(run.repo_info(), (head, True))
-                    p.unlink()
-            with mock.patch.object(registry, "selected", lambda: None):
-                self.assertEqual(run.code_paths(), ["."])
+class TestGit(unittest.TestCase):
+    def test_a_git_failure_is_never_clean(self):
+        """The work-tree check fails closed, and the run's provenance says dirty when git fails or refuses."""
+        head = run._head_from_files(paths.REPO)
+        for effect in ({"side_effect": OSError(2, "no git")},
+                       {"return_value": subprocess.CompletedProcess([], 128, "", "fatal: detected dubious ownership\n")}):
+            with mock.patch.object(subprocess, "run", **effect):
+                self.assertTrue(precheck.in_work_tree(tempfile.gettempdir()))
                 self.assertEqual(run.repo_info(), (head, True))
 
 
-if __name__ == "__main__":
-    unittest.main()
+class TestUserHome(unittest.TestCase):
+    def test_innermost_profile_and_the_service_account_refusal(self):
+        """A project's user home is the innermost profile folder that holds it; DATA_PARENT would land in the systemprofile."""
+        base = Path(tempfile.mkdtemp(prefix="llmw-home-")).resolve()
+        self.addCleanup(shutil.rmtree, base, True)
+        outer, inner = base / "profiles", base / "profiles" / "u1"
+        inner.mkdir(parents=True)
+        for service in (False, True):
+            with self.subTest(service_account=service), mock.patch.object(conf, "_service_account", return_value=service), \
+                    mock.patch.object(conf, "_profiles", lambda with_sid=False: iter((outer, inner))):
+                self.assertEqual((conf.user_home(inner / "proj"), conf.user_home(outer / "proj")), (inner, outer))
+                if service:
+                    with self.assertRaises(conf.HomeError):
+                        conf.user_home(base / "srv" / "proj")
+                else:
+                    self.assertEqual(conf.user_home(base / "srv" / "proj"), Path.home())

@@ -10,7 +10,8 @@ import sys
 import uuid
 
 from rawlayer.capture.fsio import lock_fd, unlock_fd
-from rawlayer.capture.origins import Origin
+from rawlayer.capture import canon, fsio
+from rawlayer.capture.origins import Origin, OriginRead, Unstable
 from rawlayer.registry import identifiers, text  # noqa: F401 -- the apps import them from here
 
 
@@ -60,7 +61,7 @@ def atomic(root, path, value, immutable=False, skip_same=False):
     """Write value (JSON, sorted and ASCII; or bytes as they are) to a private temporary file, fsync, then replace,
     retried as capture retries its own replaces (a reader or a scanner may hold the old file). skip_same: leave a
     file that already holds exactly these bytes alone (only for a file whose mtime no record carries)."""
-    from rawlayer.capture.fsio import replace_retry
+    from rawlayer.capture.fsio import fsync_write, replace_retry
     path = inside(root, path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if immutable and path.exists():
@@ -75,10 +76,7 @@ def atomic(root, path, value, immutable=False, skip_same=False):
             pass                    # absent or unreadable: written as always
     tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     try:
-        with tmp.open("xb") as fh:
-            fh.write(value)
-            fh.flush()
-            os.fsync(fh.fileno())
+        fsync_write(tmp, value)
         try:
             replace_retry(tmp, path)
         except PermissionError:
@@ -88,8 +86,10 @@ def atomic(root, path, value, immutable=False, skip_same=False):
 
 
 def credential_path(value):
-    """A token or credential file as a Path: absolute, under the data parent, in a folder that passes capture's
-    precheck. Raises FetchError("unsafe_token_path") or precheck's ConfigError."""
+    """A token or credential file as a Path: absolute, strictly below the data parent but not the data roots' folder
+    <DATA_PARENT>/raw itself, with no folder or file named archive or raw (in any case) below that folder or, outside
+    it, below the data parent (judged on the resolved path), in a folder that passes capture's precheck. Raises
+    FetchError("unsafe_token_path") or precheck's ConfigError."""
     from rawlayer.capture import paths
     from rawlayer.capture.run import prechecked
     path = Path(value)
@@ -99,8 +99,8 @@ def credential_path(value):
     # shortcut: the folders are matched by their conventional names, not read from a config; upgrade if they become configurable
     roots = paths.data_root("_").parent.resolve()       # <DATA_PARENT>/raw, the folder of the data roots: not a ledger
     real = path.resolve()
-    if {"archive", "raw"} & {n.lower() for n in real.relative_to(
-            roots if real.is_relative_to(roots) else Path(paths.DATA_PARENT).resolve()).parts}:
+    below = real.relative_to(roots if real.is_relative_to(roots) else Path(paths.DATA_PARENT).resolve()).parts
+    if not below or {"archive", "raw"} & {n.lower() for n in below}:     # not below: the data parent or roots itself
         raise FetchError("unsafe_token_path")
     prechecked(path.parent)
     return path
@@ -121,18 +121,6 @@ def read_token(env, configured, bad):
     return value
 
 
-def fetch_first(ctx, enabled, archive, app):
-    """An origin's read with the app's *_sync on: run the app's fetch step into its archive first
-    (unless the fetch step itself started this capture: RAWLAYER_ARCHIVE_READY). Any fetch error stops the
-    origin's read, so nothing half-fetched is diffed."""
-    if enabled and os.environ.get("RAWLAYER_ARCHIVE_READY") != "1":
-        import importlib
-        from rawlayer.capture.run import prechecked
-        prechecked(archive)
-        if importlib.import_module(app + ".fetch").sync_config(ctx.cfg).get("errors"):
-            raise FetchError("collection_incomplete")
-
-
 class ArchiveOrigin(Origin):
     """An origin that reads the archive its app's fetch step keeps (AppConfig.archive `p`): it is named `<p>_archive`
     as its input attribute is, an app calls `self.fetch(ctx)` first in read / read_once, and `peak` lists the
@@ -140,14 +128,82 @@ class ArchiveOrigin(Origin):
     peak = ()
 
     def fetch(self, ctx):
-        app = type(self).__module__.partition(".")[0]       # the app's folder: <app>/origins.py holds the origin
-        fetch_first(ctx, getattr(ctx.cfg, self.name.removesuffix("_archive") + "_sync"),
-                    getattr(ctx.inputs, self.name), app)
+        """With the app's *_sync on, run its fetch step into the archive first (unless the fetch step itself started
+        this capture: RAWLAYER_ARCHIVE_READY). Any fetch error stops the read, so nothing half-fetched is diffed."""
+        if getattr(ctx.cfg, self.name.removesuffix("_archive") + "_sync") \
+                and os.environ.get("RAWLAYER_ARCHIVE_READY") != "1":
+            import importlib
+            from rawlayer.capture.run import prechecked
+            prechecked(getattr(ctx.inputs, self.name))
+            app = type(self).__module__.partition(".")[0]       # the app's folder: <app>/origins.py holds the origin
+            if importlib.import_module(app + ".fetch").sync_config(ctx.cfg).get("errors"):
+                raise FetchError("collection_incomplete")
 
     def estimate_peak(self, inputs):
         root = getattr(inputs, self.name)
         return sum(p.stat().st_size for folder, pattern in self.peak for p in (root / folder).glob(pattern)
                    if p.is_file())
+
+
+class ArchivePass:
+    """One stable pass over an archive whose manifest.json lists immutable exports/ partitions (claudecode,
+    discord): the OriginRead, its containers, the partition checks, the orphan count and the stability check."""
+
+    def __init__(self, root, denylist, origin):
+        self.root = Path(root)
+        self.manifest = self.root / "manifest.json"
+        self.before = fsio.read_shared(self.manifest)
+        self.man = strict_json(self.before)
+        self.rd = OriginRead(origin, denylist)
+        self.referenced = set()
+
+    def container(self, rel, status="ok", path=None):
+        sid = canon.source_id(rel)
+        self.rd.containers[sid] = {"status": status}
+        if status == "ok":
+            self.rd.asof[sid] = fsio.mtime_s(path or self.manifest)
+        return sid
+
+    def failed(self, note, head, files, safe):
+        """A container that cannot be trusted: its manifest entry and every safe partition of it are errors."""
+        self.rd.notes[note] += 1
+        self.container(head, "error")
+        for rel in files:
+            if safe(rel):
+                self.container(rel, "error")
+
+    def partitions(self, files, safe, within, items, count, owner, mismatch, project=list):
+        """(failure note or None, [(rel, path, project(items))]) of one container's partition list."""
+        if not all(safe(r) for r in files):
+            return "bad_file", []
+        if files != sorted(files) or len(set(files)) != len(files):
+            return "order_bad", []
+        bounds, parsed = [Path(p).resolve() for p in within], []
+        for rel in files:
+            try:
+                path = self.root / rel
+                if not all(path.resolve().is_relative_to(b) for b in bounds):
+                    raise ValueError("path")
+                obj = strict_json(fsio.read_shared(path))
+                values = obj.get(items)
+                if not isinstance(values, list) or len(values) > 10000 or not all(isinstance(v, dict) for v in values):
+                    raise ValueError(items)
+                if type(obj.get(count)) is not int or obj[count] != len(values):
+                    return "count_mismatch", []
+                if not owner(obj):
+                    return mismatch, []
+                parsed.append((rel, path, project(values)))
+            except (OSError, ValueError, AttributeError):
+                return "bad_file", []
+        return None, parsed
+
+    def finish(self):
+        for path in (self.root / "exports").rglob("*.json"):
+            if path.relative_to(self.root).as_posix() not in self.referenced:
+                self.rd.notes["orphan_file"] += 1
+        if fsio.read_shared(self.manifest) != self.before:
+            raise Unstable()
+        return self.rd
 
 
 @contextlib.contextmanager

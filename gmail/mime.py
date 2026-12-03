@@ -43,6 +43,8 @@ def decode(payload, declared):
 
 
 def clean_text(value):
+    value = value.replace("\x00", "")      # a NUL is no text, and C string APIs downstream stop at it
+
     def strip(match):
         raw = match[0]
         tail = raw[len(raw.rstrip('.,;!)')):]

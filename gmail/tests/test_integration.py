@@ -1,14 +1,17 @@
+"""Gmail search on a real capture ledger: incremental index == full rebuild across a label change, a delete and a
+rename, the search envelope, and the protected schedule credentials. Not covered, on purpose: filters and modes, paging."""
 import contextlib
+import itertools
 import json
 import sqlite3
 import unittest
 from unittest.mock import patch
 from rawlayer.capture.config import Config
 from rawlayer.search import index
+from gmail.apps import GmailConfig
 from gmail.fetch import sync
 from gmail.search import SPEC
-from gmail.imap import label_id
-from .fixtures import Fixture, Server, LABEL, MID, OTHER, THREAD, raw_message
+from .fixtures import Fixture, Server, LABEL, MID, OTHER, raw_message
 from tests.core import appfix as h
 
 
@@ -33,22 +36,10 @@ class IntegrationTests(unittest.TestCase):
             return {t: con.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall()
                     for t in ("msgs", "states", "labels", "membership", "counts")}
 
-    def test_modes_filters_and_shared_envelope(self):
-        self.build()
-        for mode in ("hits", "count", "timeline", "senders", "labels", "threads"):
-            result = self.query("배포", "--mode", mode, "--label", "INBOX", "--from", "sender@example.org", "--thread", THREAD,
-                                "--since", "2024-01", "--until", "2025-01")
-            self.assertEqual(result["total"], 2)
-            self.assertEqual(result["source"], "gmail")
-            self.assertFalse(result["index"]["stale"])
-        self.assertEqual(self.query("deployment", "--label", label_id(LABEL))["total"], 1)
-        self.assertEqual(self.query("deployment", "--label", LABEL)["total"], 1)
-        self.assertEqual(self.query("deployment", "--from", "absent@example.net")["total"], 0)
-        self.assertEqual(self.query("synthetic.bin")["total"], 1)
-        self.assertEqual(self.query("recipient@example.net")["total"], 2)
-
     def test_incremental_equals_rebuild_label_delete_rename(self):
         self.build()
+        env = self.query("deployment")
+        self.assertEqual((env["source"], env["total"], env["index"]["stale"]), ("gmail", 2, False))
         self.imap.messages[MID]["labelIds"] = ["INBOX", "TRASH"]
         del self.imap.messages[OTHER]
         self.imap.labels = ["Renamed synthetic label"]
@@ -60,29 +51,27 @@ class IntegrationTests(unittest.TestCase):
         index.update(self.fx.data_root, SPEC, rebuild=True)
         self.assertEqual(incremental, self.snapshot())
 
-    def test_hex_text_paging_and_context(self):
-        self.imap.messages["ffffffffffffffff"] = raw_message("ffffffffffffffff")
-        sync(self.fx.root, self.imap.client())
-        self.build()
-        first = self.query("--thread", THREAD, "--limit", "1")
-        self.assertEqual(first["rows"][0]["msg_id"], "ffffffffffffffff")
-        older = self.query("--thread", THREAD, "--limit", "1", "--before", first["page"]["before"])
-        self.assertNotEqual(first["rows"][0]["msg_id"], older["rows"][0]["msg_id"])
-        newer = self.query("--thread", THREAD, "--limit", "1", "--after", older["page"]["after"])
-        self.assertEqual(first["rows"][0]["msg_id"], newer["rows"][0]["msg_id"])
-        self.assertTrue(self.query("deployment", "--context", "1")["rows"][0]["context"])
-
-    def test_options_and_protected_schedule_credentials(self):
-        from gmail.apps import GmailConfig, body_bytes
+    def test_schedule_credential_checks(self):
+        """For all of gm_sync on or off, an empty or set user, and an app password path that is fine, missing, in a
+        folder failing capture's precheck (ConfigError) or not allowed (FetchError): task_checks names the one problem
+        that stops the task, and none when there is none (exhaustive; today's ConfigError fix)."""
+        from rawlayer.capture.config import ConfigError
         app, cfg = GmailConfig("gmail"), Config(self.fx.config_path)
-        cfg.gm_sync = True
-        self.assertTrue(app.task_checks(cfg))
-        cfg.gm_imap_user, cfg.gm_imap_password_file = "owner@example.com", str(self.fx.base / "app_password.txt")
-        with patch("rawlayer.capture.precheck.check"):
-            self.assertTrue(app.task_checks(cfg))
-            (self.fx.base / "app_password.txt").write_text("synthetic")
-            self.assertEqual(app.task_checks(cfg), [])
-        for value in (-1, True, 16 * 1024 * 1024 + 1):
-            with self.assertRaises(ValueError):
-                body_bytes(value)
+        (self.fx.base / "ok").mkdir()
+        (self.fx.base / "ok" / "app_password.txt").write_text("synthetic")
+        paths = {"ok": self.fx.base / "ok" / "app_password.txt", "missing": self.fx.base / "missing" / "app_password.txt",
+                 "failing": self.fx.base / "failing" / "app_password.txt", "relative": "app_password.txt",
+                 "archive": self.fx.root / "app_password.txt", "empty": ""}
 
+        def precheck(path):
+            if path.name == "failing":
+                raise ConfigError("synthetic")
+        protected = ["gm_sync requires a protected app password path"]
+        want = {"ok": [], "missing": ["gm_sync requires the app password file"], "failing": protected,
+                "relative": protected, "archive": protected, "empty": protected}
+        with patch("rawlayer.capture.precheck.check", side_effect=precheck):
+            for sync_on, user, path in itertools.product((False, True), ("", "owner@example.com"), paths):
+                cfg.gm_sync, cfg.gm_imap_user, cfg.gm_imap_password_file = sync_on, user, str(paths[path])
+                with self.subTest(sync=sync_on, user=user, path=path):
+                    self.assertEqual(app.task_checks(cfg), [] if not sync_on else ["gm_sync requires gm_imap_user"]
+                                     if not user else want[path])

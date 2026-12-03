@@ -5,11 +5,10 @@ records. Internal CRDT-only bodies are reported as unsupported, never guessed.
 """
 import contextlib
 import datetime as dt
-import json
 import os
 from pathlib import Path
 import sqlite3
-from appkit.archive import FetchError, atomic, inside, load, locked, now
+from appkit.archive import FetchError, atomic, inside, load, locked, now, strict_json
 from .origins import nt_id
 from .origins import project
 
@@ -28,7 +27,7 @@ def _json(value, fallback):
         return fallback
     if isinstance(value, (str, bytes)):
         try:
-            return json.loads(value)
+            return strict_json(value)
         except (ValueError, UnicodeError):
             raise FetchError("bad_cache_json") from None
     return value

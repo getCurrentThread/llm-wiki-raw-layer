@@ -13,7 +13,6 @@ from typing import NamedTuple
 
 from .. import registry
 from ..management.base import wants_json
-from . import dense
 from . import fts
 from . import index
 from . import normalize
@@ -25,9 +24,9 @@ WINDOW_TERM_ROWS = 2000              # a term in more rows than this is too comm
 class Filters:
     """WHERE parts every source shares: --since/--until on the range column and --include-deleted. A source's
     subclass appends its label filters after super().__init__() and widens selector/summary."""
-    range_col = "ts"                 # t.<col> the time window filters (ts / ts_ms)
-    range_scale = 1                  # what a parsed --since/--until (seconds) multiplies by (ms columns: 1000)
-    until_pad = 0                    # an inclusive --until: 999 with a ms column
+    range_col = "ts_ms"              # t.<col> the time window filters (kakaotalk: ts, in seconds)
+    range_scale = 1000               # what a parsed --since/--until (seconds) multiplies by (a seconds column: 1)
+    until_pad = 999                  # an inclusive --until: its second's last ms (a seconds column: 0)
     deleted_sql = "t.deleted = 0"    # what hides deleted rows unless --include-deleted
 
     def __init__(self, a, tz):
@@ -94,10 +93,10 @@ class SearchDriver:
     browse_hint = ""                 # the usage error when neither a query nor a selector is given
     # dense retrieval (dense.py); a source without container_col has no embeddings and --hybrid falls back
     key_col = ""                     # the stable record key column: survives an index rebuild (never id)
+    key_select = ""                  # what filtered_keys() reads for rec_key() when key_col alone does not do
     container_col = ""               # what a chunk never crosses: the room / channel / page / mail column
     container_src = ""               # a table keyed by container_col whose seq marks a label change ('' none)
     chunk_gap_s = None               # chat: seconds of silence that start a new chunk; documents: None
-    chunk_version = "1"              # bump when chunk_units() output changes (embed then re-chunks every container)
 
     def __init__(self, spec):
         self.spec = spec             # the module's SourceIndex (open_search/warn_if_stale stamp against it)
@@ -215,34 +214,35 @@ class SearchDriver:
 
     # ---- the shared queries
     def compile(self, query, literal=False):
-        """(q, exact, normalized): the compiled query to run, the query as typed when normalization changed it
-        (else None), and the normalized query string (else None). The typed query is compiled first, so its errors
-        are the ones reported; a rewrite the compiler refuses (a literal term next to the OR it added) is retried
-        without the added alternatives."""
+        """(q, exact, normalized, made): the compiled query to run, the query as typed when normalization changed it
+        (else None), the normalized query string (else None), and the terms the rewrite made (the compiler's
+        bridged). The typed query is compiled first, so its errors are the ones reported; a rewrite the compiler
+        refuses (a literal term next to the OR it added) is retried without the added alternatives."""
         try:
             typed = fts.build_fts_query(query)
         except fts.QueryError as e:
             raise UsageError(f"bad query: {e}") from None
         if literal:
-            return typed, None, None
+            return typed, None, None, ()
         canonical = normalize.canonical(query)
         for expand in (True, False):
-            nq = normalize.rewrite(query, expand)
+            made = set()    # the terms the rewrite made keep bridging a space, as the typed ones they came from do
+            nq = normalize.rewrite(query, expand, made)
             if nq == canonical:
                 break
-            try:        # the terms the rewrite made keep bridging a space, as the typed ones they came from do
-                made = {t for _, _, t in fts._split_terms(nq)} - {t for _, _, t in fts._split_terms(query)}
-                return fts.build_fts_query(nq, made), typed, nq
+            try:
+                return fts.build_fts_query(nq, made), typed, nq, made
             except fts.QueryError:
                 continue
-        return typed, None, None
+        return typed, None, None, ()
 
-    def loosen(self, query, literal):
-        """(q, query string) with the terms OR-ed, for a hits search that matched nothing; None when there is none."""
+    def loosen(self, query, literal, made=()):
+        """(q, query string) with the terms OR-ed, for a hits search that matched nothing; None when there is none.
+        made: compile()'s, when query is its normalized query."""
         loose = None if literal else normalize.relax(query)
         if loose:
             try:
-                return fts.build_fts_query(loose), loose
+                return fts.build_fts_query(loose, made), loose
             except fts.QueryError:
                 pass
         return None
@@ -305,10 +305,10 @@ class SearchDriver:
 
     def filtered_keys(self, con, q, flt, n):
         """The stable keys of the rows that pass the filters and q's excluded terms, or None when more than n do
-        (only key_col is read: a source whose rec_key() needs more overrides this too)."""
+        (only key_select, or else key_col, is read)."""
         body, params = self.body(q._replace(fts="", verify=[], weak=[], alt=()), flt)
-        k = self.key_col
-        keys = [self.rec_key(r) for r in con.execute(f"SELECT t.{k} AS {k} {body} LIMIT ?", params + [n + 1])]
+        sel = self.key_select or f"t.{self.key_col} AS {self.key_col}"
+        keys = [self.rec_key(r) for r in con.execute(f"SELECT {sel} {body} LIMIT ?", params + [n + 1])]
         return None if len(keys) > n else keys
 
     def hits(self, con, a, q, flt, tz, exact=None):
@@ -337,6 +337,7 @@ class SearchDriver:
         every positive term; the tightest first (fewest rows between the ones holding the terms), then the newest.
         Each is named by its row holding the most terms (its anchor). None when there is none: no sidecar, an OR,
         fewer than two terms, or a term in more than WINDOW_TERM_ROWS rows."""
+        from . import dense  # noqa: PLC0415 -- its http/email imports would cost every plain search ~35 ms
         terms = fts._split_terms(query)
         pos = [normalize._show("AND", p, t) for op, p, t in terms if op == "AND"]
         neg = [normalize._show(op, p, t) for op, p, t in terms if op == "NOT"]
@@ -431,18 +432,23 @@ class SearchDriver:
 
     def aggregate(self, con, a, q, flt, tz):
         body, params = self.body(q, flt)
-        total = con.execute(f"SELECT count(*) {body}", params).fetchone()[0]
         if a.mode == "count":
+            total = con.execute(f"SELECT count(*) {body}", params).fetchone()[0]
             return {"mode": "count", "total": total, "rows": []}
-        if a.mode == "timeline":
-            rows = con.execute(f"SELECT {index.month_sql('t.ts', tz)} AS bucket, count(*) AS n {body} AND t.ts > 0 "
-                               f"GROUP BY bucket ORDER BY bucket", params).fetchall()
+        if a.mode == "timeline":    # one pass: rows without a date fall in the NULL bucket, counted in the total only
+            rows = con.execute(f"SELECT CASE WHEN t.ts > 0 THEN {index.month_sql('t.ts', tz)} END AS bucket, "
+                               f"count(*) AS n {body} GROUP BY bucket ORDER BY bucket", params).fetchall()
+            total = sum(r["n"] for r in rows)
+            rows = [r for r in rows if r["bucket"] is not None]
             kept, omitted = index.clip_buckets([{"bucket": r["bucket"], "n": r["n"]} for r in rows], a.limit)
             return {"mode": "timeline", "total": total, "rows": kept, "omitted_buckets": omitted}
         col = self.group_modes[a.mode].col
+        # the total is the sum over every group (the window runs before LIMIT): one pass over the matches
         rows = con.execute(f"SELECT {col} AS gid, count(*) AS n, MIN(CASE WHEN t.ts > 0 THEN t.ts END) AS f, "
-                           f"MAX(CASE WHEN t.ts > 0 THEN t.ts END) AS l {body} GROUP BY {col} ORDER BY n DESC, gid "
-                           f"LIMIT ?", params + [a.limit]).fetchall()
+                           f"MAX(CASE WHEN t.ts > 0 THEN t.ts END) AS l, sum(count(*)) OVER () AS total {body} "
+                           f"GROUP BY {col} ORDER BY n DESC, gid LIMIT ?", params + [a.limit]).fetchall()
+        total = rows[0]["total"] if rows else (0 if a.limit > 0 else
+                                               con.execute(f"SELECT count(*) {body}", params).fetchone()[0])
         return {"mode": a.mode, "total": total, "rows": [self.group_row(con, r, a.mode, tz) for r in rows]}
 
     # ---- entry point (what the module-level run() delegates to)
@@ -473,9 +479,10 @@ class SearchDriver:
         if a.hybrid and a.sort != "rank":
             raise UsageError("--sort orders keyword hits by date: not with --hybrid, which ranks them")
         q = exact = normalized = None
+        made = ()
         relaxed = window = False
         if query is not None and extra is None:
-            q, exact, normalized = self.compile(query, a.literal)
+            q, exact, normalized, made = self.compile(query, a.literal)
         con, meta, fresh = index.open_search(data_root, self.spec)
         try:
             index.warn_if_stale(self.spec, fresh)
@@ -500,11 +507,12 @@ class SearchDriver:
                 elif a.mode == "hits":
                     res, hy = None, None
                     if a.hybrid:
+                        from . import dense  # noqa: PLC0415
                         body, params = self.body(q, flt)
                         # its keyword list is the windows', or relaxes, as plain hits do
                         none = not con.execute(f"SELECT 1 {body} LIMIT 1", params).fetchone()
                         win = self.window_hits(con, a, query, q, flt, data_root) if none and not a.literal else None
-                        lo = self.loosen(normalized or query, a.literal) if none and not win else None
+                        lo = self.loosen(normalized or query, a.literal, made) if none and not win else None
                         if lo:
                             (q, normalized), exact, relaxed = lo, None, True
                         res, hy = dense.hybrid(self, con, a, query, q, exact, flt, tz, data_root, fresh, relaxed,
@@ -519,7 +527,7 @@ class SearchDriver:
                                         f"only until `manage.py embed {self.name}` runs")
                     if res is None:
                         res = self.hits(con, a, q, flt, tz, exact)
-                        lo = self.loosen(normalized or query, a.literal) if not res["total"] and not relaxed else None
+                        lo = self.loosen(normalized or query, a.literal, made) if not res["total"] and not relaxed else None
                         if lo:
                             (q, normalized), relaxed = lo, True
                             res = self.hits(con, a, q, flt, tz)
@@ -532,12 +540,14 @@ class SearchDriver:
                         res["hybrid"] = hy
                 else:
                     res = self.aggregate(con, a, q, flt, tz)
+            shown = len(res["rows"])
+            folded = a.dedup and dedup(res["rows"])     # the whole texts: two that differ past --max-text differ
             if a.max_text and (cut := cut_texts(res["rows"], a.max_text)):
                 index.note(f"{cut} text(s) longer than --max-text {a.max_text} were cut there (cut: true); "
                            f"--max-text 0 prints them whole")
-            if res["mode"] == "hits" and res["total"] > len(res["rows"]):
-                index.note(f"{len(res['rows'])} of {res['total']} rows shown: raise --limit for the rest")
-            if a.dedup and (folded := dedup(res["rows"])):
+            if res["mode"] == "hits" and res["total"] > shown:
+                index.note(f"{shown} of {res['total']} rows shown: raise --limit for the rest")
+            if folded:
                 index.note(f"{folded} row(s) with the text of an earlier row were folded into it (also)")
             if a.fields:
                 keep_fields(res["rows"], {f.strip() for f in a.fields.split(",")})
@@ -554,12 +564,13 @@ class SearchDriver:
 
 
 def cut_texts(rows, n):
-    """Cut the "text" and "tools" of rows (and of their "context" rows) longer than n characters to n + "…",
-    setting "cut": true on that row; -> how many texts were cut."""
+    """Cut the "text", "tools" and "recipients" of rows (and of their "context" rows) longer than n + 1 characters
+    to n + "…" (one of n + 1 would lose a character and save none), setting "cut": true on that row; -> how many
+    texts were cut."""
     cut = 0
     for row in rows:
         for k in ("text", "tools", "recipients"):
-            if isinstance(row.get(k), str) and len(row[k]) > n:
+            if isinstance(row.get(k), str) and len(row[k]) > n + 1:
                 row[k], row["cut"] = row[k][:n] + "…", True
                 cut += 1
         cut += cut_texts(row["context"] if isinstance(row.get("context"), list) else (), n)
@@ -613,14 +624,14 @@ def lines(env, width=140):
         return next((r[k] for k in PLACE_KEYS if r.get(k)), "")
 
     def line(r, of=None):                   # of: the hit a context row belongs to (it may not name its app or place)
-        app = [(of or r)["app"]] if "app" in (of or r) else []
+        own = r if "app" in r else of or {}
+        app = [own["app"]] if "app" in own else []
         if "n" in r and "date" not in r:
-            cols = [*app, index.flat(str(r.get("label") or r.get("bucket") or "")), r["n"]]
+            cols = [*app, r.get("label") or r.get("bucket"), r["n"]]
         else:
             text = r.get("snippet") or index.clip(index.flat(r.get("text")), width)
-            cols = [r.get("date"), *app, place(r) or place(of or {}), r.get("sender") or r.get("role"),
-                    index.flat(text)]
-        return " | ".join(str(c or "") for c in cols)
+            cols = [r.get("date"), *app, place(r) or place(of or {}), r.get("sender") or r.get("role"), text]
+        return " | ".join(index.flat(str(c or "")) for c in cols)     # a line break in any value would split the row
 
     rows = env.get("rows") or []
     apps = env.get("apps") or {}
@@ -632,6 +643,7 @@ def lines(env, width=140):
     out.extend(f"# note: {n}" for n in env.get("notes") or [])
     if env.get("page"):
         out.append("# page " + json.dumps(env["page"], ensure_ascii=False))
+    out = [index.flat(h) for h in out]      # a note, an error or an app name may hold a line break too
     for r in rows:
         out.append(line(r))
         if isinstance(r.get("context"), list):

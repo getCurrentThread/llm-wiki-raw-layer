@@ -53,10 +53,11 @@ Positive terms combine left to right with AND (the default) and OR, AND binding 
 (as in FTS5). The result is that combination AND NOT (any excluded term matches), excluded terms
 using the same per-term rule as positive ones.
 
-Refused with QueryError: an empty query; a query without a positive term; a first term that is
-excluded; OR next to an excluded term; an unquoted `name:` term with a name of two or more letters
-(looks like an FTS column filter; "://" URLs and a drive such as "C:/Users" are fine); any literal term (positive or
-excluded) in a query that uses OR -- a literal term cannot be OR-ed inside the FTS expression
+Refused with QueryError: an empty query; more than MAX_TERMS terms; a query without a positive term; a first
+term that is excluded; OR next to an excluded term; any query holding SEP (U+E000, below: rs_contains would read it
+as a prefix mark); an unquoted `name:` term with a name of two or more letters (looks like an FTS column filter;
+"://" URLs and a drive such as "C:/Users" are fine); any literal term (positive or excluded) in a query that
+uses OR -- a literal term cannot be OR-ed inside the FTS expression
 without returning a wrong count; and a non-literal term with an L run longer than MAX_TERM_RUN
 characters. SQLite FTS5 silently cuts every token at 32768 bytes (FTS5_MAX_TOKEN_SIZE), in the
 index and in the query alike, so such a run would also match a longer run that merely starts with
@@ -84,7 +85,8 @@ term simply get no HEAD/TAIL token, which is what makes their outer side "open".
 fix the ngram-1 miss where "10월" emitted the lone token "월" while "10월에" held only "월에".
 The phrase is exact: no literal check is needed for these terms -- except a pair term, whose phrase also
 matches the bridged "회 의": its rows are verified with rs_contains() as well (per OR group when the query
-has OR, see Query.alt). A stem that the driver's normalization made is exempt (build_fts_query's `bridged`).
+has OR, see Query.alt). A stem that the driver's normalization made is exempt (build_fts_query's `bridged`: every
+positive term with that text, a typed one too); an excluded pair term never is.
 
 A literal term is checked with rs_contains() (see register_functions()) and, when possible,
 narrowed through the index by a phrase that is a necessary condition: the term tokenised the same
@@ -101,6 +103,7 @@ table's `rank` weigh a `tng` match TITLE_WEIGHT times an `ng` match, so title hi
 
 import re
 import unicodedata
+from operator import add as _concat
 from typing import NamedTuple
 
 # Bump TOKENIZER_VERSION when tokenization changes (an index built by another version must be
@@ -137,6 +140,7 @@ _COLUMN_FILTER = re.compile(r"^[A-Za-z_]{2,}:.")  # word:value; "Re:" / "TODO:" 
 _QUOTES = {0x201C: '"', 0x201D: '"', 0xFF02: '"'}   # curly and fullwidth double quotes read as '"'
 # Longest Latin/digit run a non-literal term may carry: below FTS5's 32768-byte token cut (see the docstring).
 MAX_TERM_RUN = 32000
+MAX_TERMS = 500         # each term is a clause of one SQL expression, whose depth SQLite caps at 1000
 
 
 def norm(text: str) -> str:
@@ -157,53 +161,37 @@ def _kind(ch: str):
     return None
 
 
-TOUCH, APART, BRIDGED = 0, 1, 2      # the gap before a run (APART and BRIDGED are truthy: dropped characters)
-
-
-def _runs(normed: str) -> list:
-    """Maximal runs of a normalised string as (kind, run, gap_before) triples.
-
-    gap_before is APART when dropped characters separate this run from the previous run, BRIDGED when that is one
-    space between two N runs, and TOUCH otherwise; always TOUCH for the first run (dropped characters before it
-    separate it from nothing).
-    """
-    out = []
-    end = 0
-    for m in _RUN_RE.finditer(normed):
-        kind = "N" if m.group(1) else "L"
-        gap = TOUCH
-        if out and m.start() > end:
-            gap = BRIDGED if kind == "N" and out[-1][0] == "N" and normed[end:m.start()] == " " else APART
-        out.append((kind, m.group(0), gap))
-        end = m.end()
-    return out
-
-
-def _tokens_of(runs: list) -> list:
-    """Token stream for a run list (the ng_tokens rule; see the module docstring)."""
-    toks = []
-    last = len(runs) - 1
-    for idx, (kind, run, gap) in enumerate(runs):
-        if gap == BRIDGED:
-            toks.append(runs[idx - 1][1][-1] + run[0])
-        elif gap:
-            toks.append(SEP)
-        if kind == "L":
-            toks.append(run)
-            continue
-        if idx > 0 and not gap and runs[idx - 1][0] == "L":
-            toks.append(run[0])  # HEAD: a Latin/digit run touches this run on the left
-        toks.extend(run[i:i + 2] for i in range(len(run) - 1))
-        if idx < last and not runs[idx + 1][2] and runs[idx + 1][0] == "L":
-            toks.append(run[-1])  # TAIL: a Latin/digit run touches this run on the right
-    return toks
-
-
 def ng_tokens(text: str) -> list:
-    """Tokens for the n-gram index (CJK bigrams + head/tail, Latin runs, SEP between gaps)."""
+    """Tokens for the n-gram index (CJK bigrams + head/tail, Latin runs, SEP between gaps), one pass over norm(text)."""
     if not text:
         return []
-    return _tokens_of(_runs(norm(text)))
+    s = norm(text)
+    toks = []
+    app, ext = toks.append, toks.extend
+    prev_n = None           # the previous run when it is an N run
+    end = None              # where the previous run stopped; None before the first
+    for m in _RUN_RE.finditer(s):
+        start, stop = m.span()
+        if m.lastindex == 1:
+            run = m.group(1)
+            if end is not None:
+                if start != end:        # BRIDGED (one space between two N runs) or APART
+                    app(prev_n[-1] + run[0] if prev_n is not None and start == end + 1 and s[end] == " " else SEP)
+                elif prev_n is None:
+                    app(run[0])         # HEAD: a Latin/digit run touches this run on the left
+            if len(run) > 1:
+                ext(map(_concat, run, run[1:]))
+            prev_n = run
+        else:
+            if end is not None:
+                if start != end:
+                    app(SEP)
+                elif prev_n is not None:
+                    app(prev_n[-1])     # TAIL of the N run this Latin/digit run touches
+            app(m.group(2))
+            prev_n = None
+        end = stop
+    return toks
 
 
 def ng_text(text: str) -> str:
@@ -314,24 +302,17 @@ def _phrase(toks: list, prefix: bool = False) -> str:
     return '"' + " ".join(toks) + '"' + ("*" if prefix else "")
 
 
-def _literal_phrase(t: str, prefix: bool = False) -> str:
-    """A necessary-condition phrase for the literal (normalised) text t, or '' if none.
-
-    If t matches m (the edge rule), every Latin run of t is a whole run of m (closed by t's own D characters
-    or by the edge rule), so t's tokens appear consecutively in m's token stream. CJK edge runs need nothing
-    special: their bigrams are bigrams of m's run, and head/tail tokens only arise between two runs of t.
-    """
-    toks = _tokens_of(_runs(t))
-    return _phrase(toks, prefix) if any(tok != SEP for tok in toks) else ""
-
-
 def build_fts_query(query: str, bridged=()) -> Query:
     """Translate a user query into an index expression plus literal checks (see module docs). A term in
     `bridged` is not held to the pair rule: the driver passes the stems its normalization made, so that the
     rewritten query still finds every row of the typed one ("송금을" finds "송 금을", so its stem "송금" must)."""
+    if SEP in query:        # a needle ending in SEP is a prefix term's (contains())
+        raise QueryError("U+E000 is the index's own separator character and cannot be searched for")
     terms = _split_terms(query)
     if not terms:
         raise QueryError("empty query")
+    if len(terms) > MAX_TERMS:
+        raise QueryError(f"more than {MAX_TERMS} terms -- search for fewer")
     if terms[0][0] == "NOT":
         raise QueryError('a query cannot start with an excluded (-) term -- put a positive term first, '
                          'or quote it ("-word") to search for the text itself')
@@ -352,8 +333,9 @@ def build_fts_query(query: str, bridged=()) -> Query:
         if prefix:
             text = text[:-1]
         t = norm(text)
+        toks = ng_tokens(t)
         literal = is_phrase or _loses_characters(text) or is_weak_term(text)
-        if not literal and any(kind == "L" and len(run) > MAX_TERM_RUN for kind, run, _gap in _runs(t)):
+        if not literal and any(len(tok) > MAX_TERM_RUN for tok in toks):     # an L run is one token
             raise QueryError(f"a Latin/digit run longer than {MAX_TERM_RUN} characters cannot be matched "
                              f"exactly (SQLite FTS5 cuts longer tokens) -- search for a shorter part of it")
         if literal and has_or:
@@ -369,12 +351,14 @@ def build_fts_query(query: str, bridged=()) -> Query:
                 continue
             marks.append(text)
             (weak if is_weak_term(text) else verify).append(needle)
-            ph = _literal_phrase(t, prefix)
+            # t's tokens are consecutive in a matching m's: each Latin run of t is a whole run there (edge rule)
+            ph = _phrase(toks, prefix) if any(tok != SEP for tok in toks) else ""
             if ph and ph not in narrow:
                 narrow.append(ph)
             continue
-        pair = len(t) == 2 and all(_kind(c) == "N" for c in t) and text not in bridged
-        ph = _phrase(ng_tokens(t), prefix and t[-1] in _LATIN)
+        # an excluded term is never bridged: excluding "송 금" as well would hide rows the typed query shows
+        pair = len(t) == 2 and all(_kind(c) == "N" for c in t) and (op == "NOT" or text not in bridged)
+        ph = _phrase(toks, prefix and t[-1] in _LATIN)
         if op == "NOT":
             if pair:
                 exclude.append(t)       # the phrase would also exclude the bridged "회 의"
@@ -436,9 +420,27 @@ def contains(text, needle) -> int:
     return 0
 
 
+_CONJOINING = re.compile("[\u1100-\u11ff\ua960-\ua97f\ud7b0-\ud7ff]")
+
+
+def contains_syllables(text, needle) -> int:
+    """rs_contains_syl(text, needle) == contains(text, needle) for a needle of Hangul syllables only, reading the text
+    once: a raw occurrence followed by the end, a character below U+0300 or another syllable is one in norm(text) too
+    (nothing there composes with it), and a text without one and without conjoining jamo has none in norm(text)."""
+    if text is None:
+        return 0
+    i = text.find(needle)
+    if i < 0:
+        return contains(text, needle) if _CONJOINING.search(text) else 0
+    j = i + len(needle)
+    nxt = ord(text[j]) if j < len(text) else 0
+    return 1 if nxt < 768 or 44032 <= nxt <= 55203 else contains(text, needle)
+
+
 def register_functions(con) -> None:
-    """Install rs_contains() on a sqlite3 connection. Required before running sql_parts() SQL."""
+    """Install rs_contains() and rs_contains_syl() on a sqlite3 connection. Required before running sql_parts() SQL."""
     con.create_function(CONTAINS_FN, 2, contains, deterministic=True)
+    con.create_function(CONTAINS_FN + "_syl", 2, contains_syllables, deterministic=True)
 
 
 def fts_ddl(content_table: str, title: bool = False) -> str:
@@ -463,17 +465,10 @@ def title_rank(fts_table: str) -> str:
 
 
 def _contains_sql(col: str, needle: str):
-    """(sql, params) of rs_contains(col, needle). A needle of Hangul syllables only is first looked for with
-    SQLite's own instr(): a raw occurrence followed by the end, a character below U+0300 or another syllable is
-    one in norm(text) too (nothing there composes with it), so the Python call -- slow on long texts -- is left
-    for the other rows."""
-    if needle and all("가" <= c <= "힣" for c in needle):
-        nxt = f"coalesce(unicode(substr({col}, instr({col}, ?) + {len(needle)}, 1)), 0)"
-        # substr() stops at a NUL that instr() reads past: such a text takes the slow path
-        return (f"CASE WHEN instr({col}, ?) > 0 AND instr({col}, char(0)) = 0 "
-                f"AND ({nxt} < 768 OR {nxt} BETWEEN 44032 AND 55203) THEN 1 "
-                f"ELSE {CONTAINS_FN}({col}, ?) END"), [needle] * 4
-    return f"{CONTAINS_FN}({col}, ?)", [needle]
+    """(sql, params) of rs_contains(col, needle); a needle of Hangul syllables only goes to rs_contains_syl(), which
+    reads a long text once where the Python call normalises it first."""
+    fn = CONTAINS_FN + "_syl" if needle and all("가" <= c <= "힣" for c in needle) else CONTAINS_FN
+    return f"{fn}({col}, ?)", [needle]
 
 
 def sql_parts(q: Query, content_table: str, fts_table: str = "", *, text_col: str = "message"):
@@ -551,15 +546,19 @@ def highlight(message: str, phrases, width: int = 140, mark=("[", "]")) -> str:
             continue
         k = folded.find(fp)
         while k >= 0:
-            a, b = owner[k], owner[k + len(fp) - 1] + 1
-            if all(b <= x or a >= y for x, y in spans):
+            e = k + len(fp)
+            a, b = owner[k], owner[e - 1] + 1
+            # whole characters only: "s" is not marked inside "ß" (folded "ss")
+            whole = (k == 0 or owner[k - 1] != a) and (e == len(folded) or owner[e] != b - 1)
+            if whole and all(b <= x or a >= y for x, y in spans):
                 spans.append((a, b))
-            k = folded.find(fp, k + len(fp))
+            k = folded.find(fp, e if whole else k + 1)
     lo = len(re.match(r"(?:@\S+(?: |$))*", flat).group())     # a snippet without a match starts after the leading @mentions
     lo = 0 if lo >= len(flat) else lo
     hi = min(len(flat), lo + width)
     if spans:
-        lo = max(0, min(a for a, _b in spans) - width // 3)
+        a, b = min(spans)
+        lo = max(0, a - width // 3, min(a, b - width))      # the first match whole when it fits
         hi = min(len(flat), lo + width)
     out, pos = [], lo
     for a, b in sorted(sp for sp in spans if sp[0] >= lo and sp[1] <= hi):

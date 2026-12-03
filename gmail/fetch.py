@@ -8,10 +8,8 @@ import uuid
 from appkit.archive import FetchError, atomic, bind, inside, load, locked, now, partition_stamp, read_token
 from .apps import EXCLUDED
 from .imap import ImapClient
-from .origins import gm_id
+from .origins import MAX_BYTES, gm_id
 from .mime import extract
-
-PARTITION_BYTES = 16 * 1024 * 1024
 
 
 def _labels(value):
@@ -111,9 +109,9 @@ class Writer:
 
     def add(self, obj):
         size = len(json.dumps(obj, ensure_ascii=True, sort_keys=True).encode("ascii")) + 2
-        if size + 100 > PARTITION_BYTES:
+        if size + 100 > MAX_BYTES:
             raise FetchError("bad_response")
-        if self.chunk and (len(self.chunk) >= self.cap or self.bytes + size + 100 > PARTITION_BYTES):
+        if self.chunk and (len(self.chunk) >= self.cap or self.bytes + size + 100 > MAX_BYTES):
             self.flush()
         self.chunk.append(obj)
         self.bytes += size
@@ -173,7 +171,12 @@ def sync(root, client, exclude_labels=EXCLUDED, volatile_labels=("UNREAD",), bod
                     if set(values) & exclude:
                         stats["excluded"] += 1
                     else:
-                        writer.add(extract(obj, body_max_bytes))
+                        try:
+                            message = extract(obj, body_max_bytes)
+                        except FetchError:      # this message, not the connection: the ones after it are still fetched
+                            stats["errors"] += 1
+                            continue
+                        writer.add(message)
                         known.add(ident)
                 states[ident] = state(values)
                 if writer.chunk and len(writer.chunk) >= writer.cap:

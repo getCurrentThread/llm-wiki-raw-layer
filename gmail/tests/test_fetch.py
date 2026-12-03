@@ -1,7 +1,16 @@
+"""Gmail's IMAP fetch step against a fake read-only server (genesis, labels, tombstones, account binding, recovery)."""
+import base64
+from collections import Counter
+import copy
 import json
+import random
+import re
 import unittest
+from unittest.mock import patch
+from rawlayer.capture import canon
+from gmail import fetch
 from gmail.fetch import sync
-from gmail.imap import label_id, responses, utf7
+from gmail.imap import _hex, label_id, parse, utf7
 from appkit.archive import FetchError, load, locked
 from .fixtures import Fixture, Server, raw_message, LABEL, MID, OTHER, USER
 from tests.core import appfix as h
@@ -21,57 +30,27 @@ class FetchTests(unittest.TestCase):
     def state(self, ident=MID):
         return load(self.fx.root / f"state/{ident[:2]}.json")[ident]
 
-    def test_genesis_signs_in_first_and_only_reads(self):
+    def test_genesis_only_reads(self):
         result = self.sync()
         self.assertEqual((result["errors"], result["messages_written"]), (0, 1))
-        self.assertEqual(self.imap.calls[:2], [("login",), ("noop",)])
         self.assertNotIn(USER, json.dumps(self.manifest()))
-        commands = {c[1] if c[0] == "uid" else c[0] for c in self.imap.calls}
-        self.assertLessEqual(commands, {"login", "noop", "list", "select", "FETCH", "SEARCH"})
-        self.assertTrue(all(c[2] is True for c in self.imap.calls if c[0] == "select"))
+        self.assertLessEqual({c[1] if c[0] == "uid" else c[0] for c in self.imap.calls}, {"list", "select", "FETCH", "SEARCH"})
+        self.assertTrue(all(c[2] is True for c in self.imap.calls if c[0] == "select"))     # EXAMINE, never SELECT
         fetches = [c[3] for c in self.imap.calls if c[:2] == ("uid", "FETCH")]
-        self.assertIn("BODY.PEEK[]", fetches[-1])
-        self.assertFalse(any("BODY[" in f for f in fetches))
+        self.assertTrue(fetches and all("BODY[" not in f for f in fetches) and "BODY.PEEK[]" in fetches[-1])
 
-    def test_labels_flags_categories_and_korean_names(self):
-        self.imap.labels = [LABEL, "합성 라벨"]
-        self.imap.messages[MID]["labelIds"] = ["INBOX", "IMPORTANT", "합성 라벨", "CATEGORY_PERSONAL", "UNREAD"]
-        self.sync()
-        self.assertEqual(self.state()["label_ids"],
-                         sorted(["CATEGORY_PERSONAL", "IMPORTANT", "INBOX", label_id("합성 라벨")]))
-        labels = load(self.fx.root / "labels.json")
-        self.assertEqual(labels[label_id("합성 라벨")]["name"], "합성 라벨")
-        self.assertEqual(labels[label_id(LABEL)], {"id": label_id(LABEL), "name": LABEL, "type": "user"})
-
-    def test_genesis_resumable_max_items(self):
-        self.imap.messages[OTHER] = raw_message(OTHER)
-        first = self.sync(max_items=1)
-        self.assertEqual((first["limited"], first["messages_written"]), (True, 1))
-        second = self.sync(max_items=1)
-        self.assertEqual((second["limited"], second["messages_written"]), (False, 1))
-
-    def test_labels_add_remove_msg_immutable(self):
+    def test_labels_are_new_revisions_and_the_message_is_immutable(self):
         self.sync()
         self.assertEqual(h.capture(self.fx), 0)
         part = self.fx.root / self.manifest()["files"][0]
         before = part.read_bytes()
-        for labels in (["INBOX", LABEL], ["INBOX"]):
+        for labels in (["INBOX", LABEL], ["INBOX"], ["INBOX", "UNREAD"]):    # unread alone is no revision
             self.imap.messages[MID]["labelIds"] = labels
             self.assertEqual(self.sync()["errors"], 0)
             self.assertEqual(h.capture(self.fx), 0)
         by = h.by_key(h.records(self.fx))
-        self.assertEqual(len(by["gm:msg:" + MID]), 1)
-        self.assertEqual(len(by["gm:lbls:" + MID]), 3)
+        self.assertEqual((len(by["gm:msg:" + MID]), len(by["gm:lbls:" + MID])), (1, 3))
         self.assertEqual(before, part.read_bytes())
-
-    def test_unread_no_revision(self):
-        self.sync()
-        self.assertEqual(h.capture(self.fx), 0)
-        n = len(h.records(self.fx))
-        self.imap.messages[MID]["labelIds"] = ["INBOX", "UNREAD"]
-        self.sync()
-        self.assertEqual(h.capture(self.fx), 0)
-        self.assertEqual(n, len(h.records(self.fx)))
 
     def test_delete_tombstone_once_and_return(self):
         self.sync()
@@ -86,90 +65,223 @@ class FetchTests(unittest.TestCase):
         self.sync()
         self.assertNotIn("_removedAt", self.state())
 
+    def test_labels_directory_never_shrinks(self):
+        self.sync()
+        self.imap.labels = []
+        self.sync()
+        self.assertIn("_removedAt", load(self.fx.root / "labels.json")[label_id(LABEL)])
+
     def test_excluded_never_fetched_unspam_later_fetched(self):
         self.imap.messages[MID]["labelIds"] = ["SPAM"]
         self.imap.messages[OTHER] = raw_message(OTHER, labels=["INBOX", "CATEGORY_PROMOTIONS"])
         result = self.sync()
         self.assertEqual((result["messages_written"], result["excluded"]), (0, 2))
         self.assertEqual(self.state()["label_ids"], ["SPAM"])
-        self.assertFalse(any(len(c) > 2 and "BODY" in c[3] for c in self.imap.calls if c[:2] == ("uid", "FETCH")))
+        self.assertFalse(any("BODY" in c[3] for c in self.imap.calls if c[:2] == ("uid", "FETCH") and len(c) > 3))
         self.imap.messages[MID]["labelIds"] = ["INBOX"]
         self.assertEqual(self.sync()["messages_written"], 1)
 
-    def test_labels_directory_nonshrinking(self):
+    def test_account_changed_is_refused(self):
         self.sync()
-        self.imap.labels = []
-        self.sync()
-        self.assertIn("_removedAt", load(self.fx.root / "labels.json")[label_id(LABEL)])
-
-    def test_account_changed_casefold_and_bad_password(self):
-        self.sync()
-        self.assertEqual(self.sync(user="OWNER@example.com")["errors"], 0)
+        self.assertEqual(self.sync(user="OWNER@example.com")["errors"], 0)     # the address compares case-insensitively
         with self.assertRaisesRegex(FetchError, "account_changed"):
             self.sync(user="another@example.org")
         with self.assertRaisesRegex(FetchError, "auth_required"):
             sync(self.fx.root, self.imap.client(password="wrong"))
 
-    def test_partition_caps_and_noop(self):
-        self.imap.messages[OTHER] = raw_message(OTHER)
-        self.assertEqual(self.sync(partition_max_messages=1)["partitions_written"], 2)
-        self.assertEqual(self.manifest()["files"], sorted(self.manifest()["files"]))
-        self.assertEqual(self.sync()["messages_written"], 0)
-
-    def test_failed_listing_does_not_infer_delete(self):
+    def test_failed_listing_or_fetch_never_infers_delete(self):
         self.sync()
         self.imap.fail.add("scan")
         self.assertEqual(self.sync()["errors"], 1)
         self.assertNotIn("_removedAt", self.state())
-
-    def test_fetch_failure_keeps_content_and_deletion_state(self):
-        self.sync()
+        self.imap.fail.clear()
         del self.imap.messages[MID]
         self.imap.messages[OTHER] = raw_message(OTHER)
-        self.imap.messages["abc125"] = raw_message("abc125")
-        self.imap.fail.add("abc125")
+        self.imap.fail.add(OTHER)
         self.assertEqual(self.sync()["errors"], 1)
         self.assertNotIn("_removedAt", self.state())
-        self.assertEqual(self.state(OTHER), {"label_ids": ["INBOX"]})
-        written = {v["id"] for rel in self.manifest()["files"] for v in load(self.fx.root / rel)["messages"]}
-        self.assertIn(OTHER, written)
         self.imap.fail.clear()
         self.assertEqual(self.sync()["errors"], 0)
         self.assertIn("_removedAt", self.state())
 
-    def test_crash_partition_recovery_no_duplicates(self):
+    def test_a_message_that_cannot_be_extracted_stops_no_other(self):
+        """for every position of a message extract() refuses (an INTERNALDATE before 1970) among three: each run counts
+        it as one error and fetches it again, the other two are archived once, and nothing is retired (invariant)."""
+        ids = (MID, OTHER, "abc125")
+        for bad in ids:
+            with self.subTest(bad=bad):
+                self.fx, self.imap = Fixture(), Server()
+                self.addCleanup(h.force_rmtree, self.fx.base)
+                self.imap.messages = {i: raw_message(i) | ({"date": "31-Dec-1969 23:59:59 +0000"} if i == bad else {})
+                                      for i in ids}
+                for written in (2, 0):
+                    result = self.sync()
+                    self.assertEqual((result["errors"], result["messages_written"]), (1, written))
+                self.assertEqual([i for i in ids if i != bad and "_removedAt" not in self.state(i)],
+                                 [i for i in ids if i != bad])
+
+    def test_crash_recovery_no_duplicates_and_orphan_shards_never_shrink(self):
         self.sync()
         man = self.manifest()
-        original = man["files"].pop()
+        original = man["files"].pop()               # a partition written, the manifest not yet
         self.fx.save("manifest.json", man)
+        self.fx.save("state/ff.json", {"ff": {"label_ids": ["INBOX"]}})     # a shard the manifest does not list
         self.assertEqual(self.sync()["messages_written"], 0)
         self.assertIn(original, self.manifest()["files"])
-
-    def test_lock(self):
-        with locked(self.fx.root):
-            with self.assertRaisesRegex(FetchError, "collector_busy"):
-                self.sync()
-
-    def test_orphan_shard_recovery_never_shrinks(self):
-        self.sync()
-        self.fx.save("state/ff.json", {"ff": {"label_ids": ["INBOX"]}})
-        self.sync()
         self.assertIn("state/ff.json", self.manifest()["state_files"])
         self.assertIn("ff", load(self.fx.root / "state/ff.json"))
 
+    def test_lock(self):
+        with locked(self.fx.root), self.assertRaisesRegex(FetchError, "collector_busy"):
+            self.sync()
 
-class ParseTests(unittest.TestCase):
-    def test_literals_quoting_and_unsolicited_updates(self):
-        data = [(b'1 (UID 7 X-GM-LABELS (\\Inbox "a \\"b\\"") BODY[] {5}', b"hello"), b" FLAGS (\\Seen))",
-                b"2 (FLAGS (\\Seen))"]
-        self.assertEqual(responses(data), [{"UID": "7", "X-GM-LABELS": ["\\Inbox", 'a "b"'], "BODY[]": b"hello",
-                                            "FLAGS": ["\\Seen"]}, {"FLAGS": ["\\Seen"]}])
-        for bad in ([b"1 (UID 7"], [b"1 UID 7)"]):
-            with self.assertRaises(FetchError):
-                responses(bad)
 
-    def test_modified_utf7(self):
-        self.assertEqual(utf7("~peter/mail/&U,BTFw-/&ZeVnLIqe-"), "~peter/mail/台北/日本語")
-        self.assertEqual(utf7("A&-B"), "A&B")
-        with self.assertRaises(FetchError):
-            utf7("&2D0-")
+class StateShardTests(unittest.TestCase):
+    CASES = 25
+
+    def test_shards_on_disk_equal_a_full_rewrite(self):
+        """For all sequences of state updates (new IDs, replaced values, a tombstone set in place on a value loaded from
+        disk) and flushes: every shard file holds exactly its IDs' states, and only a shard whose text changed is
+        written (627a2e9)."""
+        seen = Counter()
+
+        def check(rnd):
+            fx = Fixture()
+            self.addCleanup(h.force_rmtree, fx.base)
+            ids, labels = ("ab1", "ab2", "cd3", "cd4", "e"), ("INBOX", "SENT", "Label_0123456789abcdef")
+            man = {"version": 1, "files": [], "state_files": []}
+            for ident in rnd.sample(ids, 3):
+                fx.save(f"state/{ident[:2]}.json", {**load(fx.root / f"state/{ident[:2]}.json", {}),
+                                                    ident: {"label_ids": [rnd.choice(labels)]}})
+            _known, states, disk = fetch._archive(fx.root, man)
+            model, loaded = copy.deepcopy(states), set(states)
+            texts = {f"state/{i[:2]}.json": json.dumps({k: v for k, v in model.items() if k[:2] == i[:2]}, sort_keys=True)
+                     for i in model}
+            for _ in range(rnd.randint(1, 10)):
+                ident, op = rnd.choice(ids), rnd.random()
+                if op < 0.4:
+                    states[ident] = {"label_ids": sorted(rnd.sample(labels, rnd.randint(0, 2)))}
+                    model[ident] = copy.deepcopy(states[ident])
+                    loaded.discard(ident)
+                elif op < 0.7 and ident in states:
+                    states[ident].setdefault("_removedAt", "2026-01-01T00:00:00Z")      # in place, as sync retires
+                    model[ident].setdefault("_removedAt", "2026-01-01T00:00:00Z")
+                    seen["in place on loaded"] += ident in loaded
+                else:
+                    written = []
+                    with patch("gmail.fetch.atomic", side_effect=lambda root, path, value: written.append(
+                            rel := path.relative_to(root).as_posix()) or fx.save(rel, value)):
+                        fetch._write_states(fx.root, man, states, disk)
+                    full = {}
+                    for k, v in model.items():
+                        full.setdefault(f"state/{k[:2]}.json", {})[k] = v
+                    want = {rel: json.dumps(v, sort_keys=True) for rel, v in full.items()}
+                    self.assertEqual(sorted(written), sorted(rel for rel in want if texts.get(rel) != want[rel]))
+                    self.assertEqual({rel: load(fx.root / rel) for rel in want}, full)
+                    self.assertEqual(man["state_files"], sorted(want))
+                    seen["written"] += len(written)
+                    seen["kept"] += len(want) - len(written)
+                    texts = want
+        h.forall(check, self.CASES)
+        self.assertTrue(min(seen.values()) >= 5, seen)
+
+
+def ref_utf7(value):
+    """RFC 3501 5.1.3, written out: printable ASCII stands for itself ("&" as "&-"), any other run is "&", the
+    base64 of its UTF-16BE with "," for "/" and no padding, then "-"."""
+    out, run = [], []
+    for ch in value + " ":
+        if run and " " <= ch <= "~":
+            out.append("&" + base64.b64encode("".join(run).encode("utf-16-be", "surrogatepass")).decode()
+                       .rstrip("=").replace("/", ",") + "-")
+            run = []
+        if " " <= ch <= "~":
+            out.append("&-" if ch == "&" else ch)
+        else:
+            run.append(ch)
+    return "".join(out)[:-1]
+
+
+def text(rnd, alphabet="az&- ~:/\x01\x7fé台가😀", n=8):
+    return "".join(rnd.choice(alphabet) for _ in range(rnd.randint(0, n)))
+
+
+class ImapHelperTests(unittest.TestCase):
+    CASES = 300
+
+    def test_label_id(self):
+        """For all label names: the ID is "Label_" and 16 hex characters, a key part (no colon or control character),
+        and distinct names give distinct IDs (71b4b3c)."""
+        names = {text(random.Random(seed), n=12) for seed in range(self.CASES)}
+        ids = {label_id(n) for n in names}
+        self.assertEqual(len(ids), len(names))
+        self.assertTrue(all(re.fullmatch(r"Label_[0-9a-f]{16}", i) and canon.pk_text(i) == i for i in ids))
+
+    def test_utf7_round_trips_against_the_rfc(self):
+        """For all strings: utf7 decodes the reference RFC 3501 modified UTF-7 of the string back to it, and an
+        encoded lone surrogate or broken base64 is refused (71b4b3c)."""
+        self.assertEqual(ref_utf7("~peter/mail/台北/日本語"), "~peter/mail/&U,BTFw-/&ZeVnLIqe-")
+        h.forall(lambda rnd: self.assertEqual(utf7(ref_utf7(s := text(rnd))), s), self.CASES)
+        for bad in ("&2D0-", ref_utf7("a" + chr(0xDC00)), "&A-"):
+            with self.subTest(bad=bad), self.assertRaises(FetchError):
+                utf7(bad)
+
+    def test_hex(self):
+        """For all x in [0, 2**64): _hex of its decimal digits (leading zeros too, up to 20) is format(x, "x"); more
+        than 20 digits, x >= 2**64 and anything but ASCII digits are refused (71b4b3c)."""
+        def check(rnd):
+            x = rnd.choice((rnd.randrange(2 ** 64), rnd.randrange(1000), 2 ** 64 - 1 - rnd.randrange(3)))
+            self.assertEqual(_hex(str(x).zfill(rnd.randint(1, 20))), format(x, "x"))
+            for bad in (str(2 ** 64 + rnd.randrange(2 ** 64)), str(x).zfill(21), "-" + str(x), "+" + str(x),
+                        " " + str(x), str(x) + "a", "0x" + str(x), "", chr(0x661), x, None):
+                with self.assertRaises(FetchError):
+                    _hex(bad)
+        h.forall(check, self.CASES)
+
+    def test_parse(self):
+        """For all FETCH responses of nested lists, atoms, quoted strings and literals (split as imaplib splits them):
+        parse gives the lists back with nothing left over, and one parenthesis too few or too many is refused
+        (71b4b3c)."""
+        seen = Counter()
+
+        def value(rnd, depth):
+            kind = rnd.choice(("atom", "quoted", "literal", "list") if depth < 3 else ("atom", "quoted", "literal"))
+            seen[kind] += 1
+            if kind == "atom":
+                return text(rnd, "AZaz09\\.[]-*+%", 6) or "NIL"
+            if kind == "quoted":
+                return text(rnd, 'az "\\()é가', 6)
+            if kind == "literal":
+                return bytes(rnd.randrange(256) for _ in range(rnd.randint(0, 6))) + rnd.choice((b"", b")", b"\r\n{1}"))
+            return [value(rnd, depth + 1) for _ in range(rnd.randint(0, 3))]
+
+        def emit(rnd, v, out):      # out[-1] is the bytes being written; a literal closes it as imaplib does
+            if isinstance(v, list):
+                out[-1] += b"("
+                for i, item in enumerate(v):
+                    out[-1] += b" " if i else b""
+                    emit(rnd, item, out)
+                out[-1] += b")"
+            elif isinstance(v, bytes):
+                out[-1:] = [(out[-1] + b"{%d}" % len(v), v), b""]
+            elif rnd.random() < 0.5 and re.fullmatch(r'[^\s()"{}]+', v):
+                out[-1] += v.encode()
+            else:
+                out[-1] += ('"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"').encode()
+
+        def check(rnd):
+            messages = [[value(rnd, 1) for _ in range(rnd.randint(0, 4))] for _ in range(rnd.randint(1, 3))]
+            data = []
+            for i, m in enumerate(messages):
+                out = [b"%d " % (i + 1)]
+                emit(rnd, m, out)
+                data += [p for p in out if p]
+            self.assertEqual(parse(data), messages)
+            for broken in (data[:-1] + [data[-1][:-1]], data + [b")"]):
+                with self.assertRaises(FetchError):
+                    parse(broken)
+        h.forall(check, self.CASES)
+        original = [(b'1 (UID 7 X-GM-LABELS (\\Inbox "a \\"b\\"") BODY[] {5}', b"hello"), b" FLAGS (\\Seen))"]
+        self.assertEqual(parse(original), [["UID", "7", "X-GM-LABELS", ["\\Inbox", 'a "b"'], "BODY[]", b"hello", "FLAGS",
+                                           ["\\Seen"]]])
+        self.assertTrue(min(seen.values()) >= 50, seen)

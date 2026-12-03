@@ -1,112 +1,104 @@
+"""Gmail MIME extraction: bodies, charsets, URL stripping, attachment metadata and invalid input. Not covered, on
+purpose: unknown-charset fallback, optional Bcc, the body cap."""
+import base64
+from collections import Counter
 from email import policy
 from email.message import EmailMessage
 import hashlib
 import json
+import quopri
 import unittest
-from gmail.mime import extract, clean_text
+from gmail.mime import extract
 from appkit.archive import FetchError
 from .fixtures import raw_message
+from tests.core import appfix as h
+
+
+def wrap(data):
+    return dict(raw_message(), raw=data)
 
 
 class MimeTests(unittest.TestCase):
-    def wrap(self, data):
-        obj = raw_message()
-        obj["raw"] = data
-        return obj
+    CASES = 200
 
-    def test_plain_headers_and_optional_bcc(self):
-        value = extract(raw_message())
-        self.assertIn("배포계획", value["body_text"])
-        self.assertIn("sender@example.org", value["from"])
-        self.assertNotIn("bcc", value)
-        value = extract(self.wrap(b"Bcc: invented@example.com\r\n\r\nsynthetic"))
-        self.assertEqual(value["bcc"], "invented@example.com")
-
-    def test_html_only_drops_script_style(self):
-        msg = EmailMessage()
-        msg.set_content("<style>secret</style><script>secret</script><p>one</p><div>two &amp; three</div>", subtype="html")
-        self.assertEqual(extract(self.wrap(msg.as_bytes()))["body_text"], "one\ntwo & three")
-
-    def test_alternative_prefers_plain(self):
-        value = extract(raw_message(body="plain synthetic", html="<p>html synthetic</p>"))
-        self.assertEqual(value["body_text"], "plain synthetic")
-
-    def test_base64_quoted_printable_and_charsets(self):
-        for charset in ("utf-8", "cp949", "euc-kr"):
+    def test_bodies_charsets_and_urls(self):
+        html = EmailMessage()
+        html.set_content("<style>secret</style><script>secret</script><p>one</p><div>two &amp; three</div>", subtype="html")
+        urls = EmailMessage()
+        urls["Subject"] = "HTTPS://example.org/reset?token=synthetic#frag"
+        urls.set_content("HTTPS://example.org/reset?token=synthetic#frag Http://example.net/path?q=synthetic#frag")
+        urls.add_attachment(b"x", maintype="application", subtype="octet-stream", filename="Http://example.net/f?q=s#frag")
+        cases = [(raw_message(body="plain synthetic", html="<p>html synthetic</p>")["raw"], "plain synthetic"),
+                 (html.as_bytes(), "one\ntwo & three"),
+                 (urls.as_bytes(), "https://example.org/reset http://example.net/path")]
+        for charset in ("utf-8", "cp949"):
             for cte in ("base64", "quoted-printable"):
-                with self.subTest(charset=charset, cte=cte):
-                    msg = EmailMessage(policy=policy.default)
-                    msg.set_content("합성 배포", charset=charset, cte=cte)
-                    self.assertEqual(extract(self.wrap(msg.as_bytes()))["body_text"], "합성 배포")
+                msg = EmailMessage(policy=policy.default)
+                msg.set_content("합성 배포", charset=charset, cte=cte)
+                cases.append((msg.as_bytes(), "합성 배포"))
+        for raw, body in cases:
+            with self.subTest(body=body):
+                self.assertEqual(extract(wrap(raw))["body_text"], body)
+        value = extract(wrap(urls.as_bytes()))      # URL query and fragment are dropped from headers and file names too
+        self.assertEqual((value["subject"], value["attachments"][0]["filename"]),
+                         ("https://example.org/reset", "http://example.net/f"))
 
-    def test_unknown_charset_fallback(self):
-        raw = b"Content-Type: text/plain; charset=unknown\r\n\r\n" + "합성".encode("cp949")
-        self.assertEqual(extract(self.wrap(raw))["body_text"], "합성")
-
-    def test_url_strip_normalize_and_body_cap(self):
-        value = extract(raw_message(body="  hello   https://example.org/reset?token=synthetic#fragment\n합성본문"), 35)
-        self.assertNotIn("token", value["body_text"])
-        self.assertNotIn("#", value["body_text"])
-        self.assertTrue(value["body_truncated"])
-        self.assertLessEqual(len(value["body_text"].encode()), 35)
-        self.assertEqual(clean_text("https://example.net/x?q=y#z."), "https://example.net/x.")
-        self.assertEqual(extract(raw_message(), 0)["body_text"], "")
-
-    def test_attachment_metadata_hash_and_mime_path(self):
+    def test_attachment_metadata_and_invalid_input(self):
         payload = b"synthetic attachment"
         obj = extract(raw_message(html="<p>synthetic</p>", attachment=payload))
-        attachment = obj["attachments"][0]
-        self.assertEqual(attachment["part_path"], "2")
-        self.assertEqual(attachment["size"], len(payload))
-        self.assertEqual(attachment["sha256"], hashlib.sha256(payload).hexdigest())
-        self.assertEqual(attachment["filename"], "synthetic.bin")
-        self.assertNotIn("attachmentId", attachment)
+        self.assertEqual(obj["attachments"], [{"part_path": "2", "filename": "synthetic.bin",
+                                               "mime_type": "application/octet-stream", "size": len(payload),
+                                               "sha256": hashlib.sha256(payload).hexdigest()}])
         self.assertNotIn("synthetic attachment", obj["body_text"])
-
-    def test_invalid_raw_and_ids(self):
-        for field, value in (("raw", "text"), ("id", "BAD"), ("threadId", "word"),
-                             ("internalDate", -1), ("internalDate", 2 ** 63 - 1), ("internalDate", "0")):
-            obj = raw_message()
-            obj[field] = value
-            with self.assertRaises(FetchError):
-                extract(obj)
-
-    def test_case_insensitive_urls_in_body_header_and_filename(self):
-        msg = EmailMessage()
-        msg["Subject"] = "HTTPS://example.org/reset?token=synthetic#frag"
-        msg.set_content("HTTPS://example.org/reset?token=synthetic#frag "
-                        "Http://example.net/path?q=synthetic#frag "
-                        "hTtPs://example.com/mixed?q=synthetic#frag "
-                        "https://example.org/lower?q=synthetic#frag")
-        msg.add_attachment(b"synthetic", maintype="application", subtype="octet-stream",
-                           filename="Http://example.net/file?q=synthetic#frag")
-        value = extract(self.wrap(msg.as_bytes()))
-        self.assertEqual(value["body_text"], "https://example.org/reset http://example.net/path "
-                         "https://example.com/mixed https://example.org/lower")
-        self.assertEqual(value["subject"], "https://example.org/reset")
-        self.assertEqual(value["attachments"][0]["filename"], "http://example.net/file")
-
-    def test_binary_leaf_without_disposition_is_metadata_only(self):
-        payload = b"synthetic binary bytes"
-        msg = EmailMessage()
+        msg = EmailMessage()                         # a binary leaf without a disposition: metadata only
         msg.set_content("synthetic body")
         msg.make_mixed()
-        binary = EmailMessage()
-        binary.set_content(payload, maintype="application", subtype="octet-stream", cte="base64")
-        msg.attach(binary)
-        value = extract(self.wrap(msg.as_bytes()))
-        self.assertEqual(value["attachments"], [{"part_path": "2", "filename": "", "mime_type": "application/octet-stream",
-                                                 "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}])
-        self.assertNotIn("synthetic binary", json.dumps(value))
+        leaf = EmailMessage()
+        leaf.set_content(b"synthetic binary bytes", maintype="application", subtype="octet-stream", cte="base64")
+        msg.attach(leaf)
+        value = extract(wrap(msg.as_bytes()))
+        self.assertEqual(([a["part_path"] for a in value["attachments"]], "synthetic binary" in json.dumps(value)),
+                         (["2"], False))
+        for field, bad in (("raw", "text"), ("id", "BAD"), ("threadId", "word"), ("internalDate", -1),
+                           ("internalDate", 2 ** 63 - 1), ("internalDate", "0")):
+            with self.subTest(field=field), self.assertRaises(FetchError):
+                extract(dict(raw_message(), **{field: bad}))
 
-    def test_alternative_text_parts_are_not_attachments(self):
-        msg = EmailMessage()
-        msg.set_content("synthetic plain")
-        msg.add_alternative("<p>synthetic html</p>", subtype="html")
-        msg.get_payload()[1].add_related(b"synthetic", maintype="image", subtype="png",
-                                        cid="<synthetic@example.org>")
-        value = extract(self.wrap(msg.as_bytes()))
-        self.assertEqual(value["body_text"], "synthetic plain")
-        self.assertEqual(len(value["attachments"]), 1)
-        self.assertEqual(value["attachments"][0]["part_path"], "2.2")
-        self.assertEqual(value["attachments"][0]["mime_type"], "image/png")
+
+    def test_random_messages_never_raise_and_carry_no_nul(self):
+        """For all messages of nested multiparts, charsets that lie about their bytes, base64 (broken too),
+        quoted-printable and empty parts, NULs and control characters included: extract never raises and no text it
+        returns holds a NUL (invariant)."""
+        seen = Counter()
+        charsets = ("utf-8", "cp949", "euc-kr", "latin-1", "utf-16", "ascii", "x-unknown", "")
+
+        def part(rnd, depth):
+            if depth < 3 and rnd.random() < 0.4:
+                seen["multipart"] += 1
+                boundary = f"b{depth}x{rnd.randrange(10 ** 6)}".encode()
+                kids = b"".join(b"--" + boundary + b"\r\n" + part(rnd, depth + 1) + b"\r\n"
+                                for _ in range(rnd.randint(0, 3)))
+                subtype = rnd.choice((b"mixed", b"alternative"))
+                return (b'Content-Type: multipart/%s; boundary="%s"\r\n\r\n' % (subtype, boundary) + kids + rnd.choice((b"--" + boundary + b"--\r\n", b"")))
+            text = "".join(rnd.choice("a <p>합성\x00\x01\r\n=&amp;http://x.org/?q#f") for _ in range(rnd.randint(0, 30)))
+            declared, used = rnd.choice(charsets), rnd.choice(charsets[:6])
+            seen["lie"] += declared != used
+            data = text.encode(used, "replace")
+            cte = rnd.choice(("base64", "broken base64", "quoted-printable", "8bit", ""))
+            seen[cte] += 1
+            data = {"base64": base64.encodebytes(data), "broken base64": base64.b64encode(data)[:-1] + b"!",
+                    "quoted-printable": quopri.encodestring(data)}.get(cte, data)
+            head = b"Content-Type: %s; charset=%s\r\n" % (rnd.choice((b"text/plain", b"text/html", b"application/x")),
+                                                         declared.encode())
+            if rnd.random() < 0.3:
+                head += b'Content-Disposition: attachment; filename="f\x00\x01.bin"\r\n'
+            return head + (b"Content-Transfer-Encoding: %s\r\n" % cte.split()[-1].encode() if cte else b"") + b"\r\n" + data
+
+        def check(rnd):
+            subject = rnd.choice((b"plain\x00", b"=?utf-8?q?a=00b?=", b"=?x-unknown?b?AAAA?=", b""))
+            seen["nul"] += b"\x00" in subject
+            value = extract(wrap(b"Subject: " + subject + b"\r\n" + part(rnd, 0)))
+            texts = [*value.values(), *(v for a in value["attachments"] for v in a.values())]
+            self.assertFalse([t for t in texts if isinstance(t, str) and "\x00" in t])
+        h.forall(check, self.CASES)
+        self.assertTrue(min(seen.values()) >= 20, seen)

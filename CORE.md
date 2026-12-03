@@ -25,24 +25,21 @@ every app on the contract below. After changing a core file, run every suite: `p
 ## What the core guarantees
 
 - **The ledger is append-only.** A capture run reads every installed origin, diffs it against `state.sqlite`
-  (the fold of the ledger), and commits one manifest with gzipped JSONL segments, chained by `prev_sha256`. The
-  commit is crash-safe (`inflight.json`, recovered on the next run) and never rewrites a committed file. A
-  manifest may list an origin the registry no longer has only as a retired origin: no segment of it and no
-  containers in its (still well-formed) entry (`ledger.manifest_ok`).
+  (the fold of the ledger), and commits one manifest with gzipped JSONL segments, chained by `prev_sha256` (nothing
+  anchors the newest: a lost last run shows only as `state.sqlite` ahead of the ledger). The commit is crash-safe
+  (`inflight.json`, recovered on the next run) and never rewrites a committed file. A manifest may list an origin the
+  registry no longer has only as a retired origin: no segment of it and no containers in its (still well-formed)
+  entry (`ledger.manifest_ok`).
 - **Records and manifests have one format** (SPEC 6, 9.3): `canon` is the hash input, `publicout` refuses any
   string that is not a registered public word (no message text, name or id ever reaches a manifest, a log or the
   console).
-- **Exit codes:** 0 ok, 3 suspect (something vanished or a guard tripped: nothing of that origin is committed), 75
-  busy or skipped (another run holds the lock, or an origin / container could not be read: what was read is
-  committed), 2 refused (config or precondition), 1 error.
+- **Exit codes:** 0 ok, 3 suspect (something vanished: nothing of that origin is committed; or a guard tripped:
+  no key of it turns pending or absent), 75 busy or skipped (another run holds the lock, or an origin / container
+  could not be read: what was read is committed), 2 refused (config or precondition), 1 error.
 - **The index never gets ahead of the ledger**: it reads committed manifests only, rebuilds when the ledger was
   reset or its version changed, and stops at a defect.
-- **The scheduled task is registered by the project itself**: `manage.py schedule install` builds the Task
-  Scheduler definition from the app's `AppConfig.schedule` (capture as SYSTEM, IgnoreNew, a time limit) and
-  registers it with Windows' `schtasks.exe` after the checks capture would otherwise fail on (config, data root,
-  interpreter, the apps' `task_checks`); `status` reads it back with the last run and the step lines of
-  `task.log`. The task needs no script file: it is registered, inspected, started and removed with
-  `manage.py schedule`.
+- **The scheduled task is registered by the project itself**, from the app's `AppConfig.schedule`, with no script
+  file: `rawlayer/schedule.py`'s header says what `manage.py schedule` checks, registers and reports.
 
 ## The app contract
 
@@ -74,11 +71,9 @@ attribute.
 
 ## Settings and machine config
 
-README.md lists the settings of `config/settings.py`. Never remove an app
-from a project whose ledger already holds its origins: every manifest holding their segments or containers would stop validating.
-
-`config.json` (per machine, never committed; `config.example.json` shows the shape): `v`, `impl`, `data_root`,
-`sources` and the apps' options. Keys nobody reads are accepted and ignored.
+README.md lists the settings of `config/settings.py` and the keys of the per-machine `config.json`; keys nobody reads
+are accepted and ignored. Never remove an app from a project whose ledger already holds its origins: every manifest
+holding their segments or containers would stop validating.
 
 ## Adding a source
 

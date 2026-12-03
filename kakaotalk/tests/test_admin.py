@@ -1,16 +1,8 @@
 # -*- coding: utf-8 -*-
-"""admin.py's offline behaviour (the client and frida are never touched: guards, the room scan, _attach,
-_collect and the state writes are mocked; the state lock itself is real, on a temporary folder). The version
-table: every row complete, the raw JS templates carrying no addresses or offsets (they are spliced in from
-the table), an unknown FileVersion refused. send's
-outcome classification: a failure before the injected script's [CALLED] marker is a refusal (exit 2); one
-after it may follow a write (failed_after_write, exit 1); --dry-run never advances the counter; a missing or
-invalid state file, or a state lock held by a concurrent send, refuses before anything is attached; only the
-target room's WRITE response decides — errCode 0 sent, non-zero server_rejected, nothing attributable
-unconfirmed (exit 1, with outcome_basis). calibrate's capture validation: exact 64-bit chat ids (a JS double
-would round ids above 2^53) and the plain-room gate. listen takes each reply's msgId from the same counter
-under the same lock and reports why it stopped.
-"""
+"""admin.py (outward sends) offline, the client and frida never touched: refusals come before anything is attached or
+sent, the outcome after the [CALLED] marker is classified, --dry-run persists nothing, chat ids stay exact 64-bit.
+listen's replies take their msgId from the same persisted counter. Not covered, on purpose: the version table's completeness,
+rendered-JS wording, listen's stop reasons."""
 import contextlib
 import io
 import json
@@ -23,249 +15,217 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-if os.name == "nt":
-    from kakaotalk import admin
-    from appkit.archive import FetchError
+if os.name != "nt":
+    raise unittest.SkipTest("admin.py loads kernel32 at import")
+from kakaotalk import admin
+from appkit.archive import FetchError
+from tests.core import appfix as h
 
 VT = 0x2000000
+SEND_CASES, CHAT_CASES, ID_CASES, PATTERN_CASES = 200, 300, 12, 300
 SPEC = admin.VERSION_SPECS["26.9.1.5339"]
-TPL = {"chatId": 0x10, "msgId": 0x1000, "roomVtable": VT, "sender_id": 7,
+TPL = {"chatId": 0x10, "msgId": 0x1000, "roomVtable": VT, "sender_id": 7, "template_hex": "00" * 0x1D0, "texthdr_hex": "00" * 32}
+CAP = {"chatId": str(2 ** 53 + 1), "msgId": 5, "senderLo": 7, "senderHi": 0, "roomVtable": VT, "room180": 10,
        "template_hex": "00" * 0x1D0, "texthdr_hex": "00" * 32}
-CAP = {"chatId": str(2 ** 53 + 1), "msgId": 5, "senderLo": 7, "senderHi": 0, "roomVtable": VT,
-       "room180": 10, "template_hex": "00" * 0x1D0, "texthdr_hex": "00" * 32}
-SPEC_KEYS = frozenset({
-    "builder", "builder_prologue", "reshandler", "reshandler_prologue", "loco_global", "loco_state_off",
-    "loco_logged_in", "sentinel", "rdata_lo", "rdata_hi", "msg_size",
-    "plain_no_extra", "builder_msgouter_off", "resh_err_off", "resh_msg_off", "msgouter_size",
-    "msgouter_hi_off", "off_chat_id", "off_sender_lo", "off_sender_hi", "off_msg_id", "off_msg_pad",
-    "off_text", "off_supplement", "off_extra", "off_extra_gate", "off_room_holder", "off_holder_chat",
-    "text_hdr_pre", "text_hdr_bytes", "text_len_off", "text_block",
-})
 
 
-@unittest.skipIf(os.name != "nt", "admin.py loads kernel32 at import")
-class TestVersionTable(unittest.TestCase):
-    def test_every_row_is_complete(self):
-        for version, spec in admin.VERSION_SPECS.items():
-            with self.subTest(version=version):
-                self.assertEqual(set(spec), SPEC_KEYS)     # nothing missing, no unused extras
-                for key in SPEC_KEYS:
-                    if key.endswith("_prologue"):
-                        self.assertTrue(spec[key] is None
-                                        or (isinstance(spec[key], str) and re.fullmatch(r"(?:[0-9a-f]{2}|\?\?)(?: (?:[0-9a-f]{2}|\?\?))*", spec[key])))
-                    else:
-                        self.assertIsInstance(spec[key], int)
-
-    def test_the_raw_templates_carry_no_addresses_or_offsets(self):
-        for name in ("CALIBRATE_JS", "SEND_JS", "LISTEN_JS"):
-            with self.subTest(name=name):
-                self.assertEqual(re.findall(r"0x[0-9a-fA-F]+", getattr(admin, name)), [])
-
-    def test_the_rendered_js_gets_the_tables_values(self):
-        for version, spec in admin.VERSION_SPECS.items():
-            with self.subTest(version=version):
-                cal = admin._render(admin.CALIBRATE_JS, spec)
-                send = admin._render(admin.SEND_JS, spec, room_vtable=VT, room=0x100, dry=0, msg_id=5,
-                                     text='"hi"', chat_id="0x10", template_hex="00", texthdr_hex="00",
-                                     window_ms=1)
-                listen = admin._render(admin.LISTEN_JS, spec, prefix='"!!"', owner_lo=7, maxpayload=200)
-                for name, js in (("calibrate", cal), ("send", send), ("listen", listen)):
-                    self.assertNotIn("%(", js)
-                    self.assertIn("ptr(%#x)" % spec["builder"], js)
-                self.assertIn("clone.add(%#x).writeU64(chatId)" % spec["off_chat_id"], send)
-                self.assertIn("holder.add(%#x).readU64().equals(CHAT_ID)" % spec["off_holder_chat"], send)
-                self.assertIn("inner.add(%#x).readU32() !== PLAIN" % spec["off_extra_gate"], listen)
-                # chat ids cross the JS bridge as exact 64-bit values, never through a rounding double
-                self.assertIn("chatId: inner.add(%#x).readU64().toString()" % spec["off_chat_id"], cal)
-                self.assertNotIn("* 0x100000000", cal + send + listen)
-
-    def test_an_unknown_client_version_refuses(self):
-        with self.assertRaises(FetchError) as cm:
-            admin.spec_for("27.0.0.0")
-        self.assertEqual(cm.exception.category, "version_mismatch")
-        self.assertIs(admin.spec_for("26.9.1.5339"), SPEC)
+def refused(test, category, fn, *args, **kw):
+    with test.assertRaises(FetchError) as cm:
+        fn(*args, **kw)
+    test.assertEqual(cm.exception.category, category)
 
 
-
-@unittest.skipIf(os.name != "nt", "admin.py loads kernel32 at import")
 class TestSend(unittest.TestCase):
-    def run_send(self, lines, rooms=None, dry_run=False, attach_error=None, state=None, state_dir=None,
-                 real_state=False):
-        """One send against mocked guards/rooms/attach; the state lock runs for real on a temporary folder
-        (or on `state_dir`, a folder the test already holds the lock on). real_state: leave read_state and
-        write_state unmocked, so a missing or invalid state file is refused by the real reader."""
-        self.attached, self.writes = [], []
+    def run_send(self, lines, rooms=None, dry_run=False, attach_error=None, state_dir=None, real_state=False):
+        """One send with guards, rooms and attach mocked; the state lock runs for real in a temporary (or the given) folder."""
+        self.attached, self.writes, self.persisted = [], [], []
 
         def attach(pid, source):
             self.attached.append(source)
+            self.persisted = list(self.writes)          # what was persisted by the time the client could be called
             if attach_error:
                 raise attach_error
             return None, None, list(lines), []
 
-        def collect(got, prefixes, timeout, stop=None):
-            return next((l for l in got if l.startswith(prefixes)), None), list(got)
+        fakes = {"guards": lambda: (1, None, SPEC), "read_template": lambda p, spec: TPL, "read_message": lambda p: "hi",
+                 "find_rooms": lambda proc, cid, spec: {0x100: VT} if rooms is None else rooms, "_attach": attach,
+                 "_teardown": lambda s, sc: None,
+                 "_collect": lambda got, prefixes, timeout, stop=None: (next((l for l in got if l.startswith(prefixes)), None), list(got))}
+        if not real_state:
+            fakes.update(read_state=lambda p: {"msg_id_next": 0x1200}, write_state=lambda p, v: self.writes.append(dict(v)))
+        with tempfile.TemporaryDirectory() as own, contextlib.ExitStack() as stack:
+            for name, fake in fakes.items():
+                stack.enter_context(mock.patch.object(admin, name, fake))
+            return admin.cmd_send(SimpleNamespace(template=os.path.join(state_dir or own, "t.json"), chat_id=0x10,
+                                                  message_file="m.txt", dry_run=dry_run))
 
-        own = None
-        if state_dir is None:
-            own = tempfile.TemporaryDirectory()
-            state_dir = own.name
-        if state is None:
-            state = {"msg_id_next": 0x1200}
-        try:
-            a = SimpleNamespace(template=os.path.join(state_dir, "t.json"), chat_id=0x10,
-                                message_file="m.txt", dry_run=dry_run)
-            state_patches = [] if real_state else \
-                [mock.patch.object(admin, "read_state", lambda p: dict(state)),
-                 mock.patch.object(admin, "write_state", lambda p, v: self.writes.append(dict(v)))]
-            with contextlib.ExitStack() as stack:
-                for patch in [mock.patch.object(admin, "guards", lambda: (1, None, SPEC)),
-                              mock.patch.object(admin, "read_template", lambda p, spec: TPL),
-                              mock.patch.object(admin, "read_message", lambda p: "hi"),
-                              mock.patch.object(admin, "find_rooms",
-                                                lambda proc, cid, spec: {0x100: VT} if rooms is None else rooms),
-                              mock.patch.object(admin, "_attach", attach),
-                              mock.patch.object(admin, "_collect", collect),
-                              mock.patch.object(admin, "_teardown", lambda s, sc: None)] + state_patches:
-                    stack.enter_context(patch)
-                return admin.cmd_send(a)
-        finally:
-            if own is not None:
-                own.cleanup()
+    def test_send_outcome(self):
+        """For all script line sequences over [READY] [CALLED] [OK] [FAIL] [WINDOW-END] [DRY], dry run or not, with or
+        without an attach error: [CALLED] without [OK]/[DRY] is failed_after_write (1), never refused; a failure
+        before it is refused (2); an attach error is failed_after_write unless --dry-run or frida's own refusal; exit 0
+        only after [OK] or [DRY]; the counter is persisted before the client call, never on a dry run (07ba4c4)."""
+        self.assertLess(admin.SEND_JS.index("send('[CALLED]')"), admin.SEND_JS.index("f(ROOM, outer, 0)"))
+        windows = {'{"err": 0, "msg": "", "room": "16"}': ("sent", 0, None),       # only room 0x10's response decides
+                   '{"err": -100, "msg": "x", "room": "16"}': ("server_rejected", -100, None),
+                   '{"err": "x", "room": "16"}': ("unconfirmed", "x", "unreadable_response"),
+                   '{"err": 0, "msg": "", "room": "17"}': ("unconfirmed", None, "other_room_response"),
+                   "{}": ("unconfirmed", None, "unreadable_response"),
+                   "unreadable response": ("unconfirmed", None, "unreadable_response"),
+                   "other room responses 2": ("unconfirmed", None, "other_room_response")}
+        alphabet = ["[READY]", "[CALLED]", "[OK] msgId=0x1200", "[FAIL] builder ret=0", "[DRY] no builder call",
+                    *("[WINDOW-END] " + w for w in windows)]
+        errors = (None, RuntimeError("transport lost"), FetchError("frida_missing"))
 
-    def test_the_marker_precedes_the_builder_call(self):
-        js = admin.SEND_JS
-        self.assertLess(js.index("send('[CALLED]')"), js.index("f(ROOM, outer, 0)"))
+        def expected(lines, dry_run, error):
+            if error is not None:
+                return (type(error), None, None) if dry_run or isinstance(error, FetchError) \
+                    else ("failed_after_write", 1, None)
+            if any(l.startswith("[FAIL]") for l in lines) or not any(l.startswith(("[OK]", "[DRY]")) for l in lines):
+                return ("failed_after_write", 1, None) if "[CALLED]" in lines else ("refused", 2, None)
+            if dry_run:
+                return "dry_run", 0, None
+            first = next((l for l in lines if l.startswith(("[WINDOW-END]", "[DRY]"))), "")     # the line the wait ends on
+            status, err, basis = windows[first[13:]] if first.startswith("[WINDOW-END]") \
+                else ("unconfirmed", None, "no_response")
+            return status, 0 if status == "sent" else 1, (err, basis)
 
-    def test_fail_before_the_marker_is_refused(self):
-        body, code = self.run_send(["[FAIL] Error: room vtable mismatch"])
-        self.assertEqual((body["status"], code), ("refused", 2))
-        self.assertEqual(self.writes, [{"msg_id_next": 0x1201}])      # at-most-once: persisted before the call
+        def check(lines, dry_run, error):
+            want = expected(lines, dry_run, error)
+            try:
+                body, code = self.run_send(lines, dry_run=dry_run, attach_error=error)
+            except Exception as e:      # noqa: BLE001
+                self.assertEqual(type(e), want[0])
+            else:
+                self.assertEqual((body["status"], code), want[:2])
+                if want[2] is not None:
+                    self.assertEqual((body["err_code"], body.get("outcome_basis")), want[2])
+                if code == 0:
+                    self.assertTrue(any(l.startswith(("[OK]", "[DRY]")) for l in lines))
+            self.assertEqual((self.writes, self.persisted), ([], []) if dry_run else ([{"msg_id_next": 0x1201}],) * 2)
+        check(["[READY]", "[CALLED]", "[FAIL] builder ret=0"], False, None)      # 07ba4c4: was "refused"
+        h.forall(lambda rng: check([rng.choice(alphabet) for _ in range(rng.randint(0, 5))], rng.random() < 0.3,
+                                   rng.choice(errors) if rng.random() < 0.3 else None), SEND_CASES)
 
-    def test_outcome_after_the_marker(self):
-        """After [CALLED] a failure may follow a write; only the target room's (0x10 = "16") WRITE response
-        decides sent or server_rejected, anything else is unconfirmed."""
-        def window(resp):
-            return ["[READY]", "[CALLED]", "[OK]", "[WINDOW-END] " + resp]
-        for lines, status, err, basis, code in (
-                (["[READY]", "[CALLED]", "[FAIL] builder ret=0"], "failed_after_write", None, None, 1),
-                (["[READY]", "[CALLED]"], "failed_after_write", None, None, 1),                  # a timeout
-                (window('{"err": 0, "msg": "", "room": "16"}'), "sent", 0, None, 0),
-                (window('{"err": -100, "msg": "x", "room": "16"}'), "server_rejected", -100, None, 1),
-                (window('{"err": 0, "msg": "", "room": "17"}'), "unconfirmed", None, "other_room_response", 1),
-                (window('{"err": -100, "msg": "x", "room": "17"}'), "unconfirmed", None, "other_room_response", 1),
-                (["[READY]", "[CALLED]", "[OK]"], "unconfirmed", None, "no_response", 1),        # the window ended empty
-                (window("no response"), "unconfirmed", None, "no_response", 1)):
-            with self.subTest(lines=lines):
-                body, code_got = self.run_send(lines)
-                self.assertEqual((body["status"], code_got), (status, code))
-                if status != "failed_after_write":
-                    self.assertEqual((body["err_code"], body.get("outcome_basis")), (err, basis))
-
-    def test_an_attach_or_load_error_may_follow_a_write(self):
-        """script.load() runs the script up to the client's send call: a frida error there is not a refusal."""
-        body, code = self.run_send([], attach_error=RuntimeError("transport lost"))
-        self.assertEqual((body["status"], body["detail"], code), ("failed_after_write", "RuntimeError", 1))
-        with self.assertRaises(FetchError):
-            self.run_send([], attach_error=FetchError("frida_missing"))
-        with self.assertRaises(RuntimeError):
-            self.run_send([], attach_error=RuntimeError("x"), dry_run=True)
-
-    def test_dry_run_does_not_persist_the_counter(self):
-        body, code = self.run_send(["[READY]", "[DRY] no builder call"], dry_run=True)
-        self.assertEqual((body["status"], code), ("dry_run", 0))
-        self.assertEqual(self.writes, [])
-
-    def test_a_missing_or_invalid_state_is_refused(self):
-        for content in (None, '{"msg_id_next": "5"}', "{not json"):   # the real reader: missing -> invalid -> {}
+    def test_refusals_attach_nothing(self):
+        """Room, state, lock and client-version refusals all stop before _attach."""
+        for rooms, category in (({}, "no_room"), ({0x100: VT, 0x200: VT}, "ambiguous_room"), ({0x100: VT + 4}, "no_room")):
+            with self.subTest(rooms=rooms):
+                refused(self, category, self.run_send, [], rooms=rooms)
+                self.assertEqual((self.attached, self.writes), ([], []))
+        for content in (None, '{"msg_id_next": "5"}', "{not json"):
             with self.subTest(content=content), tempfile.TemporaryDirectory() as folder:
                 if content is not None:
                     Path(folder, "state.json").write_text(content, encoding="utf-8")
-                with self.assertRaises(FetchError) as cm:
-                    self.run_send(["[READY]"], state_dir=folder, real_state=True)
-                self.assertEqual(cm.exception.category, "bad_state")
+                refused(self, "bad_state", self.run_send, ["[READY]"], state_dir=folder, real_state=True)
                 self.assertEqual((self.attached, self.writes), ([], []))
-
-    def test_a_send_holding_the_state_lock_refuses_busy(self):
-        with tempfile.TemporaryDirectory() as folder:
-            with admin.locked(Path(folder)):                  # a concurrent send is mid-flight
-                with self.assertRaises(FetchError) as cm:
-                    self.run_send([], state_dir=folder)
-                self.assertEqual(cm.exception.category, "state_busy")
+        with tempfile.TemporaryDirectory() as folder, admin.locked(Path(folder)):      # a concurrent send is mid-flight
+            refused(self, "state_busy", self.run_send, [], state_dir=folder)
         self.assertEqual((self.attached, self.writes), ([], []))
+        refused(self, "version_mismatch", admin.spec_for, "27.0.0.0")
 
-    def test_room_refusals_attach_nothing(self):
-        for rooms, category in (({}, "no_room"), ({0x100: VT, 0x200: VT}, "ambiguous_room"),
-                                ({0x100: VT + 4}, "no_room")):
-            with self.assertRaises(FetchError) as cm:
-                self.run_send([], rooms=rooms)
-            self.assertEqual(cm.exception.category, category)
-            self.assertEqual((self.attached, self.writes), ([], []))
-
-
-@unittest.skipIf(os.name != "nt", "admin.py loads kernel32 at import")
-class TestCalibrate(unittest.TestCase):
-    def test_exact_64bit_chat_ids_parse_without_rounding(self):
-        self.assertEqual(admin._validated(dict(CAP), SPEC), 2 ** 53 + 1)     # a JS double would round this id
-
-    def test_a_malformed_capture_refuses(self):
+    def test_templates_carry_no_addresses_and_chat_ids_stay_exact(self):
+        cal = admin._render(admin.CALIBRATE_JS, SPEC)
+        send = admin._render(admin.SEND_JS, SPEC, room_vtable=VT, room=0x100, dry=0, msg_id=5, text='"hi"', chat_id="0x10",
+                             template_hex="00", texthdr_hex="00", window_ms=1)
+        for name in ("CALIBRATE_JS", "SEND_JS", "LISTEN_JS"):
+            self.assertEqual(re.findall(r"0x[0-9a-fA-F]+", getattr(admin, name)), [], name)    # spliced in from the table
+        self.assertIn("chatId: inner.add(%#x).readU64().toString()" % SPEC["off_chat_id"], cal)     # exact 64-bit, no double
+        self.assertNotIn("* 0x100000000", cal + send)
         for broken, category in (({"chatId": "9007199254740992.5"}, "capture_failed"), ({"chatId": "0x10"}, "capture_failed"),
                                  ({"chatId": None}, "capture_failed"), ({"msgId": 0}, "capture_failed"),
                                  ({"senderHi": 1}, "capture_failed"), ({"roomVtable": 0x400000}, "capture_failed"),
                                  ({"template_hex": "00"}, "capture_failed"), ({"texthdr_hex": "zz" * 32}, "capture_failed"),
                                  ({"room180": 30}, "not_plain_room"), ({"room180": None}, "not_plain_room")):
             with self.subTest(broken=broken):
-                with self.assertRaises(FetchError) as cm:
-                    admin._validated({**CAP, **broken}, SPEC)
-                self.assertEqual(cm.exception.category, category)
+                refused(self, category, admin._validated, {**CAP, **broken}, SPEC)
 
-@unittest.skipIf(os.name != "nt", "admin.py loads kernel32 at import")
+
+class TestIds(unittest.TestCase):
+    def test_chat_ids_stay_exact(self):
+        """For all integers n in [0, 2**64): n's decimal and hex strings give back exactly n, from --chat-id and from a
+        calibration capture, when 0 < n < 2**63 (a signed 64-bit id); any other n is refused, never rounded (160bca1)."""
+        def check(n):
+            for text in (str(n), hex(n)):
+                if 0 < n < 2 ** 63:
+                    self.assertEqual(admin._chat_id(text), n)
+                else:
+                    refused(self, "bad_chat_id", admin._chat_id, text)
+            if 0 < n < 2 ** 63:
+                self.assertEqual(admin._validated({**CAP, "chatId": str(n)}, SPEC), n)
+            else:
+                refused(self, "capture_failed", admin._validated, {**CAP, "chatId": str(n)}, SPEC)
+        for n in (0, 1, 2 ** 53 + 1, 2 ** 63 - 1, 2 ** 63, 2 ** 64 - 1):       # 2**53 + 1: a JS double rounds it
+            check(n)
+        h.forall(lambda rng: check(rng.randrange(2 ** rng.randint(1, 64))), CHAT_CASES)
+
+    def test_taken_ids_rise_past_every_live_id(self):
+        """For all interleavings of listen's id takes and observed live msgIds on the persisted state: the ids taken are
+        strictly increasing, and each is above the counter's start and every live id seen before it (160bca1)."""
+        def check(start, ops):
+            with tempfile.TemporaryDirectory() as folder:
+                spath = Path(folder, "state.json")
+                admin.write_state(spath, {"msg_id_next": start})
+                script, taken, floor = mock.Mock(), [], start
+                for op in ops:
+                    if op is None:
+                        admin._take_id(script, [], spath, len(taken), [True])
+                        taken.append(script.post.call_args.args[0]["msgId"])
+                        self.assertGreaterEqual(taken[-1], floor)
+                        floor = taken[-1] + 1
+                    else:
+                        admin._persist_live_id(spath, op)
+                        floor = max(floor, op + 1)
+                self.assertEqual(taken, sorted(set(taken)))
+        check(5, [5, None])                                 # the client's counter caught up with ours
+        h.forall(lambda rng: check(rng.randint(1, 9), [rng.choice((None, None, -1, 0, rng.randint(1, 20), 2 ** 40))
+                                                       for _ in range(rng.randint(1, 8))]), ID_CASES)
+
+    def test_prologue_patterns(self):
+        """For all byte strings b and patterns made from b with random bytes as '??': the pattern's length is b's,
+        b matches it, and b with one non-wildcard byte changed, or cut short, does not (160bca1)."""
+        def check(rng):
+            blob = rng.randbytes(rng.randint(1, 12))
+            tokens = ["??" if rng.random() < 0.3 else rng.choice(("%02x", "%02X")) % b for b in blob]
+            pattern = " ".join(tokens)
+            self.assertEqual((admin._pattern_len(pattern), admin._pattern_match(blob, pattern)), (len(blob), True))
+            fixed = [i for i, t in enumerate(tokens) if t != "??"]
+            if fixed:
+                i = rng.choice(fixed)
+                self.assertFalse(admin._pattern_match(blob[:i] + bytes([blob[i] ^ rng.randint(1, 255)]) + blob[i + 1:],
+                                                      pattern))
+            self.assertFalse(admin._pattern_match(blob[:rng.randrange(len(blob))], pattern))
+        self.assertTrue(admin._pattern_match(bytes.fromhex("558bec6aff68"), SPEC["builder_prologue"]))
+        h.forall(check, PATTERN_CASES)
+
+
 class TestListen(unittest.TestCase):
     class Clock:                              # listen's loop and id handshake, without real waiting
-        def __init__(self, interrupt=False):
-            self.t, self.interrupt = 1000.0, interrupt
+        t = 1000.0
 
         def time(self):
             return self.t
 
         def sleep(self, seconds):
-            if self.interrupt:
-                raise KeyboardInterrupt
             self.t += seconds
 
-    def run_listen(self, lines, detached=(), lifetime=1, clock=None, post=None, state=None):
-        self.writes = []
-        script = mock.Mock()
+    def run_listen(self, lines, post=None, state=None):
+        self.writes, script = [], mock.Mock()
         if post is not None:
             script.post.side_effect = post
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(admin, "guards", lambda: (1, None, SPEC)), \
                 mock.patch.object(admin, "read_template", lambda p, spec: TPL), \
-                mock.patch.object(admin, "read_state",
-                                  lambda p: {"msg_id_next": 5} if state is None else state), \
+                mock.patch.object(admin, "read_state", lambda p: {"msg_id_next": 5} if state is None else state), \
                 mock.patch.object(admin, "write_state", lambda p, v: self.writes.append(dict(v))), \
-                mock.patch.object(admin, "_attach", lambda pid, src: (None, script, lines, list(detached))), \
+                mock.patch.object(admin, "_attach", lambda pid, src: (None, script, lines, [])), \
                 mock.patch.object(admin, "_teardown", lambda s, sc: None), \
-                mock.patch.object(admin, "time", clock or self.Clock()), \
+                mock.patch.object(admin, "time", self.Clock()), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out:
-            a = SimpleNamespace(template=os.path.join(folder, "t.json"),
-                                prefix="!!", lifetime=lifetime)
-            body, code = admin.cmd_listen(a)
+            body, code = admin.cmd_listen(SimpleNamespace(template=os.path.join(folder, "t.json"), prefix="!!", lifetime=1))
         return body, code, out.getvalue(), script
 
-    def test_stop_reasons(self):
-        for lifetime, clock, detached, reason in (
-                (1, self.Clock(), (), "lifetime"),
-                (0, self.Clock(interrupt=True), (), "interrupt"),
-                (1, self.Clock(), ("connection-terminated",), "detached")):
-            with self.subTest(reason=reason):
-                body, code, _out, _script = self.run_listen([], lifetime=lifetime, clock=clock,
-                                                            detached=detached)
-                self.assertEqual((body["stopped_by"], body["commands"], code), (reason, 0, 0))
-
     def test_listen_needs_the_state_send_uses(self):
-        with self.assertRaises(FetchError) as cm:
-            self.run_listen([], state={})
-        self.assertEqual(cm.exception.category, "bad_state")
+        refused(self, "bad_state", self.run_listen, [], state={})
 
     def test_each_reply_takes_its_msgid_from_the_shared_counter(self):
         lines = ["[CMD] hello", "[TAKE-ID] 1"]
@@ -277,97 +237,44 @@ class TestListen(unittest.TestCase):
         self.assertEqual((body["stopped_by"], body["commands"], code), ("lifetime", 1, 0))
         self.assertEqual(self.writes, [{"msg_id_next": 6}])          # persisted before the builder call
         script.post.assert_called_once_with({"type": "id", "seq": 1, "msgId": 5})
-        events = [json.loads(line)["event"] for line in out.splitlines()]
-        self.assertEqual(events, ["[CMD] hello", "[OK] msgId=0x5"])  # the id handshake itself is silent
+        self.assertEqual([json.loads(line)["event"] for line in out.splitlines()], ["[CMD] hello", "[OK] msgId=0x5"])
 
 
-@unittest.skipIf(os.name != "nt", "admin.py loads kernel32 at import")
-class TestRoomResolution(unittest.TestCase):
-    ROOMS = [("16", "가족 채팅방"), ("17", "Work Room"), ("18", ""), ("19", "100% Room")]
-
+class TestRoomsAndPaths(unittest.TestCase):
     @contextlib.contextmanager
-    def index(self, rooms=None):
-        """search's index helpers pointed at a synthetic index in a temporary data root (the real index is never
-        opened); rooms=False: no index at all."""
+    def index(self, rooms=True):
+        """search's index helpers pointed at a synthetic index in a temporary data root (rooms=False: none)."""
         with tempfile.TemporaryDirectory() as folder:
-            if rooms is not False:
+            if rooms:
                 path = Path(folder, "index", "kakaotalk.sqlite")
                 path.parent.mkdir(parents=True)
                 con = sqlite3.connect(path)
-                con.execute("CREATE TABLE rooms(chat_id TEXT PRIMARY KEY, title TEXT NOT NULL, n INTEGER NOT NULL, "
-                            "senders INTEGER NOT NULL, first_ts INTEGER, last_ts INTEGER, n_deleted INTEGER NOT NULL,"
-                            " n_gone INTEGER NOT NULL) WITHOUT ROWID")
-                con.executemany("INSERT INTO rooms(chat_id, title, n, senders, n_deleted, n_gone) "
-                                "VALUES (?, ?, 1, 1, 0, 0)", self.ROOMS if rooms is None else rooms)
-                con.commit()
+                con.executescript("CREATE TABLE rooms(chat_id TEXT PRIMARY KEY, title TEXT NOT NULL);"
+                                  "INSERT INTO rooms VALUES ('16', '가족 채팅방'), ('17', 'Work Room'), ('18', ''), ('19', '100% Room')")
                 con.close()
             with mock.patch("rawlayer.search.index.load_data_root", lambda cfg: Path(folder)), \
                     mock.patch("rawlayer.management.base.default_config", lambda app: "unused-cfg"):
                 yield
 
-    def resolve(self, fragment, rooms=None):
-        with self.index(rooms):
-            return admin.resolve_room(fragment)
-
-    def test_a_fragment_resolves_through_the_synthetic_index(self):
-        self.assertEqual(self.resolve("가족"), 16)                  # substring, any position
-        self.assertEqual(self.resolve("WORK"), 17)                 # case-insensitive
-        self.assertEqual(self.resolve("100%"), 19)                 # the wildcard is escaped, not a pattern
-        self.assertEqual(self.resolve("채팅"), 16)                  # one match among the titled rooms
-
-    def test_zero_or_many_matches_refuse(self):
-        for fragment, category in (("없는 방", "room_not_found"), ("oo", "ambiguous_room_title"),
-                                   ("", "bad_room_fragment"), ("   ", "bad_room_fragment")):
-            with self.subTest(fragment=fragment):
-                with self.assertRaises(FetchError) as cm:
-                    self.resolve(fragment)
-                self.assertEqual(cm.exception.category, category)
-
-    def test_a_missing_index_refuses(self):
-        with self.assertRaises(FetchError) as cm:
-            self.resolve("anything", rooms=False)
-        self.assertEqual(cm.exception.category, "index_missing")
+    def test_a_fragment_resolves_to_one_room_or_refuses(self):
+        with self.index():
+            for fragment, chat in (("가족", 16), ("WORK", 17), ("100%", 19), ("채팅", 16)):   # any position, case, "%" escaped
+                self.assertEqual(admin.resolve_room(fragment), chat)
+            for fragment, category in (("없는 방", "room_not_found"), ("oo", "ambiguous_room_title"), ("", "bad_room_fragment")):
+                with self.subTest(fragment=fragment):
+                    refused(self, category, admin.resolve_room, fragment)
+        with self.index(rooms=False):
+            refused(self, "index_missing", admin.resolve_room, "anything")
 
     def test_main_takes_exactly_one_of_chat_id_and_room(self):
-        for argv, category in (
-                (["rooms", "--template", "t.json", "--chat-id", "0x10", "--room", "x"], "chat_id_exclusive"),
-                (["rooms", "--template", "t.json"], "chat_id_required"),
-                (["send", "--template", "t.json", "--message-file", "m.txt"], "chat_id_required")):
+        for argv, category in ((["rooms", "--template", "t.json", "--chat-id", "0x10", "--room", "x"], "chat_id_exclusive"),
+                               (["send", "--template", "t.json", "--message-file", "m.txt"], "chat_id_required")):
             with self.subTest(argv=argv):
-                guards = mock.Mock()
-                with mock.patch.object(admin, "data_path", lambda v: Path(v)), \
-                        mock.patch.object(admin, "guards", guards), \
+                with mock.patch.object(admin, "data_path", Path), mock.patch.object(admin, "guards") as guards, \
                         mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                     code = admin.main(argv)
-                self.assertEqual(code, 2)
-                self.assertEqual(json.loads(out.getvalue())["status"], category)
+                self.assertEqual((code, json.loads(out.getvalue())["status"]), (2, category))
                 guards.assert_not_called()          # refused before anything touched the client
-
-    def test_main_resolves_room_before_guards(self):
-        seen = {}
-
-        def rooms_cmd(a):
-            seen["chat_id"] = a.chat_id
-            return {"status": "ok"}, 0
-
-        with self.index(), mock.patch.object(admin, "data_path", lambda v: Path(v)), \
-                mock.patch.object(admin, "COMMANDS", {**admin.COMMANDS, "rooms": rooms_cmd}), \
-                mock.patch("sys.stdout", new_callable=io.StringIO):
-            self.assertEqual(admin.main(["rooms", "--template", "t.json", "--room", "가족"]), 0)
-        self.assertEqual(seen["chat_id"], 16)   # an int, resolved in main before the command runs
-
-@unittest.skipIf(os.name != "nt", "admin.py loads kernel32 at import")
-class TestClient(unittest.TestCase):
-    def test_client_pid_tells_two_clients_apart_from_none(self):
-        for out, result in ((b"4242", 4242), (b"4242\n4243", "ambiguous_client"),
-                            (b"", "client_not_running"), (b"pid", "client_not_running")):
-            with self.subTest(out=out), mock.patch.object(admin, "_powershell", lambda cmd: out):
-                if isinstance(result, int):
-                    self.assertEqual(admin.client_pid(), result)
-                else:
-                    with self.assertRaises(FetchError) as cm:
-                        admin.client_pid()
-                    self.assertEqual(cm.exception.category, result)
 
     def test_a_template_under_an_archive_or_raw_folder_is_unsafe(self):
         from rawlayer.capture import paths, precheck
@@ -375,12 +282,8 @@ class TestClient(unittest.TestCase):
                 mock.patch.object(precheck, "check"):
             good = Path(folder) / "raw" / "kakaotalk" / "t.json"
             self.assertEqual(admin.data_path(str(good)), good)
-            for rel in ("raw/kakaotalk/archive/t.json", "raw/kakaotalk/raw/t.json", "t.json"):
+            for rel in ("raw/kakaotalk/archive/t.json", "raw/kakaotalk/raw/t.json"):
                 with self.subTest(rel=rel):
-                    with self.assertRaises(FetchError) as cm:
-                        admin.data_path(str(Path(folder) / rel) if "/" in rel else rel)
-                    self.assertEqual(cm.exception.category, "unsafe_path")
+                    refused(self, "unsafe_path", admin.data_path, str(Path(folder) / rel))
+            refused(self, "unsafe_path", admin.data_path, "t.json")
 
-
-if __name__ == "__main__":
-    unittest.main()

@@ -64,20 +64,6 @@ def hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes
 
 
 # ----------------------------------------------------------------- AES-KW (RFC 3394)
-def aes_kw_wrap(kek: bytes, key: bytes) -> bytes:
-    """32B 키를 40B wrapped로. 테스트 왕복·profile.dat 재래핑 검증에 쓴다."""
-    n = len(key) // 8
-    a = KW_IV
-    r = [key[8 * i:8 * (i + 1)] for i in range(n)]
-    for j in range(6):
-        for i in range(1, n + 1):
-            b = AES.new(kek, AES.MODE_ECB).encrypt(a + r[i - 1])
-            t = n * j + i
-            a = bytes(x ^ y for x, y in zip(b[:8], struct.pack(">Q", t)))
-            r[i - 1] = b[8:]
-    return a + b"".join(r)
-
-
 def aes_kw_unwrap(kek: bytes, wrapped: bytes) -> bytes:
     """40B wrapped → 32B. ICV(A6×8) 불일치면 ValueError — 곧 '잘못된 KEK/relpath'."""
     if len(wrapped) % 8 or len(wrapped) < 16:

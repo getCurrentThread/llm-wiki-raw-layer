@@ -15,7 +15,7 @@ scratch give the same rows. Nothing else is read: no source database, no config 
   crash there awaiting recovery): the catch-up stops before that manifest, keeps the watermark and reports
   `behind` (exit 0). A manifest that cannot be read, or a segment that is missing or does not decompress, is a
   ledger defect: the catch-up stops before it and the command exits 1. Manifests are taken in an unbroken run
-  from seq 1; a gap ends the run (capture itself refuses such a ledger).
+  from seq 1; a gap ends the run and is a defect too (capture itself refuses such a ledger).
 * Watermark. meta stores head_seq plus the sha256 and run id of the manifest file at head_seq. Every update
   re-checks them; a missing file or a different hash/run means the ledger was reset or re-created (genesis
   redone), and the index is rebuilt from scratch. A new manifest whose type is not 'capture' (a future
@@ -161,21 +161,15 @@ class IndexLock:
             os.close(self.fd)
             raise Busy() from None
 
-    def release(self):
-        if self.fd is None:
-            return
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
         try:
             fsio.unlock_fd(self.fd)
         except OSError:
             pass
         os.close(self.fd)
-        self.fd = None
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_exc):
-        self.release()
 
 
 # ------------------------------------------------------------------------------------------------ ledger
@@ -193,9 +187,11 @@ class LedgerView:
     def __init__(self, data_root):
         self.raw = Path(data_root) / "raw"
         self.man_dir = self.raw / "manifests"
+        self.top = 0                # the highest seq manifests() saw: past the run's end when a gap ended it
 
     def manifests(self):
-        """Manifest files in an unbroken run from seq 1 (a gap or a duplicated seq ends the run)."""
+        """Manifest files in an unbroken run from seq 1 (a gap or a duplicated seq ends the run; self.top is then
+        the highest seq on disk)."""
         try:
             names = [p.name for p in self.man_dir.iterdir()]
         except OSError:
@@ -206,6 +202,7 @@ class LedgerView:
             if m:
                 found.append(ManifestRef(int(m.group(1)), m.group(2), self.man_dir / n))
         found.sort()        # (seq, run) is unique per name, so the path never takes part in the order
+        self.top = found[-1].seq if found else 0
         out = []
         for ref in found:
             if ref.seq != len(out) + 1:
@@ -495,8 +492,10 @@ def update(data_root, spec, rebuild=False, clock=time.time):
             rep = _rebuild(view, refs, path, spec, reason, clock)
         else:
             rep = _catch_up(view, path, spec, plan, clock)
-        rep.update(source=spec.name, ledger_seq=len(refs), seconds=round(time.monotonic() - t0, 1))
-        rep["behind"] = rep["seq"] < len(refs)
+        rep.update(source=spec.name, ledger_seq=view.top, seconds=round(time.monotonic() - t0, 1))
+        rep["behind"] = rep["seq"] < view.top
+        if view.top > len(refs) and not rep["blocked"]:     # a manifest file missing mid-ledger
+            rep.update(blocked="defect", blocked_seq=len(refs) + 1)
         return rep
 
 
@@ -650,8 +649,8 @@ def freshness(data_root, meta):
     view = LedgerView(data_root)
     refs = view.manifests()
     head = _head(meta)
-    return {"seq": head, "ledger_seq": len(refs),
-            "stale": head is None or head != len(refs) or not _watermark_ok(view, refs, meta, sha=False)}
+    return {"seq": head, "ledger_seq": view.top,
+            "stale": head is None or head != view.top or not _watermark_ok(view, refs, meta, sha=False)}
 
 
 def open_search(data_root, spec):
@@ -721,41 +720,33 @@ def tz_offset_s(tz):
     return int(tz.utcoffset(None).total_seconds())
 
 
-def parse_when(s, tz, end=False, now=None):
+def parse_when(s, tz, end=False):
     """Unix seconds for --since/--until: YYYY, YYYY-MM, YYYY-MM-DD, 'YYYY-MM-DD HH:MM' (also with T) in tz, or
     a duration back from now (30m, 12h, 3d, 2w). With end=True the result is the LAST second of the given
-    period, so --until is inclusive (2024-10 covers all of October)."""
+    period, so --until is inclusive (2024-10 covers all of October, 9999 all of that year)."""
     v = (s or "").strip()
     m = _DUR_RE.fullmatch(v)
     if m:
-        now = time.time() if now is None else now
-        return int(now - int(m.group(1)) * _UNIT_S[m.group(2).lower()])
+        return int(time.time() - int(m.group(1)) * _UNIT_S[m.group(2).lower()])
     for fmt, unit in (("%Y-%m-%d %H:%M", "min"), ("%Y-%m-%dT%H:%M", "min"), ("%Y-%m-%d", "d"), ("%Y-%m", "m"),
                       ("%Y", "y")):
         try:
-            d = _dt.datetime.strptime(v, fmt).replace(tzinfo=tz)
+            d = _dt.datetime.strptime(v, fmt)
         except ValueError:
             continue
-        if not end:
-            return int(d.timestamp())
-        if unit == "y":
-            nxt = d.replace(year=d.year + 1)
-        elif unit == "m":
-            nxt = (d.replace(day=28) + _dt.timedelta(days=5)).replace(day=1)
-        elif unit == "d":
-            nxt = d + _dt.timedelta(days=1)
-        else:
-            nxt = d + _dt.timedelta(minutes=1)
-        return int(nxt.timestamp()) - 1
+        start = (d - _dt.datetime(1970, 1, 1)) // _dt.timedelta(seconds=1) - tz_offset_s(tz)
+        import calendar  # noqa: PLC0415 -- only a date filter needs it
+        days = {"y": 365 + calendar.isleap(d.year), "m": calendar.monthrange(d.year, d.month)[1], "d": 1}
+        return start + (days[unit] * 86400 if unit in days else 60) - 1 if end else start
     raise UsageError(f"cannot parse date {s!r}; use YYYY-MM-DD, YYYY-MM, YYYY, 'YYYY-MM-DD HH:MM' or 3d/12h/30m/2w")
 
 
 def fmt_ts(ts, tz, fmt="%Y-%m-%d %H:%M"):
     if ts is None or ts <= 0:
         return "?"
-    try:
-        return _dt.datetime.fromtimestamp(ts, tz).strftime(fmt)
-    except (OverflowError, OSError, ValueError):
+    try:        # counted as month_sql counts (fromtimestamp: Windows' gmtime ends at year 3000)
+        return (_dt.datetime(1970, 1, 1) + _dt.timedelta(seconds=ts + tz_offset_s(tz))).strftime(fmt)
+    except OverflowError:
         return "?"
 
 
@@ -780,7 +771,7 @@ def clip_buckets(rows, limit):
 
 # ------------------------------------------------------------------------------------------------ cursors
 
-_CURSOR_RE = re.compile(r"^([0-9]{1,12})\.([0-9]{1,19})(?:\.([0-9]{1,19}))?$")
+_CURSOR_RE = re.compile(r"^(-?[0-9]{1,19})\.(-?[0-9]{1,19})(?:\.(-?[0-9]{1,19}))?$")    # what cursor() prints
 _I63 = 2 ** 63
 
 
@@ -790,7 +781,7 @@ def parse_cursor(s, flag, before=True):
     The older two-part form '<ts>.<n>' still works and means the same as before: every row of that (ts, n) is
     past the cursor (row 0 for --before, the largest row id for --after)."""
     m = _CURSOR_RE.fullmatch((s or "").strip())
-    if not m or int(m.group(2)) >= _I63 or (m.group(3) is not None and int(m.group(3)) >= _I63):
+    if not m or any(g is not None and not -_I63 <= int(g) < _I63 for g in m.groups()):
         raise UsageError(f"{flag} {s!r}: expected a cursor like 1727758980.12345.678 (printed with each page)")
     row = int(m.group(3)) if m.group(3) is not None else (0 if before else _I63 - 1)
     return int(m.group(1)), int(m.group(2)), row
@@ -798,13 +789,15 @@ def parse_cursor(s, flag, before=True):
 
 def cursor_parts(value, flag, form, n, ints, valid=lambda rest: True, range_text=None):
     """A --before/--after cursor cut at '.' into n parts (the last keeps further dots): the first `ints` as ints of
-    at most 19 ASCII digits, the rest as they are and accepted by `valid`. UsageError `<flag>: expected <form>`
-    on another shape, `<flag>: <range_text>` (default the same) at 2**63 or more."""
+    at most 19 ASCII digits after an optional '-' (a timestamp before 1970), the rest as they are and accepted by
+    `valid`. UsageError `<flag>: expected <form>` on another shape, `<flag>: <range_text>` (default the same)
+    outside -2**63..2**63-1."""
     parts = (value or "").split(".", n - 1)
-    if len(parts) != n or not all(len(p) <= 19 and p.isascii() and p.isdecimal() for p in parts[:ints]) \
+    digits = [p.removeprefix("-") for p in parts[:ints]]
+    if len(parts) != n or not all(len(p) <= 19 and p.isascii() and p.isdecimal() for p in digits) \
             or not valid(parts[ints:]):
         raise UsageError(f"{flag}: expected {form}")
-    if any(int(p) >= _I63 for p in parts[:ints]):
+    if any(not -_I63 <= int(p) < _I63 for p in parts[:ints]):
         raise UsageError(f"{flag}: {range_text or 'expected ' + form}")
     return tuple(int(p) for p in parts[:ints]) + tuple(parts[ints:])
 
@@ -897,8 +890,8 @@ def add_search_arguments(p, modes, sender_help="substring of the sender name (or
                    help="fold the rows whose text is the same (the same notice posted in several places) into the "
                         "first of them, which lists the others in also")
     p.add_argument("--max-text", type=int, default=2000, metavar="N",
-                   help="cut a row's text and tools at N characters, marking the row cut: true (default 2000; "
-                        "0 = whole texts)")
+                   help="cut a row's text, tools and recipients at N characters, marking the row cut: true "
+                        "(default 2000; 0 = whole texts)")
     p.add_argument("--include-deleted", action="store_true", help="also show deleted messages (hidden by default)")
     p.add_argument("--format", choices=("json", "lines"), default="json",
                    help="lines: one text line per row (date | room, channel or page | sender | snippet) under a "
@@ -939,6 +932,6 @@ class Parser(argparse.ArgumentParser):
         if (message.startswith("unrecognized arguments:")
                 and any(w.startswith("-") and not w.startswith("--") for w in message.split(":", 1)[1].split())) \
                 or message.startswith("argument -q/--query: expected one argument"):
-            message += "; the query is one argument (\"word -other\") and cannot start with '-': put a positive " \
-                       "term first, or quote the term inside it ('\"-word\"') to search for the text itself"
+            message += "; a query that starts with '-' is read as an option: put a positive term first, quote the " \
+                       "term ('\"-word\"') to search for the text itself, or pass the query after -- or as -q=QUERY"
         raise UsageError(message)

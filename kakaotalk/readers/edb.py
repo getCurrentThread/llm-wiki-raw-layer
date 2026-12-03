@@ -51,23 +51,8 @@ def read_keystore(path):
 
 
 def room_keys(d):
-    keys, all_ids, ok_ids = {}, set(), set()
-    for rel, e in d.items():
-        m = _KEY_REL.fullmatch(rel)
-        if not m or not isinstance(e, dict):
-            continue
-        cid = m.group(1)
-        all_ids.add(cid)
-        if e.get("header_ok") is not True:
-            continue
-        try:
-            k = bytes.fromhex(e.get("key_hex") or "")
-        except (ValueError, TypeError):         # one bad entry makes its own room no_key, not the origin error
-            continue
-        if len(k) == 32:
-            keys[cid] = k
-            ok_ids.add(cid)
-    return keys, all_ids, ok_ids
+    # extra_key's checks per room: one bad entry makes its own room no_key, not the origin error
+    return {m.group(1): k for rel in d if (m := _KEY_REL.fullmatch(rel)) and (k := extra_key(d, rel)) is not None}
 
 
 def extra_key(d, rel):
@@ -109,24 +94,7 @@ def _read_db(main_path, wal_path, key, work_dir, read):
         return {}
 
 
-def list_titles(d, key, work_dir):
-    """{chatId: title} from the client's chat-list database next to the rooms (chatListInfo.edb, the same page
-    format and WAL rules), or {} when it does not read or names nothing. Best-effort by design: the rooms are
-    the origin's business, the list only titles them, so a missing key or an unreadable file degrades to
-    untitled rooms -- never an error."""
-    return _read_db(d / LIST_FILE, d / (LIST_FILE + "-wal"), key, work_dir, roomlist.chat_titles)
-
-
-USERS_FILE = "TalkUserDB.edb"
-USERS_REL = USERS_FILE          # the store wraps it under the user directory's root
-
-
-def user_names(user_dir, key, work_dir):
-    """Sender names from the client's own user database beside the rooms (TalkUserDB.edb at the user
-    directory's root, the same page format and key store), or {} -- best-effort, like the titles. The names
-    are the accounts' display names (nickName; the owner's own alias only where the account has none)."""
-    return _read_db(Path(user_dir) / USERS_FILE, Path(user_dir) / (USERS_FILE + "-wal"), key, work_dir,
-                    roomlist.user_names)
+USERS_FILE = "TalkUserDB.edb"   # at the user directory's root; the store wraps it under that name
 
 
 def edb_sid(chat):
@@ -232,8 +200,7 @@ def _wal_head(p):
 RETRY_SLEEP = 0.5
 
 
-def stable_read(main_p, wal_p, sleep=None):
-    sleep = RETRY_SLEEP if sleep is None else sleep
+def stable_read(main_p, wal_p):
     for attempt in range(ATTEMPTS):
         before = (fsio.snap(main_p), fsio.snap(wal_p), _wal_head(wal_p))
         main = fsio.read_shared(main_p)
@@ -248,7 +215,7 @@ def stable_read(main_p, wal_p, sleep=None):
         if before == after and sizes_ok:
             return main, wal, before
         if attempt + 1 < ATTEMPTS:
-            time.sleep(sleep)
+            time.sleep(RETRY_SLEEP)
     raise ContainerError("unstable", "unstable")
 
 
@@ -257,16 +224,19 @@ def stable_read(main_p, wal_p, sleep=None):
 def edb_containers(ctx):
     d = Path(ctx.inputs.edb_dir)
     ks = read_keystore(ctx.inputs.keystore)
-    keys, _all, _ok = room_keys(ks)
-    lkey, ukey = extra_key(ks, LIST_REL), extra_key(ks, USERS_REL)
+    keys = room_keys(ks)
+    lkey, ukey = extra_key(ks, LIST_REL), extra_key(ks, USERS_FILE)
     del ks                          # the parsed file is not held while the databases are read
     titles, names = {}, {}
+    # best-effort: the chat list only titles the rooms and the user database (nickName; the owner's own alias only
+    # where the account has none) only names senders, so a missing key or an unreadable file is never an error
     if lkey is not None and (d / LIST_FILE).exists():
-        titles = list_titles(d, lkey, ctx.work_dir)
+        titles = _read_db(d / LIST_FILE, d / (LIST_FILE + "-wal"), lkey, ctx.work_dir, roomlist.chat_titles)
         if titles:
             ctx.origin_notes["edb"]["titled"] = len(titles)
     if ukey is not None and (d.parent / USERS_FILE).exists():
-        names = user_names(d.parent, ukey, ctx.work_dir)
+        names = _read_db(d.parent / USERS_FILE, d.parent / (USERS_FILE + "-wal"), ukey, ctx.work_dir,
+                         roomlist.user_names)
         if names:
             ctx.origin_notes["edb"]["named"] = len(names)
     notes = ctx.origin_notes["edb"]
@@ -295,7 +265,7 @@ def _room(ctx, d, name, chat, key, title=None, names=None):
     rel = "chat_data/" + name
     main_p = d / name
     wal_p = d / (name + "-wal")
-    c = Container("edb", rel, edb_sid(chat), status="clean")
+    c = Container(rel, edb_sid(chat), status="clean")
     if key is None:
         c.status = "no_key"
         return c

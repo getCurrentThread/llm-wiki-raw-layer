@@ -102,8 +102,6 @@ SPEC = GmailIndex()
 
 
 class Filters(drv.Filters):
-    range_col, range_scale, until_pad = "ts_ms", 1000, 999
-
     def __init__(self, a, tz):
         a.include_deleted = a.include_deleted or a.include_removed
         super().__init__(a, tz)

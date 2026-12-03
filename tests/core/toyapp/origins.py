@@ -3,12 +3,12 @@
 
 The toy sources: one directory per origin (a, b, m), every container a file <name>.jsonl of JSON lines.
 
-  {"id": "<id>", "v": <any JSON>, "t": <ms>}   one observation, key toy:<origin>:<id> (native {"id", "v"})
+  {"id": "<id>", "v": <any JSON>, "t": <ms>}   one observation, key toy:<origin>:<id> (native {"id", "v"}); an id
+                                                canon.pk_text refuses is note pk_bad, skipped (as the apps' readers)
   {"fail": "io"}                                reading the container fails with OSError
   {"fail": "<status>", "note": "<note>"}        the container fails with ContainerError(status, note)
   a line that is not a JSON object              note bad_line, skipped
 
-b: a marker file <name>.partial next to a container makes it 'partial' (read, but not completely).
 m: list.json names the containers (["c1", ...]); a listed container without its file is 'missing'. One pass reads
    STAMP before and after; a changed STAMP is Unstable. `between` (tests) runs after the pass's first file."""
 from pathlib import Path
@@ -23,7 +23,7 @@ def resolve(cfg):
     return {"toy_a": root / "a", "toy_b": root / "b", "toy_m": root / "m"}
 
 
-WORDS = ("bad_line",)
+WORDS = ("bad_line", "pk_bad")
 
 PATTERNS = (
     r"^toy:[a-z_]+:[a-z0-9]+$",         # key (pending lists); an id with other characters is unprintable
@@ -57,12 +57,15 @@ def _lines(path, notes):
         yield o
 
 
-def _obs(o, origin, kind, asof_s):
-    v = o.get("v")
-    return Obs(kind, key(origin, o["id"]), {"id": o["id"], "v": v}, {}, o.get("t"), asof_s)
+def _obs(o, origin, kind, asof_s, notes):
+    ident = canon.pk_text(o.get("id"))
+    if ident is None:
+        notes["pk_bad"] += 1
+        return None
+    return Obs(kind, key(origin, ident), {"id": o["id"], "v": o.get("v")}, {}, o.get("t"), asof_s)
 
 
-def containers(origin, root, kind, status="ok", partial=False):
+def containers(origin, root, kind, status="ok"):
     """One Container per <name>.jsonl of `root`, in name order."""
     root = Path(root)
     out = []
@@ -71,12 +74,13 @@ def containers(origin, root, kind, status="ok", partial=False):
         if not name.endswith(".jsonl"):
             continue
         rel = root.name + "/" + name
-        st = "partial" if partial and path.with_name(name[:-len(".jsonl")] + ".partial").exists() else status
-        c = Container(origin, rel, canon.source_id(rel), status=st, asof_s=fsio.mtime_s(path))
+        c = Container(rel, canon.source_id(rel), status=status, asof_s=fsio.mtime_s(path))
 
         def it(path=path, c=c):
             for o in _lines(path, c.notes):
-                yield _obs(o, origin, kind, c.asof_s)
+                ob = _obs(o, origin, kind, c.asof_s, c.notes)
+                if ob is not None:
+                    yield ob
         c.iter_obs = it
         out.append(c)
     return out
@@ -107,7 +111,9 @@ def read_versions(origin, root, denylist):
         rd.containers[sid] = {"status": "ok"}
         asof = fsio.mtime_s(path)
         for o in _lines(path, rd.notes):
-            rd.add(_obs(o, origin, "rec", asof), sid)
+            ob = _obs(o, origin, "rec", asof, rd.notes)
+            if ob is not None:
+                rd.add(ob, sid)
         if i == 0 and between is not None:
             between(root)
     if _stamp(root) != stamp:
@@ -147,7 +153,7 @@ class ToyB(PendingAbsentMixin, Origin):
     guard = Guard(min_obs_ratio=0.9, max_new_abs=3, max_new_frac=0.01)
 
     def read(self, ctx):
-        return containers(self.name, ctx.inputs.toy_b, "item", status="clean", partial=True)
+        return containers(self.name, ctx.inputs.toy_b, "item", status="clean")
 
 
 class ToyM(MultiVersionMixin, Origin):

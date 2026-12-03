@@ -38,7 +38,9 @@ def open_state(path):
         con.execute("PRAGMA journal_mode=DELETE")
         con.execute("PRAGMA synchronous=FULL")
         con.execute("PRAGMA temp_store=MEMORY")
-        con.executescript(SCHEMA + "".join(ddl + "\n" for _t, ddl in registry.state_tables()))
+        # one transaction: one fsync, and the schema appears whole
+        con.executescript("BEGIN;\n" + SCHEMA + "".join(ddl + "\n" for _t, ddl in registry.state_tables())
+                          + "COMMIT;\n")
     except BaseException:
         con.close()                 # a damaged file must not stay open (it is set aside next)
         raise

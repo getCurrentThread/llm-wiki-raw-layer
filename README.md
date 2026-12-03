@@ -25,9 +25,7 @@ archive contract and search rows.
 
 ## Quick start
 
-1. Prerequisites on Windows: Python 3.12 or newer from python.org (a real interpreter, not the Microsoft Store
-   alias), Git for Windows installed machine-wide (the SYSTEM task runs `git`), and PowerShell 7.3 or newer for
-   the runbook's commands. Nothing is installed with pip for the five apps that use the standard library only.
+1. Prerequisites on Windows (Python, Git for Windows machine-wide, PowerShell 7.3+): llm.md 0.1–0.2.
 2. Clone the repository under your user profile (`%USERPROFILE%\...`): the scheduled tasks run as SYSTEM and
    find the data parent through the profile that holds the checkout.
 3. From the checkout, run `python -s -B manage.py check`; it ends with `check: ok errors=0 refused=0`.
@@ -35,9 +33,7 @@ archive contract and search rows.
    `5.1` for an app not set up yet, `8` for one that is live (llm.md section 4).
 5. Give a coding agent [llm.md](llm.md) and name the app to bring up, e.g. "llm.md를 따라 gmail 수집을 켜줘".
    It runs the steps, gates each one and hands back only the steps a person must do (sign-ins, consent, UAC).
-6. Optional, for Claude Code from any folder: `python -s -B tools/bootstrap.py agents install --dry-run`, then,
-   after reviewing the diff, `agents install`. It adds a block to the global CLAUDE.md, the `raw-search` and
-   `llm-wiki-setup` skills and the `raw-retriever` subagent (llm.md section 11).
+6. Optional, for Claude Code from any folder: the agent integration, llm.md section 11.
 
 ## Layout
 
@@ -129,23 +125,15 @@ Exit codes: CORE.md ("What the core guarantees") and llm.md section 3.
 
 ## Search
 
-`manage.py search <app> --help` lists an app's query syntax, modes, filters and cursors; each app README says what
+`manage.py search <app> --help` lists an app's query syntax, modes, filters, cursors and output options and ends
+with the JSON envelope's keys; each app README says what
 a row is and where its labels come from; AGENTS.md says how to search. How the index follows the committed ledger
 (incremental, rebuilt, crash-safe, one writer) is `rawlayer/search/index.py`'s header, and how text matches (Korean
 as a substring, the n-gram rules and why each exists) is `rawlayer/search/fts.py`'s, checked against an independent
-model by a property test in `tests/core/test_fts.py`. A search prints one envelope: the query as given and as run,
-`total`, `rows`, `index{seq, ledger_seq, stale}` and `notes`, plus `page` when browsing; large ids are strings.
+model by a property test in `tests/core/test_fts.py`. Browsing adds `page` to the envelope; large ids are strings.
 `search all ...` runs the same search in every app and merges the envelopes: each row names its `app`, and
-`apps` holds every app's own total, index and notes (or its error). Hits come best match first; `--sort newest` or
-`oldest` orders them by date. `--fields date,room,text` keeps only those keys of a row, `--dedup` folds rows with
-the same text (one notice posted in several places) into the first, which lists the others in `also`, and a note
-says when `total` is more than the rows shown. `--format lines` prints one text line per row instead of the
-envelope (date | room, channel or page | sender | snippet, under a line of totals; `search all` adds the app).
-A row's `text`, `tools` and `recipients`, its `context` rows' too, are cut at `--max-text` characters (default 2000;
-such a row says `cut: true` and a note counts the cuts): `--max-text 0` prints them whole.
-With `--json` a search that fails prints `{"error", "message", "rc"}`
-there instead, next to its stderr line and exit code, so stdout always parses. Output
-is not masked: whoever uses it applies their own privacy rules (AGENTS.md).
+`apps` holds every app's own total, index and notes (or its error). Output is not masked: whoever uses it applies
+their own privacy rules (AGENTS.md).
 
 ## Scheduled tasks
 
@@ -156,13 +144,11 @@ Each app's `AppConfig.schedule` in `<app>/apps.py` defines one Windows SYSTEM ta
 <python> -s -B <PROJECT>\manage.py capture <app> --config <cfg>
 ```
 
-`capture` runs the capture step, then the index step after every capture exit code (only committed manifests enter
-the index), logs both in `<DATA_ROOT>/reports/task.log` and returns the capture step's code.
 `rawlayer/schedule.py`'s header says what `schedule install|status|run|remove` check and report; llm.md 5.8 is the
 runbook.
 
 ## Tests
 
-AGENTS.md gives the test and check commands to run before a commit. `tests/core/` tests the framework on `toyapp`
-and `toyapp2` without importing the real apps; each app's `tests/` builds synthetic sources and ledgers in temporary
-directories, and no real conversation data is committed. See CORE.md for the ledger guarantees.
+AGENTS.md gives the test and check commands to run before a commit, and CORE.md what `tests/core/` covers and
+the ledger guarantees; every suite builds synthetic data in temporary directories, and no real conversation data is
+committed.

@@ -2,7 +2,7 @@
 """What the apps' AppConfig.setup_defaults share (`manage.py setup <app>`, and `tools/bootstrap.py config defaults
 <app>` on a config.json that is already there): fill a config key only while it is unset (missing, empty, or still
 a config.example.json placeholder <...>), and create the archive folder an app's fetch step writes into. A value
-the owner set is never replaced. `defaults` states them as a dict; `existing_path` is the task check they share.
+the owner set is never replaced. `defaults` states them as a dict; `existing_path` and `credential_file` are task checks.
 Only key names reach `note`, never the values: they are machine paths."""
 import os
 from pathlib import Path
@@ -86,3 +86,18 @@ def existing_path(cfg, sync, key, kind, other):
     if value and os.path.isabs(value) and (os.path.isdir if kind == "folder" else os.path.isfile)(value):
         return []
     return [f"{sync} requires an absolute {key} to an existing {kind} (SYSTEM has another {other})"]
+
+
+def credential_file(cfg, sync, need, key, missing, kind):
+    """A task_checks result: while `cfg.<sync>` is on, `cfg.<need>` must be set and `cfg.<key>` name an existing
+    credential file in a protected folder (appkit.archive.credential_path)."""
+    if not getattr(cfg, sync):
+        return []
+    if not getattr(cfg, need):
+        return [f"{sync} requires {need}"]
+    from appkit.archive import credential_path  # noqa: PLC0415
+    from rawlayer.capture.config import ConfigError  # noqa: PLC0415
+    try:
+        return [] if credential_path(getattr(cfg, key)).is_file() else [f"{sync} requires {missing}"]
+    except (ValueError, ConfigError):
+        return [f"{sync} requires a protected {kind} path"]

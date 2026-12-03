@@ -3,14 +3,12 @@
 reader puts in manifests (WORDS, PATTERNS) and the reader itself.
 
 DCE JSON partitions, observed in manifest order within one stable pass."""
-from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 from appkit.archive import strict_json
 from rawlayer.capture import canon, fsio
 from rawlayer.capture.model import Obs
-from rawlayer.capture.origins import OriginRead, Unstable
 from rawlayer.capture.canon import str_key as dc_id
-from appkit.archive import ArchiveOrigin
+from appkit.archive import ArchiveOrigin, ArchivePass
 from rawlayer.capture.origins import MultiVersionMixin
 
 
@@ -65,29 +63,28 @@ def msg_native(message):
 
 def _safe_rel(rel):
     return isinstance(rel, str) and rel.startswith("exports/") and rel.endswith(".json") \
-        and not any(x in rel for x in ("\\", ":", "\x00")) \
+        and not any(x in rel for x in '\\:*?"<>|') and rel.isprintable() \
         and all(p not in ("", ".", "..") for p in rel.split("/"))
 
 
+def _project(messages):
+    # Projection may reject malformed URLs: it completes before any of the channel's observations is added, so a
+    # bad partition cannot discard healthy channels.
+    projected = []
+    for msg in messages:
+        mid = dc_id(msg.get("id"))
+        ts_ms = snowflake_ms(mid)
+        projected.append((mid, ts_ms, msg_native(msg)) if ts_ms is not None else None)
+    return projected
+
+
 def read_once(root, patterns, denylist, origin):
-    root = Path(root)
-    manifest = root / "manifest.json"
-    before = fsio.read_shared(manifest)
-    man = strict_json(before)
+    ap = ArchivePass(root, denylist, origin)
+    man, rd, container = ap.man, ap.rd, ap.container
     if not isinstance(man, dict) or man.get("version") != 1 or not isinstance(man.get("channels"), dict) \
             or not isinstance(man.get("guilds"), dict):
         raise ValueError("manifest")
-    rd = OriginRead(origin, denylist)
-    referenced, guilds, first_sources = set(), set(), {}
-    exports_resolved = (root / "exports").resolve()
-
-    def container(rel, status="ok", path=None):
-        sid = canon.source_id(rel)
-        rd.containers[sid] = {"status": status}
-        if status == "ok":
-            rd.asof[sid] = fsio.mtime_s(path or manifest)
-        return sid
-
+    guilds, first_sources = set(), {}
     for cid, ch in sorted(man["channels"].items()):
         if not isinstance(ch, dict):
             raise ValueError("channel")
@@ -97,7 +94,7 @@ def read_once(root, patterns, denylist, origin):
             malformed = True
         else:
             malformed = False
-        referenced.update(r for r in files if isinstance(r, str))
+        ap.referenced.update(r for r in files if isinstance(r, str))
         gid = dc_id(ch.get("guild_id"))
         guild = man["guilds"].get(gid, {})
         if not isinstance(guild, dict):
@@ -106,51 +103,20 @@ def read_once(root, patterns, denylist, origin):
         if any(p in label for p in patterns):
             rd.notes["excluded"] += 1
             continue
-        if dc_id(cid) is None or ch.get("id") != cid or gid is None:
+        if dc_id(cid) is None:          # no key can sit under an id that cannot be a key part: no container
+            rd.notes["pk_bad"] += 1
+            continue
+        if ch.get("id") != cid or gid is None:
             rd.notes["pk_bad"] += 1
             container("manifest.json#ch/" + cid, "error")
             continue
         # A failed partition invalidates every observation of this channel, including metadata.
-        parsed, failure = [], "bad_file" if malformed else None
-        valid_files = all(_safe_rel(r) for r in files)
-        if not valid_files:
-            failure = "bad_file"
-        elif files != sorted(files) or len(set(files)) != len(files):
-            failure = "order_bad"
-        if failure is None:
-            for rel in files:
-                try:
-                    path = root / rel
-                    if not path.resolve().is_relative_to(exports_resolved):
-                        raise ValueError("path")
-                    obj = strict_json(fsio.read_shared(path))
-                    messages = obj.get("messages")
-                    if not isinstance(messages, list) or len(messages) > 10000 or not all(isinstance(m, dict) for m in messages):
-                        raise ValueError("messages")
-                    count = obj.get("messageCount")
-                    if isinstance(count, bool) or not isinstance(count, int) or count != len(messages):
-                        failure = "count_mismatch"
-                        break
-                    if not isinstance(obj.get("channel"), dict) or obj["channel"].get("id") != cid:
-                        failure = "channel_mismatch"
-                        break
-                    # Projection may reject malformed URLs. Complete it before adding any
-                    # channel observations so a bad partition cannot discard healthy channels.
-                    projected = []
-                    for msg in messages:
-                        mid = dc_id(msg.get("id"))
-                        ts_ms = snowflake_ms(mid)
-                        projected.append((mid, ts_ms, msg_native(msg)) if ts_ms is not None else None)
-                    parsed.append((rel, path, projected))
-                except (OSError, ValueError, AttributeError):
-                    failure = "bad_file"
-                    break
+        failure, parsed = ("bad_file", []) if malformed else ap.partitions(
+            files, _safe_rel, (ap.root / "exports",), "messages", "messageCount",
+            lambda o, cid=cid: isinstance(o.get("channel"), dict) and o["channel"].get("id") == cid,
+            "channel_mismatch", _project)
         if failure:
-            rd.notes[failure] += 1
-            container("manifest.json#ch/" + cid, "error")
-            for rel in files:
-                if _safe_rel(rel):
-                    container(rel, "error")
+            ap.failed(failure, "manifest.json#ch/" + cid, files, _safe_rel)
             continue
         sid = container("manifest.json#ch/" + cid)
         rd.add(Obs("ch", "dc:ch:" + cid, {k: ch[k] for k in CH_FIELDS if k in ch}, {}), sid)
@@ -178,12 +144,9 @@ def read_once(root, patterns, denylist, origin):
             continue
         sid = container("manifest.json#g/" + gid)
         rd.add(Obs("guild", "dc:guild:" + gid, {k: guild[k] for k in ("id", "name") if k in guild}, {}), sid)
-    for path in (root / "exports").rglob("*.json"):
-        if path.relative_to(root).as_posix() not in referenced:
-            rd.notes["orphan_file"] += 1
     sid = canon.source_id("users.json")
     try:
-        path = root / "users.json"
+        path = ap.root / "users.json"
         users = strict_json(fsio.read_shared(path))
         if not isinstance(users, dict):
             raise ValueError("users")
@@ -196,9 +159,7 @@ def read_once(root, patterns, denylist, origin):
     except (OSError, ValueError):
         container("users.json", "error")
         rd.notes["bad_file"] += 1
-    if fsio.read_shared(manifest) != before:
-        raise Unstable()
-    return rd
+    return ap.finish()
 
 
 class DcArchive(MultiVersionMixin, ArchiveOrigin):

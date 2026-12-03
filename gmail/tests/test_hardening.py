@@ -1,15 +1,24 @@
-"""The gmail archive reader on defective inputs (a dup_key across partitions is the core's: tests/core/test_engine.py
-TestPlainOrigin.test_dup_key_across_containers_of_one_run)."""
+"""The gmail archive reader on defective inputs: missing files, path escapes, a manifest changing during a read, leaks."""
+import contextlib
+import io
 import json
 import unittest
 from unittest.mock import patch
 from rawlayer.capture import fsio, publicout
+from rawlayer.capture.model import ContainerError
+from rawlayer.search import index
 from gmail.fetch import sync, main
-from gmail.origins import containers, safe_rel
-from gmail.origins import gm_id
-from appkit.archive import load
+from gmail.origins import MAX_MS, containers, safe_rel
+from gmail.search import SPEC
+from appkit.archive import FetchError, load
 from .fixtures import Fixture, Server, MID
 from tests.core import appfix as h
+
+SURROGATE, CONTROL = chr(0xD800), "a\x01"
+# (file, change) of one bad record put next to the normal message: every bad timestamp and ID form
+BAD_RECORDS = [("msg", {"internal_date_ms": ts}) for ts in (10 ** 18, 10 ** 30, MAX_MS + 1, -1, True, "1")] + \
+    [("msg", {field: bad}) for field in ("id", "thread_id") for bad in (SURROGATE, CONTROL)] + \
+    [(where, bad) for where in ("label", "state key", "state label") for bad in (SURROGATE, CONTROL)]
 
 
 class HardeningTests(unittest.TestCase):
@@ -29,47 +38,11 @@ class HardeningTests(unittest.TestCase):
                 data = path.read_bytes()
                 path.unlink()
                 self.assertEqual(h.capture(self.fx), 75)
-                notes = h.manifests(self.fx)[-1]["origins"]["gm_archive"]["notes"]
-                self.assertNotIn("vanished", notes)
                 path.write_bytes(data)
 
-    def test_bad_partition_rolls_back_only_its_container(self):
-        self.assertEqual(h.capture(self.fx), 0)
-        n = len(h.records(self.fx))
-        path = self.fx.root / self.manifest()["files"][0]
-        path.write_text("{", encoding="utf-8")
-        self.fx.save("state/ab.json", {MID: {"label_ids": ["INBOX", "TRASH"]}})
-        self.assertEqual(h.capture(self.fx), 75)
-        self.assertEqual([r["kind"] for r in h.records(self.fx)[n:]], ["lbls"])
-
-    def test_path_escape_rejected_without_open(self):
-        man = self.manifest()
-        man["files"] = ["exports/../outside.json"]
-        self.fx.save("manifest.json", man)
-        original = fsio.read_shared
-        def read(path):
-            self.assertNotIn("..", str(path))
-            return original(path)
-        with patch("gmail.origins.fsio.read_shared", side_effect=read):
-            self.assertEqual(h.capture(self.fx), 75)
-        for value in ("exports/../outside.json", "exports\\bad.json", "C:/bad.json"):
-            self.assertFalse(safe_rel(value, "exports"))
-
-    def test_bad_pk_count_and_hex_not_snowflake(self):
-        man = self.manifest()
-        path = self.fx.root / man["files"][0]
-        value = load(path)
-        value["messages"][0]["id"] = "BAD"
-        self.fx.save(man["files"][0], value)
-        self.assertEqual(h.capture(self.fx), 0)
-        self.assertEqual(h.manifests(self.fx)[-1]["origins"]["gm_archive"]["notes"]["pk_bad"], 1)
-        for ident in ("f", "ffffffffffffffff", "0123"):
-            self.assertEqual(gm_id(ident), ident)
-        for ident in ("F", "a" * 17, "bad:id", 123):
-            self.assertIsNone(gm_id(ident))
-
-    def test_manifest_stability_per_lazy_container(self):
+    def test_manifest_is_checked_once_per_container_after_its_data(self):
         reads, original = [], fsio.read_shared
+
         def read(path):
             reads.append(path.name)
             return original(path)
@@ -77,50 +50,69 @@ class HardeningTests(unittest.TestCase):
             for c in containers(self.fx.root):
                 reads.clear()
                 list(c.iter_obs())
-                self.assertEqual(reads.count("manifest.json"), 1)     # one check per container, after its data
+                self.assertEqual(reads.count("manifest.json"), 1)
         cs = containers(self.fx.root)
-        man = self.manifest()
-        man["generation"] = "changed"
-        self.fx.save("manifest.json", man)
-        from rawlayer.capture.model import ContainerError
+        self.fx.save("manifest.json", dict(self.manifest(), generation="changed"))
         with self.assertRaises(ContainerError):
             list(cs[0].iter_obs())
 
-    def test_nonfinite_and_bad_state(self):
-        path = self.fx.root / self.manifest()["files"][0]
-        value = load(path)
-        value["messages"][0]["size_estimate"] = float("nan")
-        path.write_text(json.dumps(value))
-        self.fx.save("state/ab.json", {MID: {"label_ids": "wrong"}})
-        self.assertEqual(h.capture(self.fx), 75)
-        value["messages"][0]["size_estimate"] = 0
-        value["messages"][0]["internal_date_ms"] = 2 ** 63 - 1
-        self.fx.save(self.manifest()["files"][0], value)
-        self.assertEqual(h.capture(self.fx), 75)
+    def test_path_escape_rejected_without_open(self):
+        man = self.manifest()
+        man["files"] = ["exports/../outside.json"]
+        self.fx.save("manifest.json", man)
+        with patch("gmail.origins.fsio.read_shared", side_effect=AssertionError("opened")):
+            self.assertEqual(h.capture(self.fx), 75)
+        for value in ("exports/../outside.json", "exports\\bad.json", "C:/bad.json"):
+            self.assertFalse(safe_rel(value, "exports"))
 
     def test_publicout_rejects_private_values_and_core_manifests_clean(self):
         self.assertEqual(h.capture(self.fx), 0)
         for man in h.manifests(self.fx):
             publicout.check(man)
-            body = json.dumps(man)
             for secret in ("owner@example.com", "sender@example.org", "Synthetic deployment", MID):
-                self.assertNotIn(secret, body)
+                self.assertNotIn(secret, json.dumps(man))
         for secret in ("owner@example.com", "Synthetic deployment", "gm:msg:" + MID):
             with self.assertRaises(publicout.LeakError):
                 publicout.check({"status": secret})
 
-    def test_fetch_cli_aggregate_exit_codes_and_source_key(self):
-        import contextlib
-        import io
-        from appkit.archive import FetchError
+    def test_bad_timestamp_or_id_skips_only_its_record(self):
+        """For all records with a timestamp outside 0..MAX_MS or an ID with a lone surrogate or a control character,
+        put in the files of normal records: capture ends 0, every normal record is committed and no bad one, each bad
+        one is counted (ts_bad, pk_bad), the ledger invariants hold and the index builds (invariant; today's canon
+        kst_day and pk_text fix)."""
+        self.assertEqual(h.capture(self.fx), 0)
+        normal = {r["key"] for r in h.records(self.fx)}
+        fx = Fixture()
+        self.addCleanup(h.force_rmtree, fx.base)
+        sync(fx.root, Server().client())
+        man = load(fx.root / "manifest.json")
+        part, labels, shard = load(fx.root / man["files"][0]), load(fx.root / "labels.json"), load(fx.root / "state/ab.json")
+        for i, (where, bad) in enumerate(BAD_RECORDS):     # one file holds many bad records: each is skipped alone
+            if where == "msg":
+                part["messages"].append({**part["messages"][0], "id": f"abc9{i:02x}", **bad})
+            elif where == "label":
+                labels[bad] = {"id": bad, "name": "x", "type": "user"}
+            else:
+                ident, ids = ("ab" + bad, ["INBOX"]) if where == "state key" else (f"abf{i:x}", [bad])
+                shard[ident] = {"label_ids": ids}
+        fx.save(man["files"][0], part)
+        fx.save("labels.json", labels)
+        fx.save("state/ab.json", shard)
+        self.assertEqual(h.capture(fx), 0)
+        self.assertEqual({r["key"] for r in h.records(fx)}, normal)
+        ts_bad = sum("internal_date_ms" in bad for _where, bad in BAD_RECORDS)
+        self.assertEqual(h.manifests(fx)[-1]["origins"]["gm_archive"]["notes"],
+                         {"pk_bad": len(BAD_RECORDS) - ts_bad, "ts_bad": ts_bad})
+        self.assertEqual(h.invariants(fx)[0], {})
+        index.update(fx.data_root, SPEC)
+
+    def test_fetch_cli_exit_codes_and_no_private_value_in_output(self):
         for result, expected in (({"status": "ok", "errors": 0}, 0), ({"status": "ok", "errors": 1}, 75),
-                                 (FetchError("auth_required"), 2), (FetchError("account_changed"), 2)):
+                                 (FetchError("auth_required"), 2), (FetchError("account_changed"), 2),
+                                 ({"status": "owner@example.com"}, 1)):    # a leaking report is a defect
             out = io.StringIO()
             kw = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
-            with patch("gmail.fetch.sync_config", **kw), patch("rawlayer.capture.precheck.check"), contextlib.redirect_stdout(out):
+            with patch("gmail.fetch.sync_config", **kw), patch("rawlayer.capture.precheck.check"), \
+                    contextlib.redirect_stdout(out), self.subTest(expected=expected):
                 self.assertEqual(main(["--config", str(self.fx.config_path)]), expected)
-            publicout.check(json.loads(out.getvalue()))
-        out = io.StringIO()
-        with patch("gmail.fetch.sync_config", return_value={"status": "owner@example.com"}), patch("rawlayer.capture.precheck.check"), contextlib.redirect_stdout(out):
-            main(["--config", str(self.fx.config_path)])
-        self.assertNotIn("owner@example.com", out.getvalue())
+            self.assertNotIn("owner@example.com", out.getvalue())

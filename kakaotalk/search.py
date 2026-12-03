@@ -435,6 +435,8 @@ def rec_key(chat_id, log_id):
 
 
 class _Filters(drv.Filters):
+    range_col, range_scale, until_pad = "ts", 1, 0
+
     def __init__(self, a, tz):
         super().__init__(a, tz)
         self.selector = self.selector or bool(a.room)
@@ -456,14 +458,13 @@ class KakaoSearch(drv.SearchDriver):
                    "rooms": drv.Group("t.chat_id", "chat_id", "rooms", "title", fallback=("(untitled)",))}
     cursor_form = "<ts>.<logId>.<row>"
     list_flag = "list_rooms"
-    hits_noun = "messages"
     browse_hint = "give a query, or --room / --sender / --since / --until to browse, or --list-rooms"
     Filters = _Filters
     # dense retrieval (rawlayer/search/dense.py): rooms are the containers (a chunk never leaves its room);
     # room_src.seq marks a retitle, which re-chunks that room. key_col stays "": the stable key is the composite
-    # string rec_key() builds, so rec_key/key_where below override the column-based defaults.
+    # string rec_key() builds, so key_select and rec_key/key_where below override the column-based defaults.
     container_col, container_src, chunk_gap_s = "chat_id", "room_src", 1800
-    context_col = "chat_id"
+    context_col, key_select = "chat_id", "t.chat_id, t.log_id"
 
     def arguments(self, p):
         p.add_argument("--room", action="append", default=[], metavar="R",
@@ -484,13 +485,6 @@ class KakaoSearch(drv.SearchDriver):
         if not vals:
             return "1=0", []
         return ("(t.chat_id, t.log_id) IN (VALUES " + ",".join(["(?,?)"] * (len(vals) // 2)) + ")"), vals
-
-    def filtered_keys(self, con, q, flt, n):
-        """The stable keys of the rows that pass the filters and q's excluded terms, or None when more than n do
-        (the base reads only key_col, which kakao has none of: the composite key needs both columns)."""
-        body, params = self.body(q._replace(fts="", verify=[], weak=[], alt=()), flt)
-        keys = [self.rec_key(r) for r in con.execute(f"SELECT t.chat_id, t.log_id {body} LIMIT ?", params + [n + 1])]
-        return None if len(keys) > n else keys
 
     def changed_containers(self, con, seq):
         """Rooms with a change folded after ledger seq `seq` (every room for 0). The kakao table has no seq column

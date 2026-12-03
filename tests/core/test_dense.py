@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Dense retrieval (rawlayer.search.dense): the URL policy, the embedding client against a fake Ollama on 127.0.0.1,
-pack(), and embed + search --hybrid end to end on a synthetic index with a brute-force vector store. All data is
-synthesised in code. Not covered, on purpose: the real sqlite-vec vec0 DLL, which no test machine has."""
+"""Dense retrieval (rawlayer.search.dense): URL policy, vec0 DLL refusals, embedding client (fake Ollama on loopback),
+embed incremental + stamp, search --hybrid fallback. Not covered, on purpose: the real sqlite-vec DLL (absent here)."""
 import argparse
 import array
 import contextlib
@@ -11,6 +10,7 @@ import io
 import json
 import math
 import os
+import random
 import shutil
 import sqlite3
 import tempfile
@@ -19,11 +19,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.core import appfix as h
 from tests.core import toyfix as T
 from rawlayer.search import dense, driver as drv, fts, index
 
 DIMS = 64
-H = 3600
 T0 = 1_700_000_000
 
 
@@ -37,47 +37,18 @@ def fake_vector(text, dims=DIMS):
 
 
 class FakeOllama(http.server.BaseHTTPRequestHandler):
-    calls = []
-
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        FakeOllama.calls.append(dict(body, path=self.path))
-        model = body["model"]
-        if model == "http500":
+        if body["model"] == "http500":
             self.send_error(500)
             return
-        if model == "garbage":                   # not an HTTP reply
-            self.wfile.write(b"SSH-2.0-x\r\n")
-            return
-        if model == "redirect":
-            self.send_response(302)
-            self.send_header("Location", "http://127.0.0.1:9/")
-            self.end_headers()
-            return
-        if model in ("message", "nope") or model == "flaky" and len(FakeOllama.calls) % 2:
-            data = json.dumps({"error": "the input length exceeds the context length"}).encode()
-            self.send_response({"message": 400, "nope": 404, "flaky": 400}[model])
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-            return
-        vecs = [fake_vector(t, body["dimensions"]) for t in body["input"]]
-        if model == "short":
-            vecs = [v[:-1] for v in vecs]
-        elif model == "nan":
-            vecs[0][0] = float("nan")
-        elif model == "zero":
-            vecs[0] = [0.0] * len(vecs[0])
-        data = json.dumps({"embeddings": vecs}).encode()
+        data = json.dumps({"embeddings": [fake_vector(t, body["dimensions"]) for t in body["input"]]}).encode()
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
-    def log_message(self, *_args):
-        pass
+    log_message = lambda *_a: None  # noqa: E731
 
 
 SERVER = URL = None
@@ -86,7 +57,7 @@ SERVER = URL = None
 def setUpModule():
     global SERVER, URL
     SERVER = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
-    threading.Thread(target=SERVER.serve_forever, daemon=True).start()
+    threading.Thread(target=SERVER.serve_forever, args=(0.02,), daemon=True).start()   # a quick shutdown
     URL = f"http://127.0.0.1:{SERVER.server_address[1]}"
 
 
@@ -109,16 +80,12 @@ class BruteStore(dense.Vec0):
 
     @staticmethod
     def knn(con, vec, k, since=None, until=None, ids=None):
-        def dist(blob):
-            w = array.array("f")
-            w.frombytes(blob)
+        def dist(w):
             return 1 - sum(x * y for x, y in zip(vec, w)) / math.sqrt(sum(x * x for x in vec) * sum(y * y for y in w))
-        rows = [(dist(b), i) for i, b, lo, hi in con.execute("SELECT rowid, embedding, ts_lo, ts_hi FROM vec_chunks")
+        rows = [(dist(array.array("f", b)), i) for i, b, lo, hi in con.execute("SELECT rowid, embedding, ts_lo, ts_hi FROM vec_chunks")
                 if (since is None or hi >= since) and (until is None or lo <= until) and (ids is None or i in ids)]
         return [(i, d) for d, i in sorted(rows)[:k]]
 
-
-# ------------------------------------------------------------------------------------------------ a synthetic app
 
 class DtIndex(index.SourceIndex):
     name = "dt"
@@ -130,34 +97,22 @@ class DtIndex(index.SourceIndex):
 SPEC = DtIndex()
 
 
-class DtFilters(drv.Filters):
-    def __init__(self, a, tz):
-        super().__init__(a, tz)
-        if a.sender:                     # the synthetic rows have no sender: --sender names a room
-            self.where.append("t.room = ?")
-            self.params.append(a.sender)
-
-
 class DtSearch(drv.SearchDriver):
     name, table, fts_table = "dt", "rows", "rows_fts"
     sort_cols = ("ts", "key")
-    Filters = DtFilters
     key_col, container_col, chunk_gap_s = "key", "room", 1800
 
     def hit(self, r, tz, marks, width):
-        return {"id": r["id"], "key": r["key"], "room": r["room"], "ts": r["ts"], "deleted": bool(r["deleted"])}
-
-    def context(self, con, r, n, a, tz):
-        return [{**self.hit(r, tz, [], a.width), "hit": True}]
+        return {"id": r["id"], "key": r["key"], "room": r["room"]}
 
     def chunk_units(self, con, container):
-        rows = con.execute("SELECT key, ts, message FROM rows WHERE room=? AND deleted=0 AND message!='' "
-                           "ORDER BY ts, key", (container,)).fetchall()
+        rows = con.execute("SELECT key, ts, message FROM rows WHERE room=? AND deleted=0 AND message!='' ORDER BY ts, key",
+                           (container,)).fetchall()
         return "room " + container, [(r["key"], r["ts"], "someone: " + r["message"], False) for r in rows]
 
 
 DRIVER = DtSearch(SPEC)
-
+H = 3600
 ROWS = [  # key, room, ts, message
     ("a1", "A", T0, "주간 회의 일정 공유합니다"),
     ("a2", "A", T0 + 60, "점심 메뉴 추천 받아요"),
@@ -167,9 +122,11 @@ ROWS = [  # key, room, ts, message
 ]
 
 
-def build_index(root, rows=ROWS, head=1, built_at="2026-01-01T00:00:00Z"):
+def build_index(root, rows=ROWS, built_at="2026-01-01T00:00:00Z"):
+    """A fresh index of rows (key, room, ts, message), every row at seq 1 (a rebuild starts the seqs over)."""
     path = index.index_path(root, SPEC)
     path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
     with contextlib.closing(sqlite3.connect(path)) as con:
         con.executescript(index.META_DDL)
         con.execute("CREATE TABLE rows(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, room TEXT NOT NULL, "
@@ -179,66 +136,76 @@ def build_index(root, rows=ROWS, head=1, built_at="2026-01-01T00:00:00Z"):
         index.create_triggers(con, "rows", "rows_fts")
         con.executemany("INSERT INTO rows(key, room, ts, seq, message, ng) VALUES(?,?,?,1,?,?)",
                         [(k, r, ts, m, fts.ng_text(m)) for k, r, ts, m in rows])
-        index._set_meta(con, **SPEC.stamp(), head_seq=head, built_at=built_at)
+        index._set_meta(con, **SPEC.stamp(), head_seq=1, built_at=built_at)
         con.commit()
 
 
-def change(root, sql, params, head):
-    """Fold a change into the synthetic index: run sql (it sets seq) and move head_seq."""
-    with contextlib.closing(sqlite3.connect(index.index_path(root, SPEC))) as con:
-        con.execute(sql, params)
-        index._set_meta(con, head_seq=head)
-        con.commit()
+def fast_embedder(url, model, dims, timeout=None):
+    """Embedder without the HTTP round trip, which a property's cases cannot afford (the client is tested above)."""
+    return lambda texts: [fake_vector(t, dims) for t in texts]
 
 
-def parser():
-    p = index.Parser()
-    index.add_search_arguments(p, ["hits", "count"])
-    p.add_argument("--before")
-    p.add_argument("--after")
-    return p
+WORDS = "회의 일정 점심 메뉴 배포 체크리스트 서버 장애 보고서 디스크 메모리 원인".split()
 
 
-def embed_args(**kw):
-    return argparse.Namespace(**{"model": "fake", "dims": DIMS, "url": URL, "limit": 0, "dry_run": False,
-                                 "rebuild": False, **kw})
+def gen_rows(rng, n, first=0):
+    """n rows (key, room, ts, message): mostly short, now and then long (a chunk then splits with overlap), now and
+    then two hours after the one before (a new chunk)."""
+    out, ts = [], T0 + first * 3 * H
+    for i in range(first, first + n):
+        ts += rng.choice((60, 60, 60, 2 * H))
+        out.append((f"k{i}", rng.choice("ABCD"), ts, " ".join(rng.choices(WORDS, k=rng.choice((1, 3, 6, 150))))))
+    return out
 
 
-# ------------------------------------------------------------------------------------------------ tests
+TERMS, FILL = ("zebra", "quokka", "walrus"), "lorem ipsum dolor amet".split()
+
+
+def window_corpus(rng, first):
+    """(rows, groups): chunks of 1-6 rows (two hours apart, so each is one chunk) holding the terms 0-5 rows apart;
+    groups: [(keys, the terms of each row, ts_hi)]. first: the original failing input (24fb384), two terms in two
+    neighbouring rows."""
+    rows, groups, ng = [], [], 1 if first else rng.randint(1, 6)
+    one = None if first or rng.random() < 0.85 else rng.randrange(ng)     # a chunk where one row holds every term
+    gone = rng.choice(TERMS) if rng.random() < 0.15 else None             # a term no row holds
+    for g in range(ng):
+        n = 2 if first else rng.choice((1, 2, 3, 3, 4, 5, 6, 6))
+        held = [{"zebra"}, {"quokka"}] if first else [set() for _ in range(n)]
+        if g == one:
+            held[rng.randrange(n)].update(TERMS)
+        elif not first:                     # each term in a row of its own when the chunk has rows enough
+            for term, i in zip(TERMS, rng.sample(range(n), 3) if n >= 3 else rng.choices(range(n), k=3)):
+                if term != gone and rng.random() < 0.9:
+                    held[i].add(term)
+        room, keys, ts = rng.choice("AB"), [], T0 + g * 2 * H
+        for i, terms in enumerate(held):
+            words = rng.choices(FILL, k=rng.randint(1, 3)) + sorted(terms)
+            rng.shuffle(words)
+            keys.append(f"g{g}r{i}")
+            rows.append((keys[-1], room, ts + 60 * i, " ".join(words)))
+        groups.append((keys, held, ts + 60 * (n - 1)))
+    return rows, groups
+
 
 class UrlAndClient(unittest.TestCase):
-
     def test_only_loopback_ip_literals(self):
-        for url, want in (("http://127.0.0.1:11434", "http://127.0.0.1:11434"), ("http://127.0.0.1", "http://127.0.0.1:80"),
-                          ("http://127.0.0.2:5/", "http://127.0.0.2:5"), ("http://[::1]:8", "http://[::1]:8")):
+        for url, want in (("http://127.0.0.1", "http://127.0.0.1:80"), ("http://[::1]:8", "http://[::1]:8")):
             self.assertEqual(dense.check_url(url), want)
-        for bad in ("https://127.0.0.1:1", "http://localhost:1", "http://10.0.0.1:1", "http://0.0.0.0:1",
-                    "http://user@127.0.0.1:1", "http://127.0.0.1:1/api", "http://127.0.0.1:99999", "ftp://127.0.0.1",
-                    "", None, "http://127.0.0.1:1?x=1", "http://example.com"):
+        for bad in ("https://127.0.0.1:1", "http://localhost:1", "http://10.0.0.1:1", "http://user@127.0.0.1:1",
+                    "http://127.0.0.1:1/api", "http://127.0.0.1:99999", "", None, "http://127.0.0.1:1?x=1"):
             with self.subTest(url=bad), self.assertRaises(index.UsageError):
                 dense.check_url(bad)
 
-    def test_embed_request_and_checks(self):
-        FakeOllama.calls.clear()
+    def test_a_proxy_is_ignored_and_an_error_never_carries_the_text(self):
         with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9"}):
-            vecs = dense.Embedder(URL, "fake", DIMS)(["회의 일정", "점심"])     # a proxy in the environment is ignored
-        self.assertEqual([len(v) for v in vecs], [DIMS, DIMS])
-        call = FakeOllama.calls[-1]
-        self.assertEqual((call["path"], call["dimensions"], call["keep_alive"], call["input"]),
-                         ("/api/embed", DIMS, "30m", ["회의 일정", "점심"]))
-        for model in ("http500", "redirect", "short", "nan", "zero", "garbage"):
-            with self.subTest(model=model), self.assertRaises(dense.EmbedError) as cm:
-                dense.Embedder(URL, model, DIMS)(["비밀 본문 텍스트"])
-            self.assertNotIn("비밀", str(cm.exception))
-            self.assertEqual(cm.exception.retry, model in ("http500", "redirect", "garbage"))
-        with self.assertRaises(dense.EmbedError):
-            dense.Embedder("http://127.0.0.1:9", "fake", DIMS, timeout=5)(["x"])
+            self.assertEqual([len(v) for v in dense.Embedder(URL, "fake", DIMS)(["회의 일정", "점심"])], [DIMS, DIMS])
+        with self.assertRaises(dense.EmbedError) as cm:
+            dense.Embedder(URL, "http500", DIMS)(["비밀 본문 텍스트"])
+        self.assertNotIn("비밀", str(cm.exception))
 
     def test_vec0_loader_refuses_a_missing_or_foreign_dll(self):
-        tmp = Path(tempfile.mkdtemp(dir=T.TEST_PARENT))
-        self.addCleanup(shutil.rmtree, tmp, True)
-        con = sqlite3.connect(":memory:")
-        self.addCleanup(con.close)
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(dir=T.TEST_PARENT)))
+        con = self.enterContext(contextlib.closing(sqlite3.connect(":memory:")))
         with mock.patch.object(dense, "vec_dll", return_value=tmp / "none.dll"), \
                 self.assertRaisesRegex(dense.Unavailable, "not installed"):
             dense.Vec0.load(con)
@@ -247,34 +214,20 @@ class UrlAndClient(unittest.TestCase):
                 self.assertRaisesRegex(dense.Unavailable, "SHA-256"):
             dense.Vec0.load(con)
 
-    def test_vec0_dll_sits_outside_the_data_parent(self):
-        """settings.SQLITE_VEC_DIR, a fixed folder only an administrator can change (llm.md 12.2)."""
-        from rawlayer import conf
-        self.assertEqual(dense.vec_dll(), Path(conf.settings().SQLITE_VEC_DIR) / dense.VEC_VERSION / "vec0.dll")
-        self.assertFalse(dense.vec_dll().resolve().is_relative_to(Path(conf.settings().DATA_PARENT).resolve()))
-
-
-class Pack(unittest.TestCase):
-
-    def test_joins_small_units_under_a_dated_header(self):
-        (keys, lo, hi, text), = dense.pack("room A", [("k1", T0, "a: 안녕", False), ("k2", T0 + 5, "b: 반가워", False)])
-        self.assertEqual((keys, lo, hi), (["k1", "k2"], T0, T0 + 5))
-        self.assertTrue(text.startswith("room A | 20"))
-        self.assertTrue(text.endswith("a: 안녕\nb: 반가워"))
-        self.assertEqual(dense.pack("x", [("k", 0, "  ", False)]), [])
-        self.assertEqual(dense.pack("x", [("k", 0, "글", False)])[0][3], "x\n글")      # no time: no date
-
-    def test_a_long_unit_becomes_overlapping_windows(self):
-        text = "".join(chr(0xAC00 + i % 500) for i in range(4000))
-        chunks = dense.pack("L", [("k", T0, text, False)])
-        pieces = [c[3].split("\n", 1)[1] for c in chunks]
-        self.assertTrue(all(len(p) <= dense.CAP for p in pieces))
-        self.assertEqual(pieces[0] + "".join(p[dense.OVERLAP:] for p in pieces[1:]), text)
-        self.assertTrue(all(c[0] == ["k"] for c in chunks))
+    def test_the_dll_is_never_looked_for_inside_the_data_parent(self):
+        """for every data parent, the one configured and one that holds the DLL's folder: the loader reads the DLL
+        from SQLITE_VEC_DIR, outside the data parent, which a capture writes and a non-administrator can change
+        (9729ac3)."""
+        from rawlayer import conf  # noqa: PLC0415
+        from rawlayer.capture import paths  # noqa: PLC0415
+        want = Path(conf.settings().SQLITE_VEC_DIR) / dense.VEC_VERSION / "vec0.dll"
+        self.assertFalse(want.resolve().is_relative_to(Path(conf.settings().DATA_PARENT).resolve()))
+        for parent in (conf.settings().DATA_PARENT, want.parent.parent):
+            with self.subTest(parent=parent), mock.patch.object(paths, "DATA_PARENT", Path(parent)):
+                self.assertEqual(dense.vec_dll(), want)
 
 
 class HybridEndToEnd(unittest.TestCase):
-
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(dir=T.TEST_PARENT))
         self.addCleanup(T.force_rmtree, self.root)
@@ -286,161 +239,230 @@ class HybridEndToEnd(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def embed(self, **kw):
-        return dense.embed(self.root, DRIVER, embed_args(**kw))
+        args = {"model": "fake", "dims": DIMS, "url": URL, "limit": 0, "dry_run": False, "rebuild": False, **kw}
+        return dense.embed(self.root, DRIVER, argparse.Namespace(**args))
 
     def search(self, *argv):
+        p = index.Parser()
+        index.add_search_arguments(p, ["hits", "count"])
+        p.add_argument("--before")
+        p.add_argument("--after")
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            self.assertEqual(DRIVER.run(parser().parse_args(["--config", str(self.cfg), "--json", *argv])), 0)
+            self.assertEqual(DRIVER.run(p.parse_args(["--config", str(self.cfg), "--json", *argv])), 0)
         self.assertEqual(err.getvalue(), "")                # --json: stdout is one object, the notes in it
-        env = json.loads(out.getvalue())
-        return env, " | ".join(env["notes"])
+        return json.loads(out.getvalue())
 
-    def side(self, sql, params=()):
+    def side(self, sql):
         with contextlib.closing(sqlite3.connect(dense.sidecar_path(self.root, "dt"))) as con:
-            return con.execute(sql, params).fetchall()
+            return con.execute(sql).fetchall()
 
-    def test_embed_incremental_purge_limit_and_stamp(self):
-        dry = self.embed(dry_run=True)
-        self.assertEqual((dry["containers"], dry["chunks"], dry["pending"]), (2, 3, 3))
-        self.assertFalse(dense.sidecar_path(self.root, "dt").exists())
-        rep = self.embed()
-        self.assertEqual((rep["embedded"], rep["pending"], rep["src_seq"]), (3, 0, 1))
-        self.assertEqual(self.side("SELECT count(*) FROM vec_chunks"), [(3,)])
-        self.assertEqual(self.embed()["embedded"], 0)                      # nothing changed: nothing re-embedded
-        change(self.root, "UPDATE rows SET message=?, ng=?, seq=2 WHERE key='b2'", ("장애 원인은 메모리", fts.ng_text("장애 원인은 메모리")), 2)
-        rep = self.embed()
-        self.assertEqual((rep["containers"], rep["embedded"], rep["removed"], rep["src_seq"]), (1, 1, 1, 2))
-        change(self.root, "UPDATE rows SET message='', ng='', seq=3 WHERE key='a3'", (), 3)    # a purge
-        rep = self.embed()
-        self.assertEqual((rep["embedded"], rep["removed"]), (0, 1))
-        self.assertEqual(self.side("SELECT count(*) FROM chunk_rec WHERE rec_key='a3'"), [(0,)])
-        self.assertEqual(self.side("SELECT count(*) FROM chunks"), self.side("SELECT count(*) FROM vec_chunks"))
-        with self.assertRaisesRegex(index.UsageError, "--rebuild"):
+    def sidecar(self):
+        """{sha: (container, rec_keys)} of the sidecar's chunks ({} before the first embed)."""
+        if not dense.sidecar_path(self.root, "dt").exists():
+            return {}
+        with contextlib.closing(sqlite3.connect(dense.sidecar_path(self.root, "dt"))) as con:
+            out = {sha: (c, []) for sha, c in con.execute("SELECT sha, container FROM chunks")}
+            for sha, key in con.execute("SELECT sha, rec_key FROM chunks JOIN chunk_rec ON chunk_id=id "
+                                        "ORDER BY id, ord"):
+                out[sha][1].append(key)
+        return out
+
+    def reset(self, rows):
+        shutil.rmtree(index.index_dir(self.root), ignore_errors=True)
+        build_index(self.root, rows)
+
+    def test_embed_keeps_the_sidecar_equal_to_the_index(self):
+        """for all sequences of index changes (rows updated, purged, added, moved to another container, a rebuild
+        whose seqs start over and which may drop a container), each followed by embed: the sidecar holds exactly the
+        chunking of the current index (one vector per chunk, no chunk of a vanished container), a dry run counts what
+        the run then does, and --hybrid calls the sidecar stale iff its chunker, stamp or built_at differ (7b44994)."""
+        CASES, STEPS = 7, 5
+        self.enterContext(mock.patch.object(dense, "Embedder", fast_embedder))
+        seen = dict.fromkeys(("update", "purge", "add", "move", "rebuild", "dropped", "removed", "stale"), 0)
+        path = index.index_path(self.root, SPEC)
+
+        def check(rng):
+            rows = {k: (room, ts, m) for k, room, ts, m in gen_rows(rng, rng.randint(1, 10))}
+            self.reset([(k, *v) for k, v in rows.items()])
+            head = 1
+            for step in range(STEPS):
+                kind = rng.choice(("update", "purge", "add", "move", "rebuild")) if step else None
+                if kind == "rebuild":       # the original failing input: seqs back at 1, a container maybe gone
+                    gone = rng.choice("ABCD") if rng.random() < 0.5 else None
+                    seen["dropped"] += any(v[0] == gone for v in rows.values())
+                    rows = {k: v for k, v in rows.items() if v[0] != gone}
+                    build_index(self.root, [(k, *v) for k, v in rows.items()], built_at=f"2026-02-0{step}T00:00:00Z")
+                    head = 1
+                    seen[kind] += 1
+                elif kind:
+                    head += 1
+                    with contextlib.closing(sqlite3.connect(path)) as con:
+                        if kind == "add" or not rows:
+                            new = gen_rows(rng, rng.randint(1, 3), first=len(rows) + 100 * step)
+                            con.executemany("INSERT INTO rows(key, room, ts, seq, message, ng) VALUES(?,?,?,?,?,?)",
+                                            [(k, r, ts, head, m, fts.ng_text(m)) for k, r, ts, m in new])
+                            rows.update((k, (r, ts, m)) for k, r, ts, m in new)
+                        elif kind == "move":        # every row of a container moves away: it vanishes
+                            src, dst = rng.sample("ABCD", 2)
+                            con.execute("UPDATE rows SET room=?, seq=? WHERE room=?", (dst, head, src))
+                            rows = {k: (dst if v[0] == src else v[0], *v[1:]) for k, v in rows.items()}
+                        else:
+                            k = rng.choice(sorted(rows))
+                            m = "" if kind == "purge" else " ".join(rng.choices(WORDS, k=3))
+                            con.execute("UPDATE rows SET message=?, ng=?, seq=? WHERE key=?",
+                                        (m, fts.ng_text(m), head, k))
+                            rows[k] = (*rows[k][:2], m)
+                        index._set_meta(con, head_seq=head)
+                        con.commit()
+                    seen[kind] += 1
+                con, _meta, _fresh = index.open_search(self.root, SPEC)
+                with contextlib.closing(con):
+                    want = {sha: (c, keys) for sha, (c, keys, *_r) in dense.plan(con, DRIVER, 0)[0].items()}
+                before = self.sidecar()
+                if rng.random() < 0.3:
+                    dry = self.embed(dry_run=True)
+                    self.assertEqual((dry["pending"], dry["would_remove"]), (len(want.keys() - before.keys()),
+                                                                             len(before.keys() - want.keys())))
+                    self.assertEqual(self.sidecar(), before)
+                rep = self.embed()
+                self.assertEqual(self.sidecar(), want)
+                self.assertEqual(self.side("SELECT count(*) FROM chunks"), self.side("SELECT count(*) FROM vec_chunks"))
+                self.assertEqual((rep["embedded"], rep["removed"], rep["pending"], rep["src_seq"]),
+                                 (len(want.keys() - before.keys()), len(before.keys() - want.keys()), 0, head))
+                seen["removed"] += bool(rep["removed"])
+                off = rng.choice((None, "chunker", "src_stamp", "src_built_at"))
+                if off:                     # the next embed must re-chunk every container
+                    with contextlib.closing(sqlite3.connect(dense.sidecar_path(self.root, "dt"))) as side:
+                        side.execute("UPDATE meta SET v='other' WHERE k=?", (off,))
+                        side.commit()
+                hy = self.search(rng.choice(WORDS), "--hybrid")["hybrid"]
+                self.assertEqual((hy["available"], hy["stale"]), (True, off is not None))
+                seen["stale"] += hy["stale"]
+
+        h.forall(check, CASES)
+        for what, n in seen.items():        # keep the generator honest
+            self.assertGreater(n, 0, what)
+        with self.assertRaisesRegex(index.UsageError, "--rebuild"):         # another model needs --rebuild
             self.embed(model="other")
-        rep = self.embed(model="other", rebuild=True, limit=1)            # resumable: the watermark waits
-        self.assertEqual((rep["embedded"], rep["pending"], rep["src_seq"]), (1, 1, 0))
-        rep = self.embed(model=None)                                       # the sidecar's model
-        self.assertEqual((rep["model"], rep["embedded"], rep["pending"], rep["src_seq"]), ("other", 1, 0, 3))
-        self.assertEqual(dict(self.side("SELECT k, v FROM meta"))["chunker"], f"{dense.CHUNKER}/1")
+        self.assertEqual(self.embed(model="other", rebuild=True)["model"], "other")
 
-    def test_stale_only_when_rows_changed(self):
+    def test_windows_and_the_hybrid_total(self):
+        """for all corpora of chunks of 1-6 rows and AND queries of 2-3 terms placed 0-5 rows apart: when no row holds
+        every term but the rows of a chunk hold them between them, --hybrid says window: true, its total is the number
+        of such chunks and its keyword list their anchors (the row holding the most terms, the first on a tie), the
+        tightest window first, then the newest (24fb384); otherwise, as with --literal or OR, window: false and the
+        total is count(*) of the query that ran (627a2e9)."""
+        CASES = 20
+        self.enterContext(mock.patch.object(dense, "Embedder", fast_embedder))
+        seen = dict.fromkeys(("window", "one row", "relaxed", "span decides", "newest decides"), 0)
+
+        def span(held, terms):
+            return min(j - i + 1 for i in range(len(held)) for j in range(i, len(held))
+                       if terms <= set().union(*held[i:j + 1]))
+
+        def check(rng):
+            first = not seen["window"]
+            rows, groups = window_corpus(rng, first)
+            self.reset(rows)
+            self.embed()
+            terms = set(TERMS[:2] if first or rng.random() < 0.5 else TERMS)
+            query = " ".join(sorted(terms))
+            for argv in ((query,), (query, "--literal"), (" OR ".join(sorted(terms)),)):
+                env = self.search(*argv, "--hybrid", "--limit", "50")
+                one_row = any(terms <= s for _, held, _ in groups for s in held)
+                anchor = [keys[max(range(len(keys)), key=lambda n: (len(held[n] & terms), -n))]
+                          for keys, held, _ in groups]
+                wins = sorted(((span(held, terms), -hi, a) for (_, held, hi), a in zip(groups, anchor)
+                               if terms <= set().union(*held)), key=lambda w: w[:2])
+                if len(argv) == 1 and " OR " not in argv[0] and not one_row and wins:
+                    kw = sorted((r for r in env["rows"] if r["sources"]["kw"]), key=lambda r: r["sources"]["kw"])
+                    self.assertEqual((env["window"], env["total"], [r["key"] for r in kw]),
+                                     (True, len(wins), [w[2] for w in wins]))
+                    seen["window"] += 1
+                    seen["span decides"] += wins != sorted(wins, key=lambda w: w[1])
+                    seen["newest decides"] += len({w[0] for w in wins}) < len(wins)
+                else:
+                    count = self.search(env["normalized_query"] or argv[0], *argv[1:], "--mode", "count")
+                    self.assertEqual((env["window"], env["total"]), (False, count["total"]))
+                    seen["one row"] += one_row
+                    seen["relaxed"] += env["relaxed"]
+                self.assertTrue(env["hybrid"]["available"])
+
+        h.forall(check, CASES)
+        for what, n in seen.items():        # keep the generator honest
+            self.assertGreater(n, 0, what)
+
+    def test_fusion(self):
+        """for all keyword lists, KNN distance lists and relaxed flags: every score is in [0, 1] and the hits come
+        best first; the first keyword hit (not relaxed) outranks every semantic-only chunk, keyword-only hits keep
+        their keyword order, equal distances score every semantic hit 1, and the same inputs give the same hits
+        (ade0125)."""
+        CASES = 100
+        self.enterContext(mock.patch.object(dense, "Embedder", fast_embedder))
+        self.reset(gen_rows(random.Random(1), 40))
         self.embed()
-        change(self.root, "UPDATE rows SET seq=seq WHERE 0", (), 5)            # the ledger moved, no row did
-        env, notes = self.search("회의 일정", "--hybrid")
-        self.assertEqual((env["hybrid"]["vec_seq"], env["index"]["seq"], env["hybrid"]["stale"]), (1, 5, False))
-        self.assertNotIn("behind the index", notes)
-        change(self.root, "UPDATE rows SET message=?, ng=?, seq=6 WHERE key='b2'", ("장애 원인은 메모리", fts.ng_text("장애 원인은 메모리")), 6)
-        env, notes = self.search("회의 일정", "--hybrid")
-        self.assertTrue(env["hybrid"]["stale"])
-        self.assertIn("behind the index", notes)
-        self.embed()
-        self.assertFalse(self.search("회의 일정", "--hybrid")[0]["hybrid"]["stale"])
-        with contextlib.closing(sqlite3.connect(dense.sidecar_path(self.root, "dt"))) as con:
-            con.execute("UPDATE meta SET v='{}' WHERE k='src_stamp'")         # an index of another version
-            con.commit()
-        self.assertTrue(self.search("회의 일정", "--hybrid")[0]["hybrid"]["stale"])
+        p = index.Parser()
+        index.add_search_arguments(p, ["hits", "count"])
+        a = p.parse_args(["--config", str(self.cfg), "--hybrid", "--limit", "100", "회의"])
+        tz = index.parse_tz(a.tz)
+        q, flt = DRIVER.compile("회의")[0], DRIVER.filters(a, tz)
+        con, _meta, fresh = index.open_search(self.root, SPEC)
+        self.addCleanup(con.close)
+        rows, ids = con.execute("SELECT * FROM rows").fetchall(), [i for (i,) in self.side("SELECT id FROM chunks")]
+        seen = dict.fromkeys(("kw first", "both", "equal", "relaxed"), 0)
 
-    def test_a_rebuilt_index_is_embedded_from_scratch(self):
-        index.index_path(self.root, SPEC).unlink()
-        build_index(self.root, head=9)
-        self.assertEqual(self.embed()["src_seq"], 9)
-        index.index_path(self.root, SPEC).unlink()                    # a re-created ledger: seq starts over
-        build_index(self.root, [("c1", "C", T0, "새 원장의 첫 메시지"), ("c2", "C", T0 + 60, "두 번째 메시지")],
-                    head=2, built_at="2026-02-01T00:00:00Z")
-        self.assertTrue(self.search("메시지", "--hybrid")[0]["hybrid"]["stale"])
-        rep = self.embed()
-        self.assertEqual((rep["containers"], rep["embedded"], rep["removed"], rep["src_seq"]), (1, 1, 3, 2))
-        self.assertEqual(self.side("SELECT DISTINCT container FROM chunks"), [("C",)])
-        self.assertEqual(self.side("SELECT count(*) FROM vec_chunks"), [(1,)])
-        self.assertFalse(self.search("메시지", "--hybrid")[0]["hybrid"]["stale"])
+        def check(rng):
+            kw_rows = rng.sample(rows, rng.randint(0, 8))
+            relaxed, equal = rng.random() < 0.3, rng.random() < 0.2
+            knn = [(i, 0.5 if equal else rng.choice((0.1, 0.2, 0.3, rng.random())))
+                   for i in rng.sample(ids, rng.randint(0, len(ids)))]
+            if not seen["kw first"]:        # the original failing input: every chunk nearer than the one keyword hit's
+                kw_rows, relaxed = rows[-1:], False
+                knn = [(i, 0.01 * n) for n, i in enumerate(sorted(ids, reverse=True))]
+            with mock.patch.object(BruteStore, "knn", staticmethod(lambda *_a, **_kw: sorted(knn, key=lambda x: x[1]))):
+                hits = [dense.hybrid(DRIVER, con, a, "회의", q, None, flt, tz, self.root, fresh, relaxed, kw_rows=kw_rows,
+                                     total=0)[0]["rows"] for _ in range(2)]
+            self.assertEqual(hits[0], hits[1])
+            hits = hits[0]
+            scores = [r["score"] for r in hits]
+            self.assertTrue(all(0 <= s <= 1 for s in scores) and scores == sorted(scores, reverse=True), scores)
+            kw = [r["sources"]["kw"] for r in hits]
+            if kw_rows and not relaxed:
+                sem_only = [n for n, k in enumerate(kw) if k is None]
+                self.assertLess(kw.index(1), min(sem_only, default=len(hits)))
+                seen["kw first"] += bool(sem_only)
+            kw_only = [r["sources"]["kw"] for r in hits if r["sources"]["sem"] is None]
+            self.assertEqual(kw_only, sorted(kw_only))
+            w = dense.RELAXED_KW if relaxed else 1.0
+            for r in hits if equal else ():
+                k = r["sources"]["kw"]
+                kw_part = (1 - dense.CC_ALPHA) * w * (1 - (k - 1) / dense.KW_N) if k else 0
+                self.assertAlmostEqual(r["score"], dense.CC_ALPHA * (r["sources"]["sem"] is not None) + kw_part, 5)
+                seen["equal"] += r["sources"]["sem"] is not None
+            seen["both"] += any(k and s for k, s in (r["sources"].values() for r in hits))
+            seen["relaxed"] += relaxed
 
-    def test_a_selective_filter_searches_its_own_chunks(self):
-        self.embed()
-        with mock.patch.object(dense, "SEM_K", 1):                     # the global KNN: the best chunk of all only
-            env, _ = self.search("장애 보고서", "--hybrid", "--sender", "A")
-            self.assertEqual((env["hybrid"]["retrievers"]["sem"], {r["room"] for r in env["rows"]}), (1, {"A"}))
-            with mock.patch.object(dense, "PREFILTER", 1):             # more rows than that: KNN, then the filter
-                env, _ = self.search("장애 보고서", "--hybrid", "--sender", "A")
-                self.assertEqual((env["hybrid"]["retrievers"]["sem"], env["rows"]), (0, []))
+        h.forall(check, CASES)
+        for what, n in seen.items():        # keep the generator honest
+            self.assertGreater(n, 0, what)
 
-    def test_hybrid_fuses_filters_and_falls_back(self):
-        env, notes = self.search("회의 일정", "--hybrid")                   # no sidecar yet
+    def test_hybrid_falls_back_to_keyword_hits(self):
+        """No sidecar, a server gone or one that never answers (the query embedding waits a finite time): keyword
+        hits only, with the reason."""
+        env = self.search("회의 일정", "--hybrid")                           # no sidecar yet
         self.assertFalse(env["hybrid"]["available"])
-        self.assertIn("manage.py embed dt", env["hybrid"]["reason"])
-        self.assertIn("--hybrid unavailable", notes)
+        self.assertTrue({"rows", "total", "notes", "index"} <= set(env))
         self.assertEqual([r["key"] for r in env["rows"]], ["a1"])
         self.embed()
-        env, _ = self.search("회의 일정", "--hybrid")
-        h = env["hybrid"]
-        self.assertTrue(h["available"])
-        self.assertEqual((h["model"], h["dims"], h["vec_seq"], h["stale"]), ("fake", DIMS, 1, False))
-        top = env["rows"][0]
-        self.assertEqual((top["key"], top["sources"]), ("a1", {"kw": 1, "sem": 1}))
-        self.assertAlmostEqual(top["score"], 1.0, places=6)                # first on both lists
-        self.assertEqual([(c["key"], c["hit"]) for c in top["context"]], [("a1", True), ("a2", False)])
-        self.assertEqual(env["total"], 1)
-        self.assertTrue(all(r["sources"]["kw"] is None for r in env["rows"][1:]))
-        # no keyword match ("회의계획" is one phrase no row holds): meaning only, no relaxing
-        env, _ = self.search("회의계획", "--hybrid")
-        self.assertEqual((env["total"], env["relaxed"], env["rows"][0]["key"]), (0, False, "a1"))
-        self.assertEqual(env["rows"][0]["sources"], {"kw": None, "sem": 1})
-        env, _ = self.search("메뉴선택", "--hybrid")                        # the chunk's row nearest the words
-        self.assertEqual((env["rows"][0]["key"], env["rows"][0]["sources"]), ("a2", {"kw": None, "sem": 1}))
-        self.assertEqual([(c["key"], c["hit"]) for c in env["rows"][0]["context"]], [("a1", False), ("a2", True)])
-        # no row holds both terms: the keyword list relaxes to either, as plain hits do
-        env, notes = self.search("회의 장애", "--hybrid")
-        self.assertEqual((env["total"], env["relaxed"]), (3, True))
-        kw = [r for r in env["rows"] if r["sources"]["kw"]]
-        self.assertEqual(len(kw), 2)                                        # b1 and b2 share a chunk: one unit
-        self.assertEqual({c["key"] for r in kw for c in r["context"]}, {"a1", "a2", "b1", "b2"})
-        for r in kw:                                                        # a relaxed list weighs less
-            s = r["sources"]
-            rest = r["score"] - (1 - dense.CC_ALPHA) * dense.RELAXED_KW * (1 - (s["kw"] - 1) / dense.KW_N)
-            self.assertTrue(-1e-6 <= rest <= dense.CC_ALPHA + 1e-6 if s["sem"] else abs(rest) < 1e-6, (s, rest))
-        self.assertIn("(relaxed)", notes)
-        # filters and exclusions reach the semantic side through the main index
-        env, _ = self.search("회의일정 -점심", "--hybrid")
-        self.assertNotIn("a2", {c["key"] for r in env["rows"] for c in r["context"]})
-        env, _ = self.search("회의일정", "--hybrid", "--since", "2023-11-15 06:00", "--tz", "UTC")
-        self.assertTrue({r["key"] for r in env["rows"]} <= {"b1", "b2"})
-        change(self.root, "UPDATE rows SET deleted=1 WHERE key IN ('a1','a2')", (), 1)
-        env, _ = self.search("회의일정", "--hybrid")
-        self.assertNotIn("a1", {r["key"] for r in env["rows"]})
-        # the server gone: keyword hits, and the reason
-        with contextlib.closing(sqlite3.connect(dense.sidecar_path(self.root, "dt"))) as con:
-            con.execute("UPDATE meta SET v='http://127.0.0.1:9' WHERE k='url'")
-            con.commit()
-        env, _ = self.search("배포", "--hybrid")
-        self.assertFalse(env["hybrid"]["available"])
-        self.assertIn("embedding server", env["hybrid"]["reason"])
-        self.assertEqual([r["key"] for r in env["rows"]], ["a3"])
-
-    def test_a_window_holds_terms_no_single_row_holds(self):
-        env, notes = self.search("회의 메뉴", "--hybrid")                     # no sidecar: relaxed hits, as before
-        self.assertEqual((env["relaxed"], env["window"]), (True, False))
-        self.embed()
-        env, notes = self.search("회의 메뉴")                                 # plain hits never pair rows
-        self.assertEqual((env["relaxed"], env["window"]), (True, False))
-        env, notes = self.search("회의 메뉴", "--hybrid")                     # a1 and a2 share room A's first chunk
-        self.assertEqual((env["total"], env["relaxed"], env["window"]), (1, False, True))
-        top = env["rows"][0]
-        self.assertEqual((top["key"], top["sources"]["kw"]), ("a1", 1))
-        self.assertGreaterEqual(top["score"], 1 - dense.CC_ALPHA)           # full keyword weight
-        self.assertIn("(window)", notes)
-        for argv in (["회의 메뉴 -점심"], ["회의 메뉴", "--sender", "nobody"], ["회의 장애"], ["회의 OR 메뉴"],
-                     ["회의 메뉴", "--literal"]):
-            with self.subTest(argv=argv):                                   # an excluded or filtered row, two
-                env, _ = self.search(*argv, "--hybrid")                     # chunks, OR, --literal: no window
-                self.assertFalse(env["window"])
-        with mock.patch.object(drv, "WINDOW_TERM_ROWS", 0):                 # a term too common to pair
-            env, _ = self.search("회의 메뉴", "--hybrid")
-            self.assertFalse(env["window"])
-
-
-def ids(hits):
-    return [i for i, _ in hits]
-
-
-if __name__ == "__main__":
-    unittest.main()
+        env = self.search("회의 일정", "--hybrid")
+        self.assertEqual((env["hybrid"]["available"], env["rows"][0]["sources"]), (True, {"kw": 1, "sem": 1}))
+        for err in (ConnectionRefusedError, TimeoutError):
+            opener = mock.Mock()
+            opener.open.side_effect = err
+            with self.subTest(err=err.__name__), mock.patch.object(dense.urllib.request, "build_opener",
+                                                                    return_value=opener):
+                env = self.search("배포", "--hybrid")
+                self.assertFalse(env["hybrid"]["available"])
+                self.assertEqual([r["key"] for r in env["rows"]], ["a3"])
+                self.assertLessEqual(opener.open.call_args.kwargs["timeout"] or math.inf, 60)

@@ -93,7 +93,7 @@ def _page(obj, expected):
     return result
 
 
-def containers(root, origin="nt_archive"):
+def containers(root):
     root = Path(root)
     if not root.is_dir():
         raise OSError("archive missing")
@@ -102,7 +102,7 @@ def containers(root, origin="nt_archive"):
     paths = sorted((root / "pages").rglob("*.json")) + sorted((root / "ds").glob("*.json")) + [root / "users.json"]
     for path in paths:
         rel = path.relative_to(root).as_posix()
-        c = Container(origin, rel, canon.source_id(rel))
+        c = Container(rel, canon.source_id(rel))
 
         def read(path=path, c=c, rel=rel):
             try:
@@ -112,12 +112,13 @@ def containers(root, origin="nt_archive"):
                 c.asof_s = fsio.mtime_s(path)
                 if rel.startswith("pages/"):
                     ident = nt_id(path.stem)
-                    if ident is None or not isinstance(obj, dict):
+                    # one spelling per page id (uuid.UUID reads many): two files must never yield one key
+                    if ident is None or rel != f"pages/{ident[:2]}/{ident}.json" or not isinstance(obj, dict):
                         raise ValueError("page")
                     values = _page(obj, ident)
                 elif rel.startswith("ds/"):
                     ident = nt_id(path.stem)
-                    if not isinstance(obj, dict) or ident is None or nt_id(obj.get("id")) != ident:
+                    if not isinstance(obj, dict) or ident != path.stem or nt_id(obj.get("id")) != ident:
                         raise ValueError("ds")
                     values = [Obs("ds", "nt:ds:" + ident, project(obj), {})]
                 else:
@@ -141,7 +142,7 @@ class NtArchive(ArchiveOrigin):
 
     def read(self, ctx):
         self.fetch(ctx)
-        return containers(ctx.inputs.nt_archive, self.name)
+        return containers(ctx.inputs.nt_archive)
 
 
 ORIGINS = (NtArchive,)

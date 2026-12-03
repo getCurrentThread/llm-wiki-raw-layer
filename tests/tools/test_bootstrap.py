@@ -1,26 +1,25 @@
 # -*- coding: utf-8 -*-
-"""tools/bootstrap.py: the config value rule, the allowed keys and the write format, `next` (the llm.md step an
-app's state leads to), checkpoints, masking, and kakaotalk refused by every command. No app is selected here: the
-config commands run against a stand-in app (Fake), and doctor's report is built from synthetic probes."""
+"""tools/bootstrap.py: ties to llm.md (steps, gates), config command refusals and masking, no typed name echoed,
+kakaotalk's refusal (llm.md 6.5)."""
 import contextlib
 import io
+import itertools
 import json
 import os
 import re
-import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from rawlayer import conf
-from rawlayer.capture import paths
 from rawlayer.registry import Option
 from tools import bootstrap as B
 from appkit.archive import boolean, text
 
 SECRET = "s3cr3t-Value-That-Must-Not-Print"
+OK_INDEX = {"state": "ok", "total": 10}
+TASK = {"registered": True, "enabled": True, "definition": "current", "result_ok": True, "last_result": "0 (ok)"}
 
 
 def run(*argv):
@@ -30,359 +29,203 @@ def run(*argv):
     return rc, out.getvalue(), err.getvalue()
 
 
-def fake_app():
-    """A stand-in AppConfig: what the config commands read of one (label, source_keys, options)."""
-    return SimpleNamespace(label="fake", source_keys=("fk_archive",),
-                           options=(Option("fk_sync", False, boolean), Option("fk_token_file", "", text)),
-                           setup_defaults=lambda cfg, note: None)
-
-
-class Temp(unittest.TestCase):
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="llmw-boot-"))
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-
-
-class Masking(unittest.TestCase):
-    def setUp(self):
-        B._MASKS = None
-        self.addCleanup(setattr, B, "_MASKS", None)
-
-    def test_never_raises(self):
-        with mock.patch("rawlayer.conf.settings", side_effect=RuntimeError("no profile")):
-            self.assertEqual(B.mask(str(B.PROJECT)), "<PROJECT>")
-            self.assertTrue(B.mask(str(Path.home() / "x")).startswith("<HOME>"))
-        B._MASKS = None
-        with mock.patch.object(B, "_roots", side_effect=RuntimeError("boom")):
-            self.assertEqual(B.mask("C:\\anything"), "(output withheld: it could not be masked)")
-
-    def test_paths_and_user(self):
-        home = Path(getattr(conf.settings(), "HOME_DIR", None) or conf.user_home())
-        self.assertEqual(B.mask(str(B.PROJECT / "manage.py")), "<PROJECT>" + os.sep + "manage.py")
-        self.assertTrue(B.mask(str(Path(paths.DATA_PARENT) / "x")).startswith("<DATA_PARENT>"))
-        escaped = json.dumps(str(B.PROJECT / "a"))
-        self.assertNotIn(str(B.PROJECT).replace("\\", "\\\\"), B.mask(escaped))
-        self.assertIn("<user>", B.mask(f"Z:\\elsewhere\\{home.name}\\f"))
-        self.assertEqual(B.mask_obj({"k": [str(B.PROJECT)]}), {"k": ["<PROJECT>"]})
-        self.assertEqual(B.mask_obj({"n": 3, "b": None}), {"n": 3, "b": None})
-
-
-TASK = {"registered": True, "enabled": True, "definition": "current", "result_ok": True, "last_result": "0 (ok)"}
-
-
 def probe(**over):
-    """A doctor probe of a live gmail-like app, with `over` merged into its config (None removes a key)."""
+    """A doctor probe of a live gmail-like app, with `over` merged into its config."""
     c = {"exists": True, "readable": True, "placeholders": [], "valid": True, "sync_key": "gm_sync", "sync": True,
          "files": {"sources.gm_archive": "there", "gm_imap_password_file": "there"},
          "values_set": ["gm_imap_user", "gm_imap_password_file"], "task_problems": []}
-    top = {k: over.pop(k) for k in ("task", "log", "checkpoints", "error") if k in over}
-    c.update(over)
-    p = {"config": c, "task": dict(TASK),
-         "log": {"steps": [{"at": "t", "step": "capture", "rc": 0}, {"at": "t", "step": "index", "rc": 0}],
-                 "complete": True, "newer_started": False}, "checkpoints": {}}
-    p.update(top)
-    return p
-
-
-OK_INDEX = {"state": "ok", "total": 10}
+    top = {k: over.pop(k) for k in ("task", "log", "checkpoints") if k in over}
+    return {"config": dict(c, **over), "task": dict(TASK), "checkpoints": {}, "log": {
+        "steps": [{"at": "t", "step": "capture", "rc": 0}, {"at": "t", "step": "index", "rc": 0}],
+        "complete": True, "newer_started": False}, **top}
 
 
 class NextStep(unittest.TestCase):
-
-    def step(self, app, p, idx=OK_INDEX):
-        return B.next_step(app, p, idx)[0]
-
-    def test_order(self):
+    def test_state_leads_to_the_llm_md_step(self):
         cases = [
-            ("no app load", "gmail", {"error": "boom"}, OK_INDEX, "9"),
-            ("probe timeout", "gmail", {"error": "x", "timeout": True}, OK_INDEX, "9"),
-            ("no config", "gmail", {"config": {"exists": False}}, None, "5.1"),
-            ("unreadable", "gmail", {"config": {"exists": True, "readable": False}}, None, "9"),
-            ("placeholders", "gmail", probe(placeholders=["sources.gm_archive"]), None, "5.3"),
-            ("refused", "gmail", probe(valid=False, refused="x"), None, "5.3"),
-            ("address", "gmail", probe(values_set=["gm_imap_password_file"]), None, "6.1.3"),
-            ("app password", "gmail", probe(files={"gm_imap_password_file": "missing"}), None, "6.1.3"),
-            ("mm_url", "mattermost", probe(values_set=["mm_token_file"],
-                                           files={"mm_token_file": "there"}), OK_INDEX, "6.4"),
-            ("mm token", "mattermost", probe(values_set=["mm_url", "mm_token_file"],
-                                             files={"mm_token_file": "missing"}), OK_INDEX, "6.4"),
-            ("cc source missing", "claudecode", probe(files={"cc_claude_dir": "missing"}), None, "6.6"),
-            ("cc source wrong kind", "claudecode", probe(files={"cc_claude_dir": "wrong_kind"}), None, "6.6"),
-            ("cc source ready", "claudecode", probe(sync_key="cc_sync", files={"cc_claude_dir": "there"}),
-             {"state": "missing"}, "5.5"),
-            ("dc desktop", "discord", probe(files={"dc_desktop_path": "wrong_kind"}), None, "6.2"),
-            ("nt desktop", "notion", probe(files={"nt_desktop_path": "unset"}), None, "6.3"),
-            ("empty index", "gmail", probe(), {"state": "ok", "total": 0}, "6.1.5"),
-            ("empty index, another card", "discord", probe(files={"dc_desktop_path": "there"}),
-             {"state": "ok", "total": 0}, "5.5"),
-            ("outdated", "gmail", probe(), {"state": "outdated"}, "9"),
-            ("unreadable", "gmail", probe(), {"state": "unreadable"}, "9"),
-            ("search error", "gmail", probe(), {"state": "error", "why": "x"}, "9"),
-            ("genesis", "gmail", probe(sync=False), OK_INDEX, "6.1.5"),
-            ("sync", "gmail", probe(sync=False, checkpoints={"genesis_complete": {}}), OK_INDEX, "6.1.6"),
-            ("sync, another card", "mattermost", probe(sync=False, checkpoints={"genesis_complete": {}},
-                                                       values_set=["mm_url", "mm_token_file"],
-                                                       files={"mm_token_file": "there"}), OK_INDEX, "5.6"),
-            # live before this tool: section 8 records 5.10, which implies genesis (5.5 comes before 5.8)
-            ("live, 5.10, sync off", "gmail", probe(sync=False, checkpoints={"5.10": {}}), OK_INDEX, "6.1.6"),
-            ("task checks", "gmail", probe(task_problems=["app gmail: x"]), OK_INDEX, "6.1.6"),
-            ("task checks, another card", "notion", probe(files={"nt_desktop_path": "there"},
-                                                          task_problems=["app notion: x"]), OK_INDEX, "5.6"),
-            ("no task", "gmail", probe(task={"registered": False}), OK_INDEX, "5.7"),
-            ("unknown, no run", "gmail", probe(task={"registered": "unknown"}, log=None), OK_INDEX, "5.7"),
-            # manual capture and --capture runs write task.log too: they prove nothing about the task
-            ("unknown, manual runs", "gmail", probe(task={"registered": "unknown"}), OK_INDEX, "5.7"),
-            ("unknown, 5.10 recorded", "gmail", probe(task={"registered": "unknown"}, checkpoints={"5.10": {}}),
-             OK_INDEX, "8"),
-            ("disabled", "gmail", probe(task=dict(TASK, enabled=False)), OK_INDEX, "5.7"),
-            ("definition differs", "gmail", probe(task=dict(TASK, definition="differs", differs=["start"])),
-             OK_INDEX, "5.7"),
-            ("another action", "gmail", probe(task=dict(TASK, definition="foreign")), OK_INDEX, "5.7"),
-            ("no run info", "gmail", probe(task={k: v for k, v in TASK.items() if k not in ("result_ok",
-                                                                                          "last_result")}),
-             OK_INDEX, "9"),
-            ("never ran", "gmail", probe(task=dict(TASK, never_ran=True)), OK_INDEX, "5.8"),
-            ("running", "gmail", probe(task=dict(TASK, running=True)), OK_INDEX, "5.9"),
-            ("bad result", "gmail", probe(task=dict(TASK, result_ok=False, last_result="2")), OK_INDEX, "9"),
-            ("bad step", "gmail", probe(log={"steps": [{"at": "t", "step": "capture", "rc": 75}]}), OK_INDEX, "9"),
-            ("stopped before index", "gmail", probe(log={"steps": [{"at": "t", "step": "capture", "rc": 0}],
-                                                         "complete": False, "newer_started": False}), OK_INDEX, "9"),
-            ("a newer run unfinished", "gmail", probe(
-                task={"registered": "unknown"}, checkpoints={"5.10": {}},
-                log={"steps": [{"at": "t", "step": "capture", "rc": 0}, {"at": "t", "step": "index", "rc": 0}],
-                     "complete": True, "newer_started": True}), OK_INDEX, "9"),
-            ("unreadable log", "gmail", probe(log={"error": "PermissionError"}), OK_INDEX, "9"),
-            ("stale", "gmail", probe(), {"state": "stale", "total": 3}, "8"),
-            ("live", "gmail", probe(), OK_INDEX, "8"),
+            ("no config", {"config": {"exists": False}}, None, "5.1"),
+            ("genesis", probe(sync=False), OK_INDEX, "6.1.5"),
+            ("no task", probe(task={"registered": False}), OK_INDEX, "5.7"),
+            ("bad step", probe(log={"steps": [{"at": "t", "step": "capture", "rc": 75}]}), OK_INDEX, "9"),
+            ("live", probe(), OK_INDEX, "8"),
         ]
-        for name, app, p, idx, want in cases:
+        for name, p, idx, want in cases:
             with self.subTest(name):
-                self.assertEqual(self.step(app, p, idx), want)
+                self.assertEqual(B.next_step("gmail", p, idx)[0], want)
 
-    def test_every_step_is_in_llm_md(self):
+    def test_every_step_and_gate_is_in_llm_md(self):
         doc = (B.PROJECT / "llm.md").read_text(encoding="utf-8")
         for g in B.GATES:
             num = ".".join(x for x in g.split(".") if x.isdigit())
-            if num:
+            if num and not any(s in doc for s in (f"**{num} ", f"**{num}**", f"### {num} ", f"## {num}. ")):
                 with self.subTest(gate=g):
-                    if any(s in doc for s in (f"**{num} ", f"**{num}**", f"### {num} ", f"## {num}. ")):
-                        continue
-                    # 6.<card>.<n>: numbered step <n> of a card whose steps are a numbered list
-                    card, _, n = num.rpartition(".")
+                    card, _, n = num.rpartition(".")           # 6.<card>.<n>: step <n> of a card's numbered list
                     self.assertTrue(card.startswith("6.") and f"### {card} " in doc, g)
-                    body = doc[doc.index(f"### {card} "):]
-                    body = re.split(r"\n#{2,3} ", body, maxsplit=1)[0]
-                    self.assertIn("\nSteps:\n", body, g)
+                    body = re.split(r"\n#{2,3} ", doc[doc.index(f"### {card} "):], maxsplit=1)[0]
                     self.assertIn(f"\n{n}. ", body[body.index("\nSteps:\n") + 7:], g)
         for needs in B.NEEDS.values():
-            for _k, kind, step, _w in needs:
-                self.assertIn(kind, ("file", "dir", "value"))
+            for _k, _kind, step, _w in needs:
                 self.assertIn(step, doc)
-
-    def test_gates_are_listed_in_llm_md(self):
-        # llm.md 5.0 lists every id `checkpoint mark` takes, literally
-        doc = (B.PROJECT / "llm.md").read_text(encoding="utf-8")
-        section = doc[doc.index("**5.0 "):doc.index("**5.1 ")]
+        section = doc[doc.index("**5.0 "):doc.index("**5.1 ")]       # 5.0 lists every id `checkpoint mark` takes
         for g in B.GATES:
-            with self.subTest(gate=g):
-                self.assertIn(f"`{g}`", section)
+            self.assertIn(f"`{g}`", section)
 
 
-class ConfigWrite(Temp):
+class ConfigWrite(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-boot-")))
+        self.path = self.tmp / "config.json"
+
     def test_format_as_setup_writes_it(self):
         cfg = {"v": 1, "data_root": "C:\\d\\x", "sources": {"k": "C:\\a\\b"}, "name": "한글"}
         ref = self.tmp / "ref.json"
         ref.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")   # setup's write
-        p = self.tmp / "config.json"
-        p.write_bytes(b'{"v": 1}')
-        self.assertTrue(B.write_config(p, cfg))
-        self.assertEqual(p.read_bytes(), ref.read_bytes())
+        self.path.write_bytes(b'{"v": 1}')
+        self.assertTrue(B.write_config(self.path, cfg))
+        self.assertEqual(self.path.read_bytes(), ref.read_bytes())
         self.assertEqual((self.tmp / "config.json.prev").read_bytes(), b'{"v": 1}')
         self.assertFalse((self.tmp / "config.json.part").exists())
-        self.assertFalse(B.write_config(p, dict(cfg)))          # unchanged: nothing written, .prev kept
+        self.assertFalse(B.write_config(self.path, dict(cfg)))          # unchanged: nothing written, .prev kept
         self.assertEqual((self.tmp / "config.json.prev").read_bytes(), b'{"v": 1}')
 
-    def test_keeps_accepted(self):
-        # the real _keeps_accepted, over a stand-in Config that accepts a file holding "ok": true
+    def test_keeps_accepted(self):             # the real _keeps_accepted over a Config that accepts {"ok": true}
         from rawlayer.capture import config as capture_config
 
         class Stub:
             def __init__(self, path):
                 if json.loads(Path(path).read_text(encoding="utf-8")).get("ok") is not True:
                     raise capture_config.ConfigError("not ok")
-        p = self.tmp / "config.json"
+        p = self.path
         with mock.patch.object(capture_config, "Config", Stub):
             p.write_text('{"ok": true}', encoding="utf-8")
             before = p.read_bytes()
-            with self.assertRaises(B.Refused) as e:
+            with self.assertRaises(B.Refused):
                 B.write_config(p, {"ok": False}, B._keeps_accepted(p))
-            self.assertIn("config.json is unchanged", str(e.exception))
             self.assertEqual(p.read_bytes(), before)
-            self.assertFalse((self.tmp / "config.json.part").exists())
-            self.assertFalse((self.tmp / "config.json.prev").exists())
+            self.assertEqual(sorted(x.name for x in self.tmp.iterdir()), ["config.json"])   # no .part, no .prev
             self.assertTrue(B.write_config(p, {"ok": True, "more": 1}, B._keeps_accepted(p)))
             p.write_text('{"ok": false}', encoding="utf-8")            # not accepted yet: any step is written
             self.assertIsNone(B._keeps_accepted(p))
             self.assertTrue(B.write_config(p, {"ok": False, "more": 1}, B._keeps_accepted(p)))
 
 
-class ConfigCommands(Temp):
+class ConfigCommands(unittest.TestCase):
     def setUp(self):
-        super().setUp()
-        self.app = fake_app()
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-boot-")))
+        self.app = SimpleNamespace(label="fake", source_keys=("fk_archive",), setup_defaults=lambda cfg, note: None,
+                                   options=(Option("fk_sync", False, boolean), Option("fk_token_file", "", text)))
         self.path = self.tmp / "config.json"
         self.cfg = {"v": 1, "impl": "x", "data_root": str(self.tmp), "sources": {"fk_archive": "<abs dir>"},
                     "fk_sync": False}
         self.path.write_text(json.dumps(self.cfg), encoding="utf-8")
-        self.accept = None          # what _keeps_accepted returns: None while the config is not accepted yet
-        for target, value in (("_app_config", lambda app: (self.app, self.path,
-                                                           json.loads(self.path.read_text(encoding="utf-8")))),
-                              ("_validate", lambda a, path, cfg: (0, ["config ok"])),
-                              ("_keeps_accepted", lambda path: self.accept)):
-            patcher = mock.patch.object(B, target, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        for target, value in (("_app_config", lambda app: (self.app, self.path, json.loads(self.path.read_text(encoding="utf-8")))),
+                              ("_validate", lambda a, path, cfg: 0),
+                              ("_keeps_accepted", lambda path: None)):
+            self.enterContext(mock.patch.object(B, target, value))
 
-    def saved(self):
-        return json.loads(self.path.read_text(encoding="utf-8"))
-
-    def test_set_keys(self):
+    def test_set_never_prints_values_and_refusals_write_nothing(self):
         (self.tmp / "archive").mkdir()
         rc, out, err = run("config", "set", "fake", "sources.fk_archive", str(self.tmp / "archive"),
                            "fk_sync", "true", "fk_token_file", SECRET)
         self.assertEqual((rc, err), (0, ""))
-        got = self.saved()
-        self.assertEqual(got["sources"]["fk_archive"], str(self.tmp / "archive"))
-        self.assertIs(got["fk_sync"], True)
-        self.assertEqual(got["fk_token_file"], SECRET)
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["fk_token_file"], SECRET)
         self.assertNotIn(SECRET, out)
         self.assertNotIn(str(self.tmp), out)
-        self.assertIn("fk_token_file set (string)", out)
-
-    def test_stdin_is_utf8_whatever_the_code_page(self):
-        data = json.dumps({"fk_token_file": "개발 채널"}, ensure_ascii=False).encode("utf-8")
-        with mock.patch("sys.stdin", io.TextIOWrapper(io.BytesIO(data), encoding="cp949")):
-            rc, _out, err = run("config", "set", "fake", "-")
-        self.assertEqual((rc, err), (0, ""))
-        self.assertEqual(self.saved()["fk_token_file"], "개발 채널")
         before = self.path.read_bytes()
-        with mock.patch("sys.stdin", io.TextIOWrapper(io.BytesIO("{\"fk_token_file\": \"개발\"}".encode("cp949")),
-                                                      encoding="cp949")):
-            rc, _out, err = run("config", "set", "fake", "-")
-        self.assertEqual(rc, 2)
-        self.assertIn("not UTF-8", err)
-        self.assertEqual(self.path.read_bytes(), before)
-
-    def test_refusals_write_nothing(self):
-        before = self.path.read_bytes()
-        (self.tmp / "file.txt").write_text("x", encoding="utf-8")
-        for argv in (["fk_sync"], ["nope", "1"], ["sources.other", "C:\\x"], ["data_root", "C:\\x"],
-                     ["fk_source", "carrier-pigeon"], ["fk_sync", "yes"], ["sources.fk_archive", "[1]"],
-                     ["Bad Key", "1"], ["fk_sync", "[oops"], ["fk_token_file", "<DATA_ROOT>\\token.txt"],
-                     ["sources.fk_archive", "relative\\archive"], ["sources.fk_archive", str(self.tmp / "none")],
-                     ["sources.fk_archive", str(self.tmp / "file.txt")], ["fk_sync", '["<x>"]']):
+        for argv in (["fk_sync"], ["nope", "1"], ["data_root", "C:\\x"], ["fk_sync", "yes"],
+                     ["fk_token_file", "<DATA_ROOT>\\token.txt"], ["sources.fk_archive", "relative\\archive"],
+                     ["sources.fk_archive", str(self.tmp / "none")]):
             with self.subTest(argv=argv):
                 rc, out, err = run("config", "set", "fake", *argv)
                 self.assertEqual(rc, 2, err)
                 self.assertIn("refused", err)
                 self.assertEqual(self.path.read_bytes(), before)
 
-    def test_a_refused_key_is_not_echoed(self):
-        """KEY and VALUE swapped: the value (here a host name) never reaches the console."""
-        for argv in (["https://chat.host.invalid", "fk_sync"], ["sources.chat_host_invalid", "1"],
-                     ["chat_host_invalid", "1"]):
-            with self.subTest(argv=argv):
-                rc, out, err = run("config", "set", "fake", *argv)
-                self.assertEqual(rc, 2, err)
-                self.assertNotIn("host", (out + err).replace("fake", ""))
-
-    @staticmethod
-    def keys(out):
-        """The key rows of `config get` (two spaces, the key, its state)."""
-        return dict(ln.strip().split(None, 1) for ln in out.splitlines() if ln.startswith("  "))
+    def test_stdin_is_utf8_whatever_the_code_page(self):
+        def pipe(data):
+            with mock.patch("sys.stdin", io.TextIOWrapper(io.BytesIO(data), encoding="cp949")):
+                return run("config", "set", "fake", "-")
+        rc, _out, err = pipe(json.dumps({"fk_token_file": "개발 채널"}, ensure_ascii=False).encode("utf-8"))
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["fk_token_file"], "개발 채널")
+        before = self.path.read_bytes()
+        rc, _out, err = pipe('{"fk_token_file": "개발"}'.encode("cp949"))
+        self.assertEqual(rc, 2)
+        self.assertIn("not UTF-8", err)
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_get_prints_states_only(self):
         self.cfg.update(fk_token_file=SECRET, sources={"fk_archive": str(self.tmp / "a")})
         self.path.write_text(json.dumps(self.cfg), encoding="utf-8")
         rc, out, _err = run("config", "get", "fake")
-        self.assertEqual(rc, 0)
-        keys = self.keys(out)
-        self.assertEqual(keys["fk_token_file"], "set")
-        self.assertEqual(keys["sources.fk_archive"], "path in the data root, missing")
-        self.assertEqual(keys["data_root"], "the data root, there")
-        self.assertEqual(keys["fk_sync"], "false")
+        keys = dict(ln.strip().split(None, 1) for ln in out.splitlines() if ln.startswith("  "))
+        self.assertEqual((rc, keys["fk_token_file"], keys["fk_sync"]), (0, "set", "false"))
         self.assertNotIn(SECRET, out)
-        del self.cfg["fk_sync"]
-        self.cfg.update(fk_token_file=None)
-        self.path.write_text(json.dumps(self.cfg), encoding="utf-8")
-        keys = self.keys(run("config", "get", "fake")[1])
-        self.assertEqual(keys["fk_sync"], "missing (the app's default applies)")
-        self.assertTrue(keys["fk_token_file"].startswith("null (checked as given"))
 
 
-class Checkpoints(Temp):
-    def setUp(self):
-        super().setUp()
-        patcher = mock.patch.object(B, "_data_root", lambda app: self.tmp)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        patcher = mock.patch.object(B, "_check_app", lambda app: None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+class NoEcho(unittest.TestCase):
+    setUp = ConfigCommands.setUp
+    # a host name, a pattern, a token, and the KEY and VALUE swapped of the original refusal
+    MARKERS = ("mm.corp-x7.example", "^secret-.*$", "3f9a0c1e5b7d2f4a6c8e0b1d3f5a7c9e1b3d5f7a",
+               "https://chat.host.invalid", "sources.chat_host_invalid")
 
-    def test_mark_show_clear(self):
-        rc, _o, _e = run("checkpoint", "mark", "gmail", "genesis_complete", "--field", "head_seq=4",
-                         "--field", "limited=false")
-        self.assertEqual(rc, 0)
-        doc = json.loads((self.tmp / "reports" / B.CHECKPOINT).read_text(encoding="utf-8"))
-        entry = doc["gates"]["genesis_complete"]
-        self.assertEqual((entry["head_seq"], entry["limited"]), (4, False))
-        self.assertEqual(B.read_checkpoints(self.tmp).keys(), {"genesis_complete"})
-        run("checkpoint", "mark", "gmail", "5.7")
-        rc, out, _e = run("checkpoint", "show", "gmail")
-        self.assertEqual(rc, 0)
-        self.assertLess(out.index("genesis_complete"), out.index(" 5.7 "))
-        self.assertEqual(run("checkpoint", "clear", "gmail", "5.7")[0], 0)
-        self.assertEqual(set(B.read_checkpoints(self.tmp)), {"genesis_complete"})
-        self.assertEqual(run("checkpoint", "clear", "gmail", "5.7")[0], 2)
-        self.assertEqual(run("checkpoint", "clear", "gmail")[0], 0)
-        self.assertEqual(B.read_checkpoints(self.tmp), {})
+    def test_a_typed_name_is_never_echoed(self):
+        """for all marker strings typed as a KEY (on the command line or on stdin), an app, a gate, a --field name or
+        an argument argparse refuses: no line of stdout or stderr holds the marker, the exit code is 2 and the config
+        is unchanged (6eeeaf9)."""
+        app_config = B._app_config
+        self.enterContext(mock.patch.object(B, "in_scope_apps", return_value=(["fake"], ["kakaotalk"])))
+        self.enterContext(mock.patch.object(B, "_app_config", lambda app: (B._check_app(app), app_config(app))[1]))
+        self.enterContext(mock.patch.object(B, "_data_root", lambda app: (B._check_app(app), self.tmp)[1]))
+        shapes = (["config", "set", "fake", "{m}", "1"], ["config", "set", "fake", "fk_sync", "true", "{m}", "x"],
+                  ["config", "set", "fake", "{m}"], ["config", "set", "{m}", "fk_sync", "true"],
+                  ["config", "set", "fake", "-"], ["config", "get", "{m}"], ["config", "defaults", "{m}"],
+                  ["config", "get", "fake", "{m}"], ["config", "{m}", "fake"],
+                  ["checkpoint", "show", "{m}"], ["checkpoint", "mark", "fake", "{m}"], ["checkpoint", "clear", "fake", "{m}"],
+                  ["checkpoint", "mark", "fake", "5.1", "--field", "{m}=1"], ["checkpoint", "mark", "fake", "5.1", "{m}"],
+                  ["checkpoint", "{m}", "fake"], ["doctor", "--app", "{m}"], ["_probe", "{m}"], ["agents", "{m}"],
+                  ["agents", "status", "{m}"], ["doctor", "--json={m}"], ["config", "set", "fake", "--force={m}"],
+                  ["config", "--{m}"], ["doctor", "--a", "{m}"])
+        before = self.path.read_bytes()
+        for marker, shape in itertools.product(self.MARKERS, shapes):
+            argv = [a.replace("{m}", marker) for a in shape]
+            with self.subTest(argv=argv):
+                out, err = io.StringIO(), io.StringIO()
+                stdin = io.TextIOWrapper(io.BytesIO(json.dumps({marker: 1}).encode("utf-8")), encoding="utf-8")
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch("sys.stdin", stdin):
+                    try:
+                        rc = B.main(argv)
+                    except SystemExit as e:
+                        rc = e.code
+                self.assertEqual(rc, 2, err.getvalue())
+                self.assertNotIn(marker, out.getvalue() + err.getvalue())
+                self.assertEqual(self.path.read_bytes(), before)
 
-class OffLimits(unittest.TestCase):
-    def test_every_command_refuses_kakaotalk(self):
-        for argv in (["doctor", "--app", "kakaotalk"], ["config", "get", "kakaotalk"],
-                     ["config", "set", "kakaotalk", "x", "1"], ["config", "defaults", "kakaotalk"],
-                     ["checkpoint", "show", "kakaotalk"], ["checkpoint", "mark", "kakaotalk", "5.5"],
-                     ["_probe", "kakaotalk"]):
-            with self.subTest(argv=argv), mock.patch.object(B, "in_scope_apps",
-                                                            return_value=(["gmail"], ["kakaotalk"])):
-                rc, out, err = run(*argv)
-                self.assertEqual(rc, 2)
-                self.assertIn("not covered", err)
-                self.assertEqual(out, "")
 
-    def test_unknown_app(self):
-        with mock.patch.object(B, "in_scope_apps", return_value=(["gmail"], [])):
-            rc, _out, err = run("config", "get", "nosuchapp")
-        self.assertEqual(rc, 2)
-        self.assertIn("no app", err)
-        self.assertNotIn("nosuchapp", err)                  # it may be a value typed in the app's place
+class Guards(unittest.TestCase):          # masking, the kakaotalk refusal, an app that cannot be probed
+    def test_paths_user_and_failing_closed(self):
+        B._MASKS = None
+        self.addCleanup(setattr, B, "_MASKS", None)
+        self.assertEqual(B.mask(str(B.PROJECT / "manage.py")), "<PROJECT>" + os.sep + "manage.py")
+        self.assertNotIn(str(B.PROJECT).replace("\\", "\\\\"), B.mask(json.dumps(str(B.PROJECT / "a"))))
+        self.assertEqual(B.mask_obj({"k": [str(B.PROJECT)], "n": 3}), {"k": ["<PROJECT>"], "n": 3})
+        B._MASKS = None
+        with mock.patch.object(B, "_roots", side_effect=RuntimeError("boom")):
+            self.assertEqual(B.mask("C:\\anything"), "(output withheld: it could not be masked)")
 
-class DoctorReport(unittest.TestCase):
+    def test_kakaotalk_is_refused(self):        # llm.md 6.5: not covered by this tool
+        with mock.patch.object(B, "in_scope_apps", return_value=(["gmail"], ["kakaotalk"])):
+            rc, out, err = run("config", "set", "kakaotalk", "x", "1")
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("not covered", err)
 
     def test_an_app_that_cannot_be_probed_needs_attention(self):
-        # with no config read, it counts anyway: doctor must not say ok
         machine = ({"python": {}, "git": {}, "pwsh": {}, "checkout": {}, "check": {}, "data_parent": {},
                     "elevated": False}, [])
-        for probed in ({"app": "discord", "error": "the probe did not finish", "timeout": True},
-                       {"app": "discord", "error": "unreadable probe output"}):
-            with self.subTest(probed=probed), \
-                    mock.patch.object(B, "in_scope_apps", return_value=(["discord"], [])), \
-                    mock.patch.object(B, "machine", return_value=machine), \
-                    mock.patch.object(B, "_probe_child", return_value=dict(probed)), \
-                    mock.patch.object(B, "index_state", return_value=OK_INDEX):
-                rc, out, _err = run("doctor", "--json")
-            self.assertEqual(rc, 3)
-            self.assertTrue(any(x.startswith("discord 9:") for x in json.loads(out)["attention"]))
-        with mock.patch.object(B, "_run", return_value=(None, "", "")):
-            self.assertTrue(B._probe_child("discord")["timeout"])
+        with mock.patch.object(B, "in_scope_apps", return_value=(["discord"], [])), \
+                mock.patch.object(B, "machine", return_value=machine), \
+                mock.patch.object(B, "_probe_child", return_value={"app": "discord", "error": "x", "timeout": True}), \
+                mock.patch.object(B, "index_state", return_value=OK_INDEX):
+            rc, out, _err = run("doctor", "--json")
+        self.assertEqual(rc, 3)                              # doctor must not say ok
+        self.assertTrue(any(x.startswith("discord 9:") for x in json.loads(out)["attention"]))

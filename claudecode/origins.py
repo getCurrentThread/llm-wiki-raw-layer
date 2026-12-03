@@ -3,13 +3,9 @@
 reader puts in manifests (WORDS, PATTERNS) and the reader itself.
 
 Immutable Claude Code partitions, read in manifest order in one stable pass."""
-from pathlib import Path
-from appkit.archive import strict_json
-from rawlayer.capture import canon, fsio
 from rawlayer.capture.model import Obs
-from rawlayer.capture.origins import OriginRead, Unstable
 from rawlayer.capture.canon import iso_ms, str_key as cc_id
-from appkit.archive import ArchiveOrigin
+from appkit.archive import ArchiveOrigin, ArchivePass
 from rawlayer.capture.origins import MultiVersionMixin
 
 
@@ -24,70 +20,29 @@ def _safe_rel(rel, cid):
 
 
 def read_once(root, denylist, origin):
-    root = Path(root)
-    manifest = root / "manifest.json"
-    before = fsio.read_shared(manifest)
-    man = strict_json(before)
+    ap = ArchivePass(root, denylist, origin)
+    man, rd = ap.man, ap.rd
     if not isinstance(man, dict) or type(man.get("version")) is not int or man["version"] != 1 \
             or not isinstance(man.get("containers"), dict):
         raise ValueError("manifest")
-    rd = OriginRead(origin, denylist)
-    referenced = set()
-    root_resolved = root.resolve()
-
-    def container(rel, status="ok", path=None):
-        sid = canon.source_id(rel)
-        rd.containers[sid] = {"status": status}
-        if status == "ok":
-            rd.asof[sid] = fsio.mtime_s(path or manifest)
-        return sid
-
     for cid, info in sorted(man["containers"].items()):
         files = info.get("files") if isinstance(info, dict) else None
         failure = None
         if not isinstance(files, list):
             files, failure = [], "bad_file"
-        referenced.update(r for r in files if isinstance(r, str))
+        ap.referenced.update(r for r in files if isinstance(r, str))
+        safe = lambda r, cid=cid: _safe_rel(r, cid)  # noqa: E731
         if cc_id(cid) is None or not isinstance(info, dict) or info.get("id") != cid:
             failure = "pk_bad"
-        elif not all(_safe_rel(r, cid) for r in files):
-            failure = "bad_file"
-        elif files != sorted(files) or len(set(files)) != len(files):
-            failure = "order_bad"
-        parsed = []
         if failure is None:
-            exports_resolved = (root / "exports" / cid).resolve()
-            for rel in files:
-                try:
-                    path = root / rel
-                    path_resolved = path.resolve()
-                    if not path_resolved.is_relative_to(exports_resolved) \
-                            or not path_resolved.is_relative_to(root_resolved):
-                        raise ValueError("path")
-                    obj = strict_json(fsio.read_shared(path))
-                    rows = obj.get("rows")
-                    if not isinstance(rows, list) or len(rows) > 10000 or not all(isinstance(r, dict) for r in rows):
-                        raise ValueError("rows")
-                    if type(obj.get("rowCount")) is not int or obj["rowCount"] != len(rows):
-                        failure = "count_mismatch"
-                        break
-                    if obj.get("container") != cid:
-                        failure = "container_mismatch"
-                        break
-                    parsed.append((rel, path, rows))
-                except (OSError, ValueError, AttributeError):
-                    failure = "bad_file"
-                    break
+            failure, parsed = ap.partitions(files, safe, (ap.root / "exports" / cid, ap.root), "rows", "rowCount",
+                                            lambda o, cid=cid: o.get("container") == cid, "container_mismatch")
         if failure:
-            rd.notes[failure] += 1
-            container("manifest.json#container/" + cid, "error")
-            for rel in files:
-                if _safe_rel(rel, cid):
-                    container(rel, "error")
+            ap.failed(failure, "manifest.json#container/" + cid, files, safe)
             continue
-        container("manifest.json#container/" + cid)
+        ap.container("manifest.json#container/" + cid)
         for rel, path, rows in parsed:
-            sid = container(rel, path=path)
+            sid = ap.container(rel, path=path)
             for row in rows:
                 uuid = cc_id(row.get("uuid"))
                 if uuid is None:
@@ -98,12 +53,7 @@ def read_once(root, denylist, origin):
                     rd.notes["ts_bad"] += 1
                     continue
                 rd.add(Obs("msg", f"cc:msg:{cid}:{uuid}", row, {}, ts_ms, rd.asof[sid]), sid)
-    for path in (root / "exports").rglob("*.json"):
-        if path.relative_to(root).as_posix() not in referenced:
-            rd.notes["orphan_file"] += 1
-    if fsio.read_shared(manifest) != before:
-        raise Unstable()
-    return rd
+    return ap.finish()
 
 
 class CcArchive(MultiVersionMixin, ArchiveOrigin):

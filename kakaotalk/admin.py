@@ -156,9 +156,10 @@ def _pattern_len(pattern):
 
 
 def _pattern_match(blob, pattern):
-    """True when `blob` matches the pattern: '??' tokens match any byte, every other token must equal."""
+    """True when `blob` matches the pattern: '??' tokens match any byte, every other token must equal; a blob
+    shorter than the pattern (a short read) never matches."""
     for i, token in enumerate(pattern.split()):
-        if token != "??" and (i >= len(blob) or blob[i] != int(token, 16)):
+        if i >= len(blob) or token != "??" and blob[i] != int(token, 16):
             return False
     return True
 

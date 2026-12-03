@@ -33,6 +33,10 @@ def _find_pid(name="KakaoTalk.exe"):
             except ValueError: pass
     return None
 
+def _windows(d):
+    """버퍼 d 의 8정렬 32B 창 중 엔트로피 필터(0 바이트 8개 미만, 서로 다른 바이트 18개 이상)를 통과한 것들."""
+    return {w for w in (d[o:o+32] for o in range(0, len(d)-31, 8)) if w.count(0)<8 and len(set(w))>=18}
+
 def memory_candidates(pid=None):
     """KakaoTalk.exe 의 private-writable 메모리에서 32B 후보 집합 (8정렬, 엔트로피 필터, 중복 제거).
     (cands, pid) 반환. 미실행/OpenProcess 실패는 RuntimeError — 방 DEK 스캔과 루트 스캔이 공유한다.
@@ -59,10 +63,7 @@ def memory_candidates(pid=None):
             if mbi.State==MEM_COMMIT and mbi.Type==MEM_PRIVATE and prot in WRITABLE and not (prot&GUARD) and size>=32:
                 buf=ctypes.create_string_buffer(size); nr=ctypes.c_size_t(0)
                 if k.ReadProcessMemory(h, ctypes.c_void_p(base), buf, size, ctypes.byref(nr)) and nr.value>=32:
-                    d=buf.raw[:nr.value]
-                    for o in range(0, len(d)-31, 8):
-                        w=d[o:o+32]
-                        if w.count(0)<8 and len(set(w))>=18: cands.add(w)
+                    cands |= _windows(buf.raw[:nr.value])
             na=base+size
             if na<=addr: break
             addr=na

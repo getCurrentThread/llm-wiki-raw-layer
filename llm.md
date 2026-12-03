@@ -872,7 +872,8 @@ depends on the GPU and the model. Gate: exit 0 with `pending=0`, and `src_seq` e
 to `seq`. An interrupted run, or one that exits 75, resumes where it stopped: run the same command again.
 
 **12.6 Keeping it current.** No scheduled task runs `embed`: run it after captures, when the owner decides. It
-re-chunks only the containers that changed since its last complete run. `hybrid.stale: true` in a search result
+re-chunks only the containers that changed since its last complete run, and those a moved row left.
+`hybrid.stale: true` in a search result
 (also one of its `notes`) means that the index holds rows changed since the embeddings were made, that the index
 was rebuilt since, or that a code update changed the chunker: a plain `embed <app>` then re-chunks every container
 and embeds only the chunks that came out different (a Gmail run that changed only labels sets it too; the embed then embeds nothing). To change the
@@ -947,8 +948,9 @@ Gate: exit 0.
 
 **13.5 Count.** Run `python -s -B manage.py collect <app> --dry-run`. Gate: exit 0 and a line
 `collect: <app> dry-run files=N written=N unchanged=N held=N filtered=N orphans=N`. `files` is the number of
-source files, `held` the records of open months and `filtered` those that include/since left out. Show the owner the
-counts before the first run: every file ingested costs Claude usage.
+source files, `held` the records of open months and `filtered` those that include/since left out; `undated=N` is
+added when chat or mail records have no date (they are never written). Show the owner the counts before the first
+run: every file ingested costs Claude usage.
 
 **13.6 Export.** Run `python -s -B manage.py collect <app>`.
 

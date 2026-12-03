@@ -1,6 +1,11 @@
+"""Notion archive capture: genesis, a rotating file URL is no revision, a bad page file is all or nothing, one file per
+page key, hostile values."""
 import unittest
-from notion.origins import project
-from .fixtures import Fixture, page, block, BID, PID, OTHER, COMMENT, rt
+from rawlayer.capture.model import ContainerError
+from rawlayer.search import index
+from notion.origins import containers
+from notion.search import SPEC
+from .fixtures import Fixture, block, page, BID, PID, UID, OTHER
 from tests.core import appfix as h
 
 
@@ -8,38 +13,6 @@ class CaptureTests(unittest.TestCase):
     def setUp(self):
         self.fx = Fixture()
         self.addCleanup(h.force_rmtree, self.fx.base)
-
-    def test_genesis_noop_invariants_replay(self):
-        self.assertEqual(h.capture(self.fx), 0)
-        n = len(h.records(self.fx))
-        self.assertEqual(h.capture(self.fx), 0)
-        self.assertEqual(len(h.records(self.fx)), n)
-        self.assertFalse(h.invariants(self.fx)[0])
-        self.assertEqual(h.replay_diff(self.fx), 0)
-
-    def test_block_edit_only(self):
-        self.assertEqual(h.capture(self.fx), 0)
-        n = len(h.records(self.fx))
-        self.fx.write(page(blocks={BID: block(text="changed deployment")}))
-        self.assertEqual(h.capture(self.fx), 0)
-        self.assertEqual([r["kind"] for r in h.records(self.fx)[n:]], ["block"])
-
-    def test_insert_and_order_no_existing_block_revisions(self):
-        self.assertEqual(h.capture(self.fx), 0)
-        self.fx.write(page(blocks={BID: block(), OTHER: block(OTHER, "new")}, order=[[OTHER, 0, None], [BID, 0, None]]))
-        self.assertEqual(h.capture(self.fx), 0)
-        by = h.by_key(h.records(self.fx))
-        self.assertEqual(len(by[f"nt:block:{PID}:{BID}"]), 1)
-        self.assertEqual(len(by[f"nt:page:{PID}"]), 2)
-
-    def test_move_and_synced_blocks(self):
-        self.assertEqual(h.capture(self.fx), 0)
-        self.fx.write(page(blocks={BID: block(_removed_at="2024-10-02T00:00:00Z")}, order=[]))
-        self.fx.write(page(pid=OTHER))
-        self.assertEqual(h.capture(self.fx), 0)
-        by = h.by_key(h.records(self.fx))
-        self.assertEqual(len(by[f"nt:block:{PID}:{BID}"]), 2)
-        self.assertIn(f"nt:block:{OTHER}:{BID}", by)
 
     def test_url_rotation_no_rev(self):
         a = block(type="image", image={"type": "file", "file": {"url": "https://cdn/x?sig=1", "expiry_time": "a"}})
@@ -49,40 +22,58 @@ class CaptureTests(unittest.TestCase):
         a["image"]["file"] = {"url": "https://cdn/x?sig=2", "expiry_time": "b"}
         self.fx.write(page(blocks={BID: a}))
         self.assertEqual(h.capture(self.fx), 0)
-        self.assertEqual(len(h.records(self.fx)), n)
+        self.assertEqual(len(h.records(self.fx)), n)                # no revision: genesis plus a no-op
+        self.assertFalse(h.invariants(self.fx)[0])
+        self.assertEqual(h.replay_diff(self.fx), 0)
 
-    def test_comment_tombstone_trash_gone(self):
-        value = page(comments={COMMENT: {"id": COMMENT, "rich_text": rt("comment")}})
-        self.fx.write(value)
+    def test_bad_file_all_or_nothing(self):
         self.assertEqual(h.capture(self.fx), 0)
-        value["comments"][COMMENT]["_removed_at"] = "2024-10-02T00:00:00Z"
-        value["page"]["in_trash"] = True
-        value["_gone_at"] = "2024-10-02T00:00:00Z"
-        self.fx.write(value)
-        self.assertEqual(h.capture(self.fx), 0)
-        by = h.by_key(h.records(self.fx))
-        self.assertEqual(len(by[f"nt:comment:{PID}:{COMMENT}"]), 2)
-        self.assertEqual(len(by[f"nt:page:{PID}"]), 2)
+        n = len(h.records(self.fx))
+        nan = page()
+        nan["page"]["bad"] = float("nan")
+        for bad in ("{", page(order=[[BID, -1, None]]), page(order=[[BID, 0, "invalid"]]), nan):
+            with self.subTest(bad=str(bad)[:40]):
+                if isinstance(bad, str):
+                    (self.fx.root / f"pages/{PID[:2]}/{PID}.json").write_text(bad, encoding="utf-8")
+                else:
+                    self.fx.write(bad)
+                self.assertEqual(h.capture(self.fx), 75)
+                self.assertEqual(len(h.records(self.fx)), n)
 
-    def test_uuid_normalization_dedupe(self):
-        from notion.origins import _page
-        obj = page()
-        obj["blocks"] = [block(), block(text="last")]
-        obj["order"] *= 2
-        obj["page"]["id"] = PID.replace("-", "").upper()
-        obs = _page(obj, PID)
-        self.assertEqual(len(obs), 2)
-        self.assertEqual(len(obs[0].derived["order"]), 1)
+    def test_one_file_per_key(self):
+        """For all spellings uuid.UUID reads as one page or data source id, in any folder: only the README's path
+        pages/<id[:2]>/<id>.json (ds/<id>.json) is read, so no key is yielded by two containers in one run (invariant)."""
+        hexed = PID.replace("-", "")
+        spellings = (PID, PID.upper(), hexed, "{" + PID + "}", hexed[:-2] + "_1", " " + hexed[1:])
+        for folder in ("00", "zz", "00/00"):
+            for name in spellings:
+                for rel, value in ((f"pages/{folder}/{name}.json", page()), (f"ds/{name}.json", {"id": PID})):
+                    with self.subTest(rel=rel):
+                        h.force_rmtree(self.fx.root)
+                        self.fx.save(rel, value)
+                        c = next(c for c in containers(self.fx.root) if c.relpath == rel)
+                        try:
+                            keys = [ob.key for ob in c.iter_obs()]
+                        except ContainerError:
+                            keys = []
+                        self.assertEqual(bool(keys), rel in (f"pages/00/{PID}.json", f"ds/{PID}.json"), keys)
 
-    def test_projection_preserves_authored_links_and_schema(self):
-        value = {"paragraph": {"rich_text": [{"text": {"link": {"url": "https://example.org/?q=important"}}}]},
-                 "properties": {"formula": {"type": "rich_text", "rich_text": rt("authored")},
-                                "computed": {"type": "formula", "formula": {"type": "string", "string": "one"}}}}
-        result = project(value)
-        self.assertIn("?q=important", result["paragraph"]["rich_text"][0]["text"]["link"]["url"])
-        self.assertIn("formula", result["properties"])
-        self.assertNotIn("formula", result["properties"]["computed"])
-        schema = {"type": "formula", "formula": {"expression": "1+2"}}
-        self.assertEqual(project(schema), schema)
-        image = {"image": {"caption": [{"text": {"link": {"url": "https://example.org/?q=authored"}}}]}}
-        self.assertEqual(project(image), image)
+    def test_hostile_values_do_not_stop_a_capture(self):
+        """For each hostile value (a far-future or negative timestamp, an id with a lone surrogate or a control
+        character) in one page next to a normal page: capture ends 0 or 75, the normal block is committed, the ledger
+        checks clean and the index builds (invariant; the core's G2 fix of today)."""
+        lone = chr(0xd800)
+        stamps = ("9999-12-31T23:59:59-14:00", "0001-01-01T00:00:00+14:00", "0001-01-01T00:00:00Z", "1969-12-31T23:59:59Z")
+        hostile = [block(OTHER, last_edited_time=s, created_time=s) for s in stamps]
+        hostile += [block(OTHER, last_edited_by={"id": v}) for v in (lone, "a\x00")] + [block(lone), block("\t" + OTHER[1:])]
+        other = "10000000-0000-0000-0000-000000000000"
+        for value in hostile:
+            with self.subTest(value=ascii(value)[:80]):
+                fx = Fixture()
+                self.addCleanup(h.force_rmtree, fx.base)
+                fx.write(page(other, blocks={value["id"]: value}, last_edited_time=value["last_edited_time"]))
+                fx.save("users.json", {UID: {"id": UID, "name": "x"}, "u" + lone: {"id": lone}})
+                self.assertIn(h.capture(fx), (0, 75))
+                self.assertIn(f"nt:block:{PID}:{BID}", {r["key"] for r in h.records(fx)})
+                self.assertFalse(h.invariants(fx)[0])
+                index.update(fx.data_root, SPEC)

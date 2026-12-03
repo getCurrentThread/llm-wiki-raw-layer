@@ -9,10 +9,11 @@ import os
 import shutil
 import sqlite3
 import stat
+import sys
 import tempfile
 import time
 from pathlib import Path
-from urllib.request import pathname2url
+from urllib.parse import quote
 
 _GENERIC_READ = 0x80000000
 _SHARE_ALL = 0x1 | 0x2 | 0x4
@@ -95,8 +96,17 @@ def size(path):
 
 
 def ro_uri(path, immutable):
-    # abspath, not Path.resolve(): '..' is folded without following links or junctions (the same URI text as before)
-    return "file:" + pathname2url(os.path.abspath(path)) + ("?mode=ro&immutable=1" if immutable else "?mode=ro")
+    # abspath, not Path.resolve(): '..' is folded without following links or junctions. A drive path is spelled here
+    # as urllib.request.pathname2url spells it (as_uri() imports that module: http.client and ssl, about 30 ms of
+    # every search); any other form (UNC) is left to it.
+    p = os.path.abspath(path)
+    drive, root, tail = os.path.splitroot(p.replace("\\", "/"))
+    if len(drive) == 2 and drive[1] == ":" and drive.isascii() and drive[0].isalpha():
+        uri = "file:///" + drive + root + quote(tail, encoding=sys.getfilesystemencoding(),
+                                                errors=sys.getfilesystemencodeerrors())
+    else:
+        uri = Path(p).as_uri()
+    return uri + ("?mode=ro&immutable=1" if immutable else "?mode=ro")
 
 
 def connect_ro(path, immutable):

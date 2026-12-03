@@ -99,7 +99,6 @@ SPEC = ClaudeCodeIndex()
 
 
 class Filters(drv.Filters):
-    range_col, range_scale, until_pad = "ts_ms", 1000, 999
     deleted_sql = "t.held = 1"
 
     def __init__(self, a, tz):
@@ -120,11 +119,11 @@ class Filters(drv.Filters):
 
 class ClaudeCodeSearch(drv.SearchDriver):
     name, table, fts_table = NAME, "search_msgs", "msgs_fts"
-    sort_cols = ("ts_ms", "sid", "container")
+    sort_cols = ("ts_ms", "sid", "id")       # the row id makes the key unique: history rows can share ts_ms, n, session
     group_modes = {"senders": drv.Group("t.role", "role"),
                    "sessions": drv.Group("t.session_id", "session_id", "sessions", "label"),
                    "projects": drv.Group("t.project", "project")}
-    sender_help, cursor_form = "substring of the role: user, assistant or prompt", "ts_ms.sid.container"
+    sender_help, cursor_form = "substring of the role: user, assistant or prompt", "<ts_ms>.<n>.<row>"
     list_flag = "list_sessions"
     hits_noun, browse_hint, Filters = "messages", "give a query or --project/--role/--sender/--since/--until", Filters
     key_col, container_col, context_col, text_col = "key", "session_id", "session_id", "search_text"
@@ -150,8 +149,7 @@ class ClaudeCodeSearch(drv.SearchDriver):
             return "session"
 
     def parse_cursor(self, value, flag, before=True):
-        return index.cursor_parts(value, flag, "ts_ms.sid.container", 3, 2, lambda rest: cc_id(rest[0]) is not None,
-                                  "cursor out of range")
+        return index.cursor_parts(value, flag, self.cursor_form, 3, 3, range_text="cursor out of range")
 
     def hit(self, r, tz, marks, width):
         return {k: r[k] for k in ("id", "key", "session_id", "agent", "role", "project", "branch", "model", "ts", "ts_ms")} | {

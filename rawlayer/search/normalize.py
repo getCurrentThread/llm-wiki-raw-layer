@@ -113,22 +113,27 @@ def canonical(query):
     return _join([[_show("AND", p, t) for p, t in g] for g in groups], excluded)
 
 
-def rewrite(query, expand=True):
+def rewrite(query, expand=True, made=None):
+    """made (a set) collects the terms written in place of a typed one: what the compiler takes as bridged."""
     groups, excluded = _parts(query)
 
     def alts(is_phrase, text, full):
         if is_phrase or not _hangul(text):
             return [_show("AND", is_phrase, text)]
         s = stem(text)
-        return forms(s) if full else [s]
+        out = forms(s) if full else [s]
+        if made is not None:
+            made.update(a for a in out if a != text)
+        return out
 
     for full in ((True, False) if expand else (False,)):
         opts = [[alts(p, t, full) for p, t in g] for g in groups]
         # counted before the product is built: a long query's product would not fit in memory
         if full and sum(math.prod(map(len, g)) for g in opts) > MAX_GROUPS:
+            if made is not None:
+                made.clear()        # the forms of the pass given up are in no query
             continue
         return _join([list(c) for g in opts for c in itertools.product(*g)], excluded)
-    return query                # unreachable: the stems-only pass always returns
 
 
 def relax(query):

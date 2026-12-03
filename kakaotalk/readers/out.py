@@ -74,7 +74,7 @@ def backup_containers(ctx):
 
 def _room_container(ctx, root, name, chat_id, man_entry, names=None):
     path = root / name
-    c = Container("backup_decrypted", name, canon.source_id(name), asof_s=fsio.mtime_s(path))
+    c = Container(name, canon.source_id(name), asof_s=fsio.mtime_s(path))
     state = {"con": None}
 
     def it():
@@ -83,7 +83,7 @@ def _room_container(ctx, root, name, chat_id, man_entry, names=None):
         c.tables = dumper.table_counts(con)
         yield Obs("room", f"kakao:{chat_id}", {"chatId": chat_id}, dict(man_entry or {}), None, c.asof_s)
         yield from dumper.iter_room_obs(con, chat_id, base_for(ctx, "backup_decrypted"), c.notes, c.asof_s,
-                                        names=names)
+                                        counts=c.tables, names=names)
 
     def cleanup():
         if state["con"] is not None:
