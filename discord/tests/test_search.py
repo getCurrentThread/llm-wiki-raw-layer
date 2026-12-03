@@ -56,6 +56,20 @@ class SearchTests(unittest.TestCase):
         newer = self.query("--channel", CID, "--limit", "2", "--after", older["page"]["after"])
         self.assertEqual([r["key"] for r in first["rows"]], [r["key"] for r in newer["rows"]])
 
+    def test_sort_fields_and_the_shown_note(self):
+        self.fx.write({CID: [[message(str(int(MID) + i), f"deployment {i}") for i in range(5)]]})
+        self.assertEqual(h.capture(self.fx), 0)
+        index.update(self.fx.data_root, SPEC)
+        old = self.query("deployment", "--sort", "oldest")
+        new = self.query("deployment", "--sort", "newest", "--limit", "3", "--fields", "key,date")
+        keys = [r["key"] for r in old["rows"]]
+        self.assertEqual(keys, sorted(keys, key=lambda k: int(k.rsplit(":", 1)[1])))
+        self.assertEqual([r["key"] for r in new["rows"]], keys[::-1][:3])
+        self.assertEqual(set(new["rows"][0]), {"key", "date"})
+        self.assertIn(f"3 of {new['total']} rows shown: raise --limit for the rest", new["notes"])
+        self.assertEqual(h.run_rawsearch(["discord", "--config", self.fx.config_path, "deployment", "--sort", "newest",
+                                          "--hybrid"])[0], 2)
+
     def test_thread_labels_rename(self):
         reply = message(str(int(MID) + 1), reference={"messageId": MID, "channelId": CID})
         self.fx.write({CID: [[message(), reply]], MID: [[message()]]}, parents={MID: CID})

@@ -555,7 +555,9 @@ def highlight(message: str, phrases, width: int = 140, mark=("[", "]")) -> str:
             if all(b <= x or a >= y for x, y in spans):
                 spans.append((a, b))
             k = folded.find(fp, k + len(fp))
-    lo, hi = 0, min(len(flat), width)
+    lo = len(re.match(r"(?:@\S+(?: |$))*", flat).group())     # a snippet without a match starts after the leading @mentions
+    lo = 0 if lo >= len(flat) else lo
+    hi = min(len(flat), lo + width)
     if spans:
         lo = max(0, min(a for a, _b in spans) - width // 3)
         hi = min(len(flat), lo + width)

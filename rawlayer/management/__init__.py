@@ -92,6 +92,8 @@ def main(argv=None):
     if cmd.app:
         if rest and rest[0] in apps:
             app, rest = rest[0], rest[1:]
+        elif rest and rest[0] == "all" and getattr(cmd, "all_apps", False):
+            return cmd.run_all(rest[1:])
         elif len(apps) == 1 and cmd.app == "required":
             app = apps[0]
         elif cmd.app == "required":

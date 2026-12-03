@@ -4,7 +4,9 @@ Take the app from the request: 카톡/카카오톡/카톡방 → kakaotalk (room
 (teams, channels, threads); 디스코드/discord → discord (servers, channels, threads); 노션/notion → notion (pages,
 databases); 지메일/Gmail/메일 → gmail (mail, labels, threads); 클로드코드/클로드 코드/Claude Code → claudecode
 (sessions, projects). If the request names no app and the context does not
-settle it, ask. For several apps, search each one and label every citation with its app.
+settle it, ask. For several apps, `search all ...` runs one search in every app (each row names its `app`, `apps`
+holds each app's total or error; an app's own filters such as `--room` fail in the others): label every citation
+with its app.
 Apps here: {{APPS}}.
 
 ## How to search
@@ -19,6 +21,12 @@ Apps here: {{APPS}}.
 - A row's `text`, `tools` and `recipients` are cut at `--max-text` characters (default 2000): a row that was cut says `cut: true`.
   When the whole text matters, run the search that found the row again with `--max-text 0` and a small `--limit`
   (`--limit` does not bound `--session`, `--thread` or `--page-text`, which print every row of the unit).
+- Compare `total` with the rows you got: `--limit` is 20 by default, and a note says "N of M rows shown".
+  Raise `--limit`, or narrow the search, before answering from a part of the hits.
+- Words are AND-ed anywhere in the text: quote a phrase that must stand together (`"1학기 종료"`), or a common
+  word pair matches hundreds of unrelated rows.
+- To read hits in time order use `--sort oldest` (or `newest`); to keep the output small, `--fields
+  date,room,text`; when one notice was posted in several rooms or apps, `--dedup`.
 - Turn the request into terms yourself. Korean particles and common endings are stripped automatically (송금을 →
   송금, 회의에서 → 회의, 보냈다 → 보냈 OR 보내): the envelope's `normalized_query` shows what ran, and rows with
   the terms as typed come first. For a verb whose stem changes in other ways, still give both forms. Quote a term,

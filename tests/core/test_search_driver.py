@@ -462,6 +462,37 @@ class CutTexts(unittest.TestCase):
                                  "context": [{"text": "ab"}, {"text": "abc…", "hit": True, "cut": True}]},
                                 {"text": "abc", "n": 1}, {"bucket": "2024-10", "n": 2}])
 
+    def test_fields_keep_only_the_named_keys(self):
+        rows = [{"date": "d", "text": "t", "id": 1, "context": [{"text": "c", "id": 2}]}]
+        drv.keep_fields(rows, {"date", "text"})
+        self.assertEqual(rows, [{"date": "d", "text": "t", "context": [{"text": "c"}]}])
+
+    def test_dedup_folds_the_same_text_into_its_first_row(self):
+        notice = "2학기 수료식 일정 안내입니다 (synthetic)"
+        rows = [{"text": notice, "date": "d1", "room": "a"}, {"text": "네", "date": "d2"},
+                {"text": "@all @here  " + notice, "date": "d3", "room": "b", "id": 9}, {"text": "네", "date": "d4"}]
+        self.assertEqual(drv.dedup(rows), 1)
+        self.assertEqual(rows, [{"text": notice, "date": "d1", "room": "a", "also": [{"date": "d3", "room": "b"}]},
+                                {"text": "네", "date": "d2"}, {"text": "네", "date": "d4"}])
+
+    def test_search_all_merges_the_apps_envelopes(self):
+        from rawlayer.management.commands.search import merge  # noqa: PLC0415
+        envs = {"a": {"total": 3, "rows": [{"date": "2024-01-02", "text": "x", "id": 1},
+                                           {"date": "2024-01-04", "text": "y", "id": 2}], "notes": ["n"]},
+                "b": {"total": 1, "rows": [{"date": "2024-01-03", "text": "z", "id": 3}]},
+                "c": {"error": "usage", "message": "m", "rc": 2}}
+        env = merge(envs)
+        self.assertEqual((env["total"], [r["id"] for r in env["rows"]]), (4, [1, 3, 2]))      # taking turns
+        self.assertEqual(env["apps"], {"a": {"total": 3, "notes": ["n"]}, "b": {"total": 1},
+                                       "c": {"error": "usage", "message": "m", "rc": 2}})
+        env = merge(envs, limit=2, sort="newest", fields=["date"])
+        self.assertEqual(env["rows"], [{"date": "2024-01-04", "app": "a"}, {"date": "2024-01-03", "app": "b"}])
+
+    def test_a_snippet_without_a_match_starts_after_the_leading_mentions(self):
+        self.assertEqual(drv.fts.highlight("@a @b 공지 본문", []), "…공지 본문")
+        self.assertEqual(drv.fts.highlight("@a @b", []), "@a @b")
+        self.assertEqual(drv.fts.highlight("@a @b 공지 본문", ["공지"]), "@a @b [공지] 본문")
+
 
 class Context(unittest.TestCase):
     def setUp(self):

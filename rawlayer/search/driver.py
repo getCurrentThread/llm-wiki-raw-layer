@@ -5,6 +5,7 @@ search.py without one supplies add_arguments(p) and run(a) itself. The base owns
 the hits/browse/aggregate queries and filters, and the group rows of the aggregate modes; an app adds its own
 dispatch (mattermost's --thread) through check_args/extra_result. The index and search steps (main) are at the end."""
 import argparse
+import re
 import sqlite3
 import sys
 from typing import NamedTuple
@@ -258,13 +259,27 @@ class SearchDriver:
         params = list(params) + flt.params + list(extra_params)
         return f"FROM {frm} WHERE " + (" AND ".join(where) or "1"), params
 
-    def order(self, q):
+    def order(self, q, sort="rank"):
+        if sort != "rank":              # --sort newest/oldest: the sort key alone
+            return ", ".join(f"t.{c}" + (" DESC" if sort == "newest" else "") for c in self.sort_cols)
         return (f"{self.fts_table}.rank, " if q.fts else "") + ", ".join(f"t.{c} DESC" for c in self.sort_cols)
 
-    def ranked(self, con, q, flt, n):
-        """One retriever's ranked candidates: the ids of the best n rows matching q (rank, then recency)."""
+    def ranked(self, con, q, flt, n, sort="rank"):
+        """One retriever's ranked candidates: the ids of the best n rows matching q (rank, then recency; or by
+        date). When the index's matches still need their text checked (a literal, a two-character or an excluded
+        term), they are sorted first and checked in that order until n pass: the check reads a row's whole text,
+        so checking every match before the sort costs seconds on long texts."""
+        order = self.order(q, sort)
+        if q.fts and (q.verify or q.weak or q.alt or q.exclude):
+            inner, ip = self.body(q._replace(verify=[], weak=[], alt=(), exclude=[]), flt)
+            _frm, checks, cp = fts.sql_parts(q._replace(fts="", exclude_fts=""), self.table, self.fts_table,
+                                             text_col=self.text_col)
+            # LIMIT -1 keeps SQLite from flattening the subquery, CROSS JOIN from reordering it: its order is kept
+            sql = (f"SELECT t.id FROM (SELECT t.id AS id {inner} ORDER BY {order} LIMIT -1) o "
+                   f"CROSS JOIN {self.table} t ON t.id = o.id WHERE {' AND '.join(checks)} LIMIT ?")
+            return [r[0] for r in con.execute(sql, ip + cp + [n])]
         body, params = self.body(q, flt)
-        return [r[0] for r in con.execute(f"SELECT t.id {body} ORDER BY {self.order(q)} LIMIT ?", params + [n])]
+        return [r[0] for r in con.execute(f"SELECT t.id {body} ORDER BY {order} LIMIT ?", params + [n])]
 
     def rows_by_id(self, con, ids):
         """The rows with these ids, in that order."""
@@ -300,13 +315,13 @@ class SearchDriver:
         a subset of q's), the rows matching the typed terms come first."""
         body, params = self.body(q, flt)
         total = con.execute(f"SELECT count(*) {body}", params).fetchone()[0]
-        if exact is None:
-            rows = con.execute(f"SELECT t.* {body} ORDER BY {self.order(q)} LIMIT ?", params + [a.limit]).fetchall()
+        if exact is None or a.sort != "rank":
+            ids = self.ranked(con, q, flt, a.limit, a.sort)
         else:
             first = self.ranked(con, exact, flt, a.limit)
             seen = set(first)
-            rows = self.rows_by_id(con, (first + [i for i in self.ranked(con, q, flt, a.limit + len(first))
-                                                  if i not in seen])[:a.limit])
+            ids = (first + [i for i in self.ranked(con, q, flt, a.limit + len(first)) if i not in seen])[:a.limit]
+        rows = self.rows_by_id(con, ids)
         out = []
         for r in rows:
             h = self.hit(r, tz, q.marks, a.width)
@@ -454,6 +469,8 @@ class SearchDriver:
         if a.hybrid and (a.mode != "hits" or query is None or cursor or extra is not None
                          or (self.list_flag and getattr(a, self.list_flag))):
             raise UsageError("--hybrid ranks hits: give a query, with --mode hits and no --before/--after")
+        if a.hybrid and a.sort != "rank":
+            raise UsageError("--sort orders keyword hits by date: not with --hybrid, which ranks them")
         q = exact = normalized = None
         relaxed = window = False
         if query is not None and extra is None:
@@ -517,6 +534,12 @@ class SearchDriver:
             if a.max_text and (cut := cut_texts(res["rows"], a.max_text)):
                 index.note(f"{cut} text(s) longer than --max-text {a.max_text} were cut there (cut: true); "
                            f"--max-text 0 prints them whole")
+            if res["mode"] == "hits" and res["total"] > len(res["rows"]):
+                index.note(f"{len(res['rows'])} of {res['total']} rows shown: raise --limit for the rest")
+            if a.dedup and (folded := dedup(res["rows"])):
+                index.note(f"{folded} row(s) with the text of an earlier row were folded into it (also)")
+            if a.fields:
+                keep_fields(res["rows"], {f.strip() for f in a.fields.split(",")})
             env = {"source": self.name, "mode": res["mode"], "query": query, "normalized_query": normalized,
                    "relaxed": relaxed, "window": window, "filters": flt.summary(a), "tz": index.tz_label(tz)}
             env.update({k: v for k, v in res.items() if k != "mode"})
@@ -540,6 +563,36 @@ def cut_texts(rows, n):
                 cut += 1
         cut += cut_texts(row["context"] if isinstance(row.get("context"), list) else (), n)
     return cut
+
+
+DEDUP_MIN = 20                  # shorter texts ("네", "확인했습니다") are separate events, not copies of a notice
+ALSO_KEYS = ("app", "date", "room", "channel", "team", "guild", "sender")
+
+
+def dedup(rows):
+    """--dedup: fold each row whose text (its whitespace and leading @mentions aside) is that of an earlier row
+    into that row, which names it in "also" (where and when it was posted too); -> how many were folded."""
+    first, out = {}, []
+    for row in rows:
+        text = " ".join(str(row.get("text") or "").split())
+        text = text[len(re.match(r"(?:@\S+(?: |$))*", text).group()):]
+        if len(text) >= DEDUP_MIN and text in first:
+            first[text].setdefault("also", []).append({k: row[k] for k in ALSO_KEYS if k in row})
+            continue
+        first.setdefault(text, row)
+        out.append(row)
+    folded = len(rows) - len(out)
+    rows[:] = out
+    return folded
+
+
+def keep_fields(rows, fields):
+    """--fields: drop every key of the rows not in `fields`; their "context" rows stay, cut the same way, and so
+    does --dedup's "also"."""
+    for i, row in enumerate(rows):
+        rows[i] = {k: v for k, v in row.items() if k in fields or k in ("context", "also")}
+        if isinstance(rows[i].get("context"), list):
+            keep_fields(rows[i]["context"], fields)
 
 
 # ------------------------------------------------------------------------------------------------ steps

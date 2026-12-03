@@ -42,7 +42,7 @@ which print no values.
   (channels, teams, threads); 디스코드 → discord (servers, channels); 노션 → notion (pages); Gmail/지메일/메일 →
   gmail (labels, threads); 클로드코드/클로드 코드/Claude Code → claudecode (sessions, projects). If the request names
   no app and the context does not settle it, ask. For several apps,
-  search each one and label every citation with its app.
+  `search all ...` searches every app at once (each row names its `app`): label every citation with its app.
 - Korean particles and common endings are stripped from query terms automatically (`송금을` → `송금`,
   `보냈다` → `보냈 OR 보내`), rows with the terms as typed first; the envelope's `normalized_query` shows what ran,
   and `--literal` (or a quoted term) matches as typed. A hits search with zero matches retries OR-ed (`relaxed`).

@@ -889,6 +889,13 @@ def add_search_arguments(p, modes, sender_help="substring of the sender name (or
     p.add_argument("--context", type=int, default=0, metavar="N", help="N messages before and after each hit")
     p.add_argument("--limit", type=int, default=20, help="rows (default 20); timeline: newest N months")
     p.add_argument("--width", type=int, default=140, help="snippet width in characters (default 140)")
+    p.add_argument("--sort", choices=("rank", "newest", "oldest"), default="rank",
+                   help="order of a query's hits: best match first (default), or by date")
+    p.add_argument("--fields", metavar="A,B",
+                   help="keep only these keys of each row (and of its context rows), e.g. date,room,text")
+    p.add_argument("--dedup", action="store_true",
+                   help="fold the rows whose text is the same (the same notice posted in several places) into the "
+                        "first of them, which lists the others in also")
     p.add_argument("--max-text", type=int, default=2000, metavar="N",
                    help="cut a row's text and tools at N characters, marking the row cut: true (default 2000; "
                         "0 = whole texts)")
