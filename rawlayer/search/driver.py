@@ -643,6 +643,12 @@ def lines(env, width=140):
 
 _SEVERITY = {0: 0, 2: 1, 75: 2, 1: 3}
 
+_EPILOG = """output (--json): one object -- "rows" the hits or group rows (cut at --limit), "total" all matches,
+"notes" remarks (strings), "index" {seq, ledger_seq, stale}, "normalized_query" the rewritten query (null when
+unchanged), "relaxed" true when a zero-hit search retried its terms OR-ed; on a non-zero exit code {"error",
+"message", "rc"}.
+--format lines prints the rows as text, one line per row, instead of the object."""
+
 
 def _parser(mods):
     ap = index.Parser(prog="manage.py", description="Full-text search over the raw ledger, one index per app.")
@@ -656,7 +662,7 @@ def _parser(mods):
     se = sub.add_parser("search", help="search one app's index")
     by_label = se.add_subparsers(dest="source", required=True, metavar="{" + ",".join(mods) + "}")
     for name, mod in mods.items():
-        p = by_label.add_parser(name, description=(mod.__doc__ or "").split("\n\n")[0],
+        p = by_label.add_parser(name, description=(mod.__doc__ or "").split("\n\n")[0], epilog=_EPILOG,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
         _driver(mod).add_arguments(p)
     return ap

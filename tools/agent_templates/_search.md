@@ -24,12 +24,14 @@ Apps here: {{APPS}}.
 - Compare `total` with the rows you got: `--limit` is 20 by default, and a note says "N of M rows shown".
   Raise `--limit`, or narrow the search, before answering from a part of the hits.
 - Words are AND-ed anywhere in the text: quote a phrase that must stand together (`"1학기 종료"`), or a common
-  word pair matches hundreds of unrelated rows.
+  word pair matches hundreds of unrelated rows. `a OR b` works for plain words; an alternative that is a quoted
+  phrase needs its own search: run each with `--sort oldest --format lines` and compare by date.
 - To read hits in time order use `--sort oldest` (or `newest`); to keep the output small, `--fields
   date,room,text`; when one notice was posted in several rooms or apps, `--dedup`.
 - To skim or filter results use `--format lines` (one line per row: date | room, channel or page | sender |
-  snippet, whatever the app calls them; `search all` adds the app), with `--fields` / `--width` /
-  `--max-text` for JSON: never write a parser or a loop over the apps for that.
+  snippet, whatever the app calls them; `search all` adds the app), with `--width` for the snippet's length.
+  `--fields` and `--max-text` trim JSON rows (a column `--fields` drops is empty in lines): never write a parser
+  or a loop over the apps for that.
 - Turn the request into terms yourself. Korean particles and common endings are stripped automatically (송금을 →
   송금, 회의에서 → 회의, 보냈다 → 보냈 OR 보내): the envelope's `normalized_query` shows what ran, and rows with
   the terms as typed come first. For a verb whose stem changes in other ways, still give both forms. Quote a term,

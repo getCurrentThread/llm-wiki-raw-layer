@@ -488,6 +488,18 @@ class CutTexts(unittest.TestCase):
         env = merge(envs, limit=2, sort="newest", fields=["date"])
         self.assertEqual(env["rows"], [{"date": "2024-01-04", "app": "a"}, {"date": "2024-01-03", "app": "b"}])
 
+    def test_search_all_help_prints_the_first_apps_help(self):
+        import contextlib, io  # noqa: E401, PLC0415
+        from rawlayer.management.commands import search as cmd  # noqa: PLC0415
+        done = subprocess.CompletedProcess([], 0, stdout="usage: manage.py search a\n")
+        with mock.patch.object(cmd.subprocess, "run", return_value=done) as run, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cmd.search_all(["a", "b"], ["--help"]), 0)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args[0][0][-3:], ["search", "a", "--help"])
+        self.assertIn("search all", out.getvalue())
+        self.assertIn("usage: manage.py search a", out.getvalue())
+
     def test_format_lines_is_one_line_per_row_whatever_the_app_calls_its_place(self):
         env = {"source": "all", "total": 9, "relaxed": True, "notes": ["n1"],
                "apps": {"a": {"mode": "hits", "total": 4, "index": {"stale": True}, "notes": ["n2"]},

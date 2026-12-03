@@ -45,6 +45,17 @@ def search_all(apps, argv):
     ap.add_argument("--width", default="140")
     own, rest = ap.parse_known_args(argv)
     project = Path(conf.PROJECT_DIR)
+    if "-h" in argv or "--help" in argv:            # an app's help text is no JSON envelope: show the first app's
+        p = subprocess.run([sys.executable, "-s", "-B", str(project / "manage.py"), "search", apps[0], "--help"],
+                           cwd=project, capture_output=True, encoding="utf-8", errors="replace") if apps else None
+        index.setup_stdio()
+        print("search all: the same search in every app; it takes --limit, --sort, --fields, --dedup, --format and\n"
+              "--width itself, and an app's own filters (--room, --channel, ...) fail in the other apps. It answers\n"
+              "{\"source\": \"all\", \"total\", \"rows\" (each naming its \"app\"), \"apps\" (each app's total,\n"
+              "index, notes or error), \"notes\"}. Each app's --config is supplied for you (do not pass it).\n"
+              "The usage below is one app's: %s.\n" % (apps[0] if apps else "none"))
+        print(p.stdout if p else "no apps")
+        return p.returncode if p else 1
 
     def one(app):
         p = subprocess.run([sys.executable, "-s", "-B", str(project / "manage.py"), "search", app, *rest,
