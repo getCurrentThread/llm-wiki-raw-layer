@@ -180,7 +180,7 @@ class DiscordSearch(drv.SearchDriver):
     group_modes = {"senders": drv.Group("t.user_id", "user_id", "users", "name"),
                    "channels": drv.Group("t.channel_id", "channel_id", "channels", "label")}
     cursor_form = "ts_ms.snowflake.channel_id"
-    list_flag, in_page_key, page_group = "list_channels", "channels_in_page", "channel_id"
+    list_flag = "list_channels"
     hits_noun, browse_hint, Filters = "messages", "give a query or --channel/--guild/--sender/--since/--until", Filters
     key_col, container_col, container_src, chunk_gap_s = "key", "channel_id", "ch_src", 1800
     context_col = "channel_id"

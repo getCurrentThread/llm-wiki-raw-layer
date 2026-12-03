@@ -296,12 +296,17 @@ class ConfigCommands(Temp):
                 self.assertEqual(rc, 2, err)
                 self.assertNotIn("host", (out + err).replace("fake", ""))
 
+    @staticmethod
+    def keys(out):
+        """The key rows of `config get` (two spaces, the key, its state)."""
+        return dict(ln.strip().split(None, 1) for ln in out.splitlines() if ln.startswith("  "))
+
     def test_get_prints_states_only(self):
         self.cfg.update(fk_token_file=SECRET, sources={"fk_archive": str(self.tmp / "a")})
         self.path.write_text(json.dumps(self.cfg), encoding="utf-8")
-        rc, out, _err = run("config", "get", "fake", "--json")
+        rc, out, _err = run("config", "get", "fake")
         self.assertEqual(rc, 0)
-        keys = json.loads(out)["keys"]
+        keys = self.keys(out)
         self.assertEqual(keys["fk_token_file"], "set")
         self.assertEqual(keys["sources.fk_archive"], "path in the data root, missing")
         self.assertEqual(keys["data_root"], "the data root, there")
@@ -310,7 +315,7 @@ class ConfigCommands(Temp):
         del self.cfg["fk_sync"]
         self.cfg.update(fk_token_file=None)
         self.path.write_text(json.dumps(self.cfg), encoding="utf-8")
-        keys = json.loads(run("config", "get", "fake", "--json")[1])["keys"]
+        keys = self.keys(run("config", "get", "fake")[1])
         self.assertEqual(keys["fk_sync"], "missing (the app's default applies)")
         self.assertTrue(keys["fk_token_file"].startswith("null (checked as given"))
 

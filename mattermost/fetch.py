@@ -580,7 +580,7 @@ def store_files(root, client, archived, patterns, cap, deadline, stats):
 def _manifest(root):
     man = load(root / "manifest.json")
     if man is None:
-        return {"version": 1, "base_url": "", "user_id": "", "username": "", "created_at": int(time.time()),
+        return {"version": 1, "base_url": "", "user_id": "",
                 "updated_at": 0, "channels": {}}
     if not isinstance(man, dict) or man.get("version", 1) != 1 or not isinstance(man.get("channels"), dict):
         raise FetchError("bad_archive")
@@ -612,7 +612,7 @@ def sync(root, client, patterns=(), max_items=0, time_budget=TIME_BUDGET, files_
         users = load(root / "users.json", {})
         if not isinstance(users, dict):
             raise FetchError("bad_archive")
-        man.update(base_url=client.api[:-len("/api/v4")], user_id=me["id"], username=me.get("username", ""))
+        man.update(base_url=client.api[:-len("/api/v4")], user_id=me["id"])
 
         def save():
             man["updated_at"] = int(time.time())

@@ -874,15 +874,12 @@ def config_get(a_):
     rows.update({op.key: describe_value(cfg.get(op.key, MISSING), data_root, op.key, option=True)
                  for op in a.options})
     rc, lines = _validate(a, path, cfg)
-    if a_.json:
-        _out(json.dumps({"app": a.label, "keys": rows, "status": lines, "rc": rc}, ensure_ascii=False, indent=1))
-    else:
-        _out(f"config: {a.label}")
-        width = max(len(k) for k in rows)
-        for k, v in rows.items():
-            _out(f"  {k:<{width}}  {v}")
-        for ln in lines:
-            _out(f"config: {a.label}: {ln}")
+    _out(f"config: {a.label}")
+    width = max(len(k) for k in rows)
+    for k, v in rows.items():
+        _out(f"  {k:<{width}}  {v}")
+    for ln in lines:
+        _out(f"config: {a.label}: {ln}")
     return rc
 
 
@@ -958,7 +955,6 @@ def parser():
     cs = p.add_subparsers(dest="action", required=True)
     g = cs.add_parser("get")
     g.add_argument("app")
-    g.add_argument("--json", action="store_true")
     s = cs.add_parser("set")
     s.add_argument("app")
     s.add_argument("pairs", nargs="*", metavar="KEY VALUE")

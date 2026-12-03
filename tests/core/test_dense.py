@@ -374,8 +374,7 @@ class HybridEndToEnd(unittest.TestCase):
         env, _ = self.search("회의 일정", "--hybrid")
         h = env["hybrid"]
         self.assertTrue(h["available"])
-        self.assertEqual((h["model"], h["dims"], h["alpha"], h["vec_seq"], h["stale"]),
-                         ("fake", DIMS, dense.CC_ALPHA, 1, False))
+        self.assertEqual((h["model"], h["dims"], h["vec_seq"], h["stale"]), ("fake", DIMS, 1, False))
         top = env["rows"][0]
         self.assertEqual((top["key"], top["sources"]), ("a1", {"kw": 1, "sem": 1}))
         self.assertAlmostEqual(top["score"], 1.0, places=6)                # first on both lists

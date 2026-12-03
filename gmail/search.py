@@ -148,7 +148,6 @@ class GmailSearch(drv.SearchDriver):
                    "labels": drv.Group("m.label_id", "id", "labels", "name", "label_id", keep_empty=True),
                    "threads": drv.Group("t.thread_id", "id")}
     cursor_form = "ts_ms.hex_id"
-    in_page_key, page_group = "threads_in_page", "thread_id"
     hits_noun, browse_hint, Filters = "messages", "give a query or --label/--from/--thread/--since/--until", Filters
     key_col, container_col, container_src, context_col = "key", "msg_id", "states", "thread_id"
 
@@ -176,7 +175,7 @@ class GmailSearch(drv.SearchDriver):
         return index.cursor_parts(value, flag, "ts_ms.hex_id", 2, 1, lambda rest: gm_id(rest[0]) is not None)
 
     def hit(self, r, tz, marks, width):
-        return {k: r[k] for k in ("id", "key", "msg_id", "thread_id", "ts", "ts_ms", "sender", "subject", "recipients", "body_text", "attachments")} | {
+        return {k: r[k] for k in ("id", "key", "msg_id", "thread_id", "ts", "ts_ms", "sender", "subject", "recipients", "attachments")} | {
             "deleted": bool(r["deleted"]), "text": r["message"], "snippet": fts.highlight(r["message"], marks, width),
             "date": index.fmt_ts(r["ts"], tz), "cursor": self.cursor(r)}
 

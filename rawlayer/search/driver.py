@@ -89,8 +89,6 @@ class SearchDriver:
     text_col = "message"             # the column a literal (verify) term is checked against, as the n-grams see it
     Filters = Filters                # the WHERE parts of --since / --until / --include-deleted; an app subclasses it
     list_flag = ""                   # the --list-... argparse attr, "" when the source has no list mode
-    in_page_key = ""                 # browse JSON key: how many groups the page spans (rooms_in_page, ...)
-    page_group = ""                  # the hit field that names the group (chat_id / channel_id)
     hits_noun = "messages"           # "--before/--after page through <noun> (--mode hits) only"
     browse_hint = ""                 # the usage error when neither a query nor a selector is given
     # dense retrieval (dense.py); a source without container_col has no embeddings and --hybrid falls back
@@ -418,8 +416,7 @@ class SearchDriver:
         out = [self.hit(r, tz, marks, a.width) for r in rows]
         page = {"before": out[0]["cursor"] if out else None, "after": out[-1]["cursor"] if out else None,
                 "more_older": more if desc else None, "more_newer": more if not desc else None}
-        return {"mode": "browse", "total": total, "rows": out, "page": page,
-                self.in_page_key: len({h[self.page_group] for h in out})}
+        return {"mode": "browse", "total": total, "rows": out, "page": page}
 
     def aggregate(self, con, a, q, flt, tz):
         body, params = self.body(q, flt)

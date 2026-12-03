@@ -461,8 +461,6 @@ class MatterSearch(drv.SearchDriver):
                                          extra=(("team", "team"),), fallback=(None, "?"))}
     cursor_form = "<ts_ms>.<post_id>"
     list_flag = "list_channels"
-    in_page_key = "channels_in_page"
-    page_group = "channel_id"
     hits_noun = "posts"
     browse_hint = ("give a query, or --channel / --team / --sender / --since / --until to browse, "
                    "or --thread / --list-channels")

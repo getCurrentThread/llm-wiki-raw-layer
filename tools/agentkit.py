@@ -4,7 +4,7 @@ tools/agent_templates/ rendered into Claude Code's global configuration, i.e. a 
 rest of the file kept byte for byte), the raw-search and llm-wiki-setup skills and the raw-retriever subagent.
 Standard library only.
 
-  status [--json]                     each item absent, current, stale (an older version this tool wrote), modified
+  status                              each item absent, current, stale (an older version this tool wrote), modified
                                       (changed by hand since), foreign (not written by this tool) or unreadable,
                                       and project_mismatch; exit 0 only when every item is current
   install [--dry-run]                 writes what is absent or stale, refusing a modified or foreign item
@@ -391,8 +391,7 @@ def parser():
     ap = argparse.ArgumentParser(prog="tools/bootstrap.py agents", description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
-    s = sub.add_parser("status")
-    s.add_argument("--json", action="store_true")
+    sub.add_parser("status")
     i = sub.add_parser("install")
     i.add_argument("--dry-run", action="store_true")
     u = sub.add_parser("uninstall")
@@ -420,11 +419,7 @@ def _run(a, kit):
     if a.command == "status":
         rows, mismatch = k.status()
         rc = 0 if set(rows.values()) == {"current"} and not mismatch else 3
-        if a.json:
-            _out(json.dumps({"items": rows, "project_mismatch": mismatch, "problems": k.problems, "rc": rc},
-                            indent=1))
-        else:
-            _status_lines(k, rows, mismatch)
+        _status_lines(k, rows, mismatch)
         return rc
     if a.command == "install":
         plan = k.install(dry_run=a.dry_run)

@@ -125,7 +125,7 @@ class ClaudeCodeSearch(drv.SearchDriver):
                    "sessions": drv.Group("t.session_id", "session_id", "sessions", "label"),
                    "projects": drv.Group("t.project", "project")}
     sender_help, cursor_form = "substring of the role: user, assistant or prompt", "ts_ms.sid.container"
-    list_flag, in_page_key, page_group = "list_sessions", "sessions_in_page", "session_id"
+    list_flag = "list_sessions"
     hits_noun, browse_hint, Filters = "messages", "give a query or --project/--role/--sender/--since/--until", Filters
     key_col, container_col, context_col, text_col = "key", "session_id", "session_id", "search_text"
 

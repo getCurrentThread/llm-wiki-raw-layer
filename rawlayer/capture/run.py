@@ -302,7 +302,7 @@ def capture(cfg, origins, skip_precheck=False):
                       suspect=len(suspect))
         for o, r in oruns.items():
             publicout.say(lit(" "), o, status=r.status, put=r.counts.get("put", 0),
-                          absent=r.counts.get("absent", 0), containers=len(r.containers))
+                          absent=r.counts.get("absent", 0))
         if suspect:
             return EXIT_SUSPECT
         # an origin that could not be read was skipped this run (SPEC 13: 75 = skipped)

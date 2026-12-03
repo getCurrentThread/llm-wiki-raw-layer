@@ -492,7 +492,7 @@ def hybrid(drv, con, a, query, q, exact, flt, tz, data_root, fresh, relaxed=Fals
     """(res, info): fused hits, or (None, info) with info["reason"] when dense retrieval cannot run. relaxed: the
     keyword list is q OR-ed (weighted RELAXED_KW); kw_rows: the keyword list as given (the windows' rows); total: the
     count the caller already has (else counted over the filtered body)."""
-    info = {"available": False, "alpha": CC_ALPHA}
+    info = {"available": False}
     path = sidecar_path(data_root, drv.name)
     if kw_rows is None:
         # keyword list: exact-first, as hits() orders

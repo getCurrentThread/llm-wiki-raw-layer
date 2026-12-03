@@ -271,7 +271,7 @@ class NotionSearch(drv.SearchDriver):
     group_modes = {"senders": drv.Group("t.user_id", "user_id", "users", "name"),
                    "pages": drv.Group("t.page_id", "page_id", "pages", "title")}
     cursor_form = "ts_ms.nt:key"
-    list_flag, in_page_key, page_group = "list_pages", "pages_in_page", "page_id"
+    list_flag = "list_pages"
     hits_noun, browse_hint, Filters = "rows", "give a query or --page/--sender/--since/--until", Filters
     key_col, container_col, container_src = "key", "page_id", "page_src"
 

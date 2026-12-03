@@ -458,8 +458,6 @@ class KakaoSearch(drv.SearchDriver):
                                       tag="chat")}
     cursor_form = "<ts>.<logId>.<row>"
     list_flag = "list_rooms"
-    in_page_key = "rooms_in_page"
-    page_group = "chat_id"
     hits_noun = "messages"
     browse_hint = "give a query, or --room / --sender / --since / --until to browse, or --list-rooms"
     Filters = _Filters
