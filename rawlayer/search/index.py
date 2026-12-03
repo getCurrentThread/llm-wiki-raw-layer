@@ -844,7 +844,7 @@ def dumps(obj):
     return json.dumps(obj, ensure_ascii=False, indent=1)
 
 
-_NOTES = None       # a list while a --json search runs (driver.run): its notes go into the envelope
+_NOTES = None       # a list while a search runs (driver.run): its notes go into the envelope
 
 
 def note(msg):
@@ -890,7 +890,8 @@ def add_search_arguments(p, modes, sender_help="substring of the sender name (or
     p.add_argument("--limit", type=int, default=20, help="rows (default 20); timeline: newest N months")
     p.add_argument("--width", type=int, default=140, help="snippet width in characters (default 140)")
     p.add_argument("--include-deleted", action="store_true", help="also show deleted messages (hidden by default)")
-    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.add_argument("--json", action="store_true",
+                   help="a failure is one object on stdout too (the result always is one)")
     p.add_argument("--literal", action="store_true",
                    help="match the terms as typed: no Korean particle/ending stripping, no verb forms, no relaxing "
                         "a query that matched nothing")

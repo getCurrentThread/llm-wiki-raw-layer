@@ -397,8 +397,7 @@ class TestEdges(unittest.TestCase):
             self.assertEqual(search(fx.config_path, "--list-channels")["total"], 2)       # cx and the '' channel
             env = search(fx.config_path, "--thread", "po5")          # a reply whose root was never archived
             self.assertEqual((env["root_id"], env["root_found"], ids(env)), ("pmissing", False, ["po5"]))
-            rc, _out, err = rs("mattermost", "--config", fx.config_path, "--thread", "po5")
-            self.assertIn("root post is not in the index", err)
+            self.assertIn("root post is not in the index", " ".join(env["notes"]))
         finally:
             L.force_rmtree(fx.base)
 

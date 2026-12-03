@@ -430,8 +430,8 @@ class Fake(drv.SearchDriver):
     context_col = "room"
     group_modes = {
         "senders": drv.Group("t.user", "user_id", "users", "name", extra=(("nickname", "nick"),),
-                             fallback=(None, "?"), tag="user"),
-        "rooms": drv.Group("t.room", "chat_id", "rooms", "title", fallback=("(untitled)",), tag="chat"),
+                             fallback=(None, "?")),
+        "rooms": drv.Group("t.room", "chat_id", "rooms", "title", fallback=("(untitled)",)),
         "kinds": drv.Group("t.kind", "kind"),
         "labels": drv.Group("m.label", "id", "labels", "name", "label_id", keep_empty=True),
     }

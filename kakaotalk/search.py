@@ -452,10 +452,8 @@ class KakaoSearch(drv.SearchDriver):
     table = "kakao"
     fts_table = "kakao_fts"
     sort_cols = ("ts", "log_no", "id")
-    group_modes = {"senders": drv.Group("t.author_id", "author_id", "authors", "name", fallback=(None, "?"),
-                                        tag="author"),
-                   "rooms": drv.Group("t.chat_id", "chat_id", "rooms", "title", fallback=("(untitled)",),
-                                      tag="chat")}
+    group_modes = {"senders": drv.Group("t.author_id", "author_id", "authors", "name", fallback=(None, "?")),
+                   "rooms": drv.Group("t.chat_id", "chat_id", "rooms", "title", fallback=("(untitled)",))}
     cursor_form = "<ts>.<logId>.<row>"
     list_flag = "list_rooms"
     hits_noun = "messages"

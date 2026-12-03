@@ -5,7 +5,6 @@ search.py without one supplies add_arguments(p) and run(a) itself. The base owns
 the hits/browse/aggregate queries and filters, and the group rows of the aggregate modes; an app adds its own
 dispatch (mattermost's --thread) through check_args/extra_result. The index and search steps (main) are at the end."""
 import argparse
-import json
 import sqlite3
 import sys
 from typing import NamedTuple
@@ -73,7 +72,6 @@ class Group(NamedTuple):
     extra: tuple = ()                # more columns of it shown on the row, as (JSON key, column) pairs
     fallback: tuple = (None,)        # an empty label becomes the first of these that is not empty (None: the id)
     keep_empty: bool = False         # an existing row's empty label stays; the fallback is for a missing row only
-    tag: str = ""                    # the text output shows "<tag>=<id>" (default: key)
 
 
 class SearchDriver:
@@ -173,11 +171,6 @@ class SearchDriver:
                     break
         return {g.key: gid, "label": label, **{k: found[c] if found else "" for k, c in g.extra}, "n": r["n"],
                 **index.day_span(r["f"], r["l"], tz)}
-
-    def group_label(self, r, mode):
-        """(label, ident) of a group row for the text output."""
-        g = self.group_modes[mode]
-        return r["label"], f"{g.tag or g.key}={r[g.key]}"
 
     def list_all(self, con, a, tz):
         """The --list-... mode."""
@@ -436,7 +429,7 @@ class SearchDriver:
 
     # ---- entry point (what the module-level run() delegates to)
     def run(self, a):
-        index._NOTES = [] if a.json else None       # --json: stdout is one object, the notes inside it
+        index._NOTES = []                           # stdout is one object, the notes inside it
         try:
             return self._run(a)
         finally:
@@ -519,54 +512,16 @@ class SearchDriver:
                         res["hybrid"] = hy
                 else:
                     res = self.aggregate(con, a, q, flt, tz)
-            if a.json:
-                env = {"source": self.name, "mode": res["mode"], "query": query, "normalized_query": normalized,
-                       "relaxed": relaxed, "window": window, "filters": flt.summary(a), "tz": index.tz_label(tz)}
-                env.update({k: v for k, v in res.items() if k != "mode"})
-                env.update(updated_at=meta.get("updated_at"),
-                           index={"seq": fresh["seq"], "ledger_seq": fresh["ledger_seq"], "stale": fresh["stale"]},
-                           notes=index._NOTES)
-                print(index.dumps(env))
-            else:
-                self.render(res, a, tz)
+            env = {"source": self.name, "mode": res["mode"], "query": query, "normalized_query": normalized,
+                   "relaxed": relaxed, "window": window, "filters": flt.summary(a), "tz": index.tz_label(tz)}
+            env.update({k: v for k, v in res.items() if k != "mode"})
+            env.update(updated_at=meta.get("updated_at"),
+                       index={"seq": fresh["seq"], "ledger_seq": fresh["ledger_seq"], "stale": fresh["stale"]},
+                       notes=index._NOTES)
+            print(index.dumps(env))
         finally:
             con.close()
         return index.EXIT_OK
-
-    # ---- text output
-    def render(self, res, a, tz):
-        mode, rows, total = res["mode"], res["rows"], res["total"]
-        out = sys.stdout.write
-        if mode == "count":
-            out(f"=== {self.name}: {total} match(es) ===\n")
-            return
-        if mode == "timeline":
-            out(f"=== {self.name}: {total} match(es) by month ({index.tz_label(tz)}) ===\n")
-            if not rows:
-                out("  (no matches)\n")
-            if res.get("omitted_buckets"):
-                out(f"  ... {res['omitted_buckets']} earlier month(s) omitted by --limit {a.limit}; raise --limit, "
-                    f"or set --until to walk the window back over them\n")
-            peak = max((r["n"] for r in rows), default=1)
-            for r in rows:
-                out(f"  {r['bucket']}  {r['n']:6,}  {'#' * max(1, round(28 * r['n'] / peak))}\n")
-            return
-        if mode in self.group_modes:
-            out(f"=== {self.name}: top {mode} for this query ({total} match(es) total) ===\n")
-            if not rows:
-                out("  (no matches)\n")
-            for r in rows:
-                span = f"{r['first']}..{r['last']}" if r["first"] else ""
-                label, ident = self.group_label(r, mode)
-                out(f"  {r['n']:7,}  {index.pad(label, 38)} {span:22} {ident}\n")
-            return
-        self.render_rest(res, a, tz)
-
-    def render_rest(self, res, a, tz):
-        """The source's own modes (list, thread, browse, hits); by default a header and one JSON line per row."""
-        print(f"{self.name}: {res['total']} {res['mode']} result(s)")
-        for row in res["rows"]:
-            print(json.dumps(row, ensure_ascii=False))
 
 
 # ------------------------------------------------------------------------------------------------ steps

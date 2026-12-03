@@ -133,9 +133,9 @@ Exit codes: CORE.md ("What the core guarantees") and llm.md section 3.
 a row is and where its labels come from; AGENTS.md says how to search. How the index follows the committed ledger
 (incremental, rebuilt, crash-safe, one writer) is `rawlayer/search/index.py`'s header, and how text matches (Korean
 as a substring, the n-gram rules and why each exists) is `rawlayer/search/fts.py`'s, checked against an independent
-model by a property test in `tests/core/test_fts.py`. `--json` prints one envelope: the query as given and as run,
-`total`, `rows`, `index{seq, ledger_seq, stale}` and `notes` (what a text search prints as `# note:` lines on
-stderr), plus `page` when browsing; large ids are strings. A search that fails prints `{"error", "message", "rc"}`
+model by a property test in `tests/core/test_fts.py`. A search prints one envelope: the query as given and as run,
+`total`, `rows`, `index{seq, ledger_seq, stale}` and `notes`, plus `page` when browsing; large ids are strings.
+With `--json` a search that fails prints `{"error", "message", "rc"}`
 there instead, next to its stderr line and exit code, so stdout always parses. Output
 is not masked: whoever uses it applies their own privacy rules (AGENTS.md).
 

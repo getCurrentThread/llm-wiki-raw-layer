@@ -522,11 +522,6 @@ class MatterSearch(drv.SearchDriver):
     def placeholder(self, r):
         return "(" + (r["type"] + ", " if r["type"] else "") + "no text)"
 
-    def group_label(self, r, mode):
-        if mode == "senders":
-            extra = " / ".join(x for x in (r["name"], r["nickname"]) if x)
-            return r["label"] + (f" ({extra})" if extra else ""), f"user={r['user_id']}"
-        return r["label"] + (f" [{r['team']}]" if r["team"] else ""), f"channel={r['channel_id']}"
 
     def list_all(self, con, a, tz):
         where, params = [], []
