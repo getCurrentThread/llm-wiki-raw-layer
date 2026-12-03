@@ -84,7 +84,7 @@ term simply get no HEAD/TAIL token, which is what makes their outer side "open".
 fix the ngram-1 miss where "10월" emitted the lone token "월" while "10월에" held only "월에".
 The phrase is exact: no literal check is needed for these terms -- except a pair term, whose phrase also
 matches the bridged "회 의": its rows are verified with rs_contains() as well (per OR group when the query
-has OR, see Query.alt).
+has OR, see Query.alt). A stem that the driver's normalization made is exempt (build_fts_query's `bridged`).
 
 A literal term is checked with rs_contains() (see register_functions()) and, when possible,
 narrowed through the index by a phrase that is a necessary condition: the term tokenised the same
@@ -325,8 +325,10 @@ def _literal_phrase(t: str, prefix: bool = False) -> str:
     return _phrase(toks, prefix) if any(tok != SEP for tok in toks) else ""
 
 
-def build_fts_query(query: str) -> Query:
-    """Translate a user query into an index expression plus literal checks (see module docs)."""
+def build_fts_query(query: str, bridged=()) -> Query:
+    """Translate a user query into an index expression plus literal checks (see module docs). A term in
+    `bridged` is not held to the pair rule: the driver passes the stems its normalization made, so that the
+    rewritten query still finds every row of the typed one ("송금을" finds "송 금을", so its stem "송금" must)."""
     terms = _split_terms(query)
     if not terms:
         raise QueryError("empty query")
@@ -346,7 +348,7 @@ def build_fts_query(query: str) -> Query:
                 f"(see --help), or quote it to search for the text.")
         # A trailing '*' asks for prefix matching on a trailing Latin run ("api*" -> apis).
         # Korean rarely needs it: bigrams already match substrings.
-        prefix = not is_phrase and text.endswith("*")
+        prefix = not is_phrase and text.endswith("*") and len(text) > 1     # a lone "*" is text
         if prefix:
             text = text[:-1]
         t = norm(text)
@@ -371,7 +373,7 @@ def build_fts_query(query: str) -> Query:
             if ph and ph not in narrow:
                 narrow.append(ph)
             continue
-        pair = len(t) == 2 and all(_kind(c) == "N" for c in t)
+        pair = len(t) == 2 and all(_kind(c) == "N" for c in t) and text not in bridged
         ph = _phrase(ng_tokens(t), prefix and t[-1] in _LATIN)
         if op == "NOT":
             if pair:
@@ -460,6 +462,20 @@ def title_rank(fts_table: str) -> str:
     return f"INSERT INTO {fts_table}({fts_table}, rank) VALUES('rank', 'bm25(1.0, {TITLE_WEIGHT})')"
 
 
+def _contains_sql(col: str, needle: str):
+    """(sql, params) of rs_contains(col, needle). A needle of Hangul syllables only is first looked for with
+    SQLite's own instr(): a raw occurrence followed by the end, a character below U+0300 or another syllable is
+    one in norm(text) too (nothing there composes with it), so the Python call -- slow on long texts -- is left
+    for the other rows."""
+    if needle and all("가" <= c <= "힣" for c in needle):
+        nxt = f"coalesce(unicode(substr({col}, instr({col}, ?) + {len(needle)}, 1)), 0)"
+        # substr() stops at a NUL that instr() reads past: such a text takes the slow path
+        return (f"CASE WHEN instr({col}, ?) > 0 AND instr({col}, char(0)) = 0 "
+                f"AND ({nxt} < 768 OR {nxt} BETWEEN 44032 AND 55203) THEN 1 "
+                f"ELSE {CONTAINS_FN}({col}, ?) END"), [needle] * 4
+    return f"{CONTAINS_FN}({col}, ?)", [needle]
+
+
 def sql_parts(q: Query, content_table: str, fts_table: str = "", *, text_col: str = "message"):
     """(from_sql, where_list, params) selecting exactly the rows that match `q`.
 
@@ -478,19 +494,22 @@ def sql_parts(q: Query, content_table: str, fts_table: str = "", *, text_col: st
         params.append(q.fts)
     else:
         frm = f"{content_table} {t}"
-    for needle in list(q.verify) + list(q.weak):
-        where.append(f"{CONTAINS_FN}({t}.{text_col}, ?)")
-        params.append(needle)
+    col = text_col if "(" in text_col else f"{t}.{text_col}"       # a column of t, or an expression over t
+
+    def has(needle):
+        sql, ps = _contains_sql(col, needle)
+        params.extend(ps)
+        return sql
+
+    where += [has(needle) for needle in list(q.verify) + list(q.weak)]
     if q.alt:
         ors = []
         for expr, needles in q.alt:
+            params.append(expr)
             ors.append(" AND ".join([f"{t}.id IN (SELECT rowid FROM {fts_table} WHERE {fts_table} MATCH ?)"]
-                                    + [f"{CONTAINS_FN}({t}.{text_col}, ?)"] * len(needles)))
-            params += [expr, *needles]
+                                    + [has(needle) for needle in needles]))
         where.append("(" + " OR ".join(f"({o})" for o in ors) + ")")
-    for needle in q.exclude:
-        where.append(f"NOT {CONTAINS_FN}({t}.{text_col}, ?)")
-        params.append(needle)
+    where += [f"NOT {has(needle)}" for needle in q.exclude]
     if q.exclude_fts:
         where.append(f"{t}.id NOT IN "
                      f"(SELECT rowid FROM {fts_table} WHERE {fts_table} MATCH ?)")

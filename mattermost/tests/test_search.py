@@ -350,6 +350,9 @@ class TestEdges(unittest.TestCase):
             h = search(fx.config_path, "설계서")["rows"][0]           # the name matches; the text stays the message
             self.assertEqual((h["post_id"], h["body_from"], h["text"], h["stored"]),
                              ("pf1", "message", "자료 공유합니다", {}))
+            for q in ("설계", '"설계서_v2"', "pptx", '"자료 공유"'):    # verified terms see the file names too, as the index does
+                self.assertEqual(search(fx.config_path, q)["total"], 1, q)
+            self.assertEqual(search(fx.config_path, "공유 -설계")["total"], 0)
             src.write(ch, {}, {"ff1": L.stored_entry("ff1", "pf1")})  # the pointer arrives in a later run
             self.assertEqual(L.capture(fx, ["mm_archive"]), 0)
             self.assertEqual(rs("index", "--config", fx.config_path, "--source", "mattermost")[0], 0)

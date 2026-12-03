@@ -84,7 +84,8 @@ class SearchDriver:
     sender_help = "substring of the sender name (or an exact user id)"       # what --sender matches here
     cursor_form = ""                 # the shape of a --before/--after cursor, for --help: "<ts_ms>.<post_id>"
     context_col = ""                 # --context shows the neighbours of a hit in this column (a session, a thread)
-    text_col = "message"             # the column a literal (verify) term is checked against, as the n-grams see it
+    text_col = "message"             # what a verified term is checked against, as the n-grams see it: a column
+                                     # of t, or a parenthesised SQL expression over t
     Filters = Filters                # the WHERE parts of --since / --until / --include-deleted; an app subclasses it
     list_flag = ""                   # the --list-... argparse attr, "" when the source has no list mode
     hits_noun = "messages"           # "--before/--after page through <noun> (--mode hits) only"
@@ -227,8 +228,9 @@ class SearchDriver:
             nq = normalize.rewrite(query, expand)
             if nq == canonical:
                 break
-            try:
-                return fts.build_fts_query(nq), typed, nq
+            try:        # the terms the rewrite made keep bridging a space, as the typed ones they came from do
+                made = {t for _, _, t in fts._split_terms(nq)} - {t for _, _, t in fts._split_terms(query)}
+                return fts.build_fts_query(nq, made), typed, nq
             except fts.QueryError:
                 continue
         return typed, None, None
@@ -513,8 +515,8 @@ class SearchDriver:
                 else:
                     res = self.aggregate(con, a, q, flt, tz)
             if a.max_text and (cut := cut_texts(res["rows"], a.max_text)):
-                index.note(f"{cut} row(s) had a text or tools longer than --max-text {a.max_text}: cut there "
-                           f"(cut: true); --max-text 0 prints them whole")
+                index.note(f"{cut} text(s) longer than --max-text {a.max_text} were cut there (cut: true); "
+                           f"--max-text 0 prints them whole")
             env = {"source": self.name, "mode": res["mode"], "query": query, "normalized_query": normalized,
                    "relaxed": relaxed, "window": window, "filters": flt.summary(a), "tz": index.tz_label(tz)}
             env.update({k: v for k, v in res.items() if k != "mode"})
@@ -529,13 +531,14 @@ class SearchDriver:
 
 def cut_texts(rows, n):
     """Cut the "text" and "tools" of rows (and of their "context" rows) longer than n characters to n + "…",
-    setting "cut": true on that row; -> how many rows were cut."""
+    setting "cut": true on that row; -> how many texts were cut."""
     cut = 0
     for row in rows:
-        for k in ("text", "tools"):
+        for k in ("text", "tools", "recipients"):
             if isinstance(row.get(k), str) and len(row[k]) > n:
                 row[k], row["cut"] = row[k][:n] + "…", True
-        cut += bool(row.get("cut")) + cut_texts(row["context"] if isinstance(row.get("context"), list) else (), n)
+                cut += 1
+        cut += cut_texts(row["context"] if isinstance(row.get("context"), list) else (), n)
     return cut
 
 

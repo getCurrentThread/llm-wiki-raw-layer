@@ -467,6 +467,9 @@ class MatterSearch(drv.SearchDriver):
     Filters = _Filters
     key_col, container_col, container_src, chunk_gap_s = "post_id", "channel_id", "ch_src", 1800
     context_col = "channel_id"
+    # what _ng() tokenises: the text, plus the file names when the text is not made of them
+    text_col = ("(t.message || CASE WHEN t.files != '' AND t.body_from != 'files' THEN char(10) || "
+                "coalesce((SELECT group_concat(value, ' ') FROM json_each(t.files)), '') ELSE '' END)")
 
     def arguments(self, p):
         p.add_argument("--channel", action="append", default=[], metavar="C",

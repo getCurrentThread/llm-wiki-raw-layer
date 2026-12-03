@@ -273,6 +273,24 @@ class QueryLanguage(unittest.TestCase):
         self.assertEqual(hits(["회의 vc++", "회의 c++"], "회의 -C++"), {"회의 vc++"})
         self.assertEqual((fts.contains("latest", "test"), fts.contains("a test", "test"), fts.contains("x", None)),
                          (0, 1, 0))
+        self.assertEqual(hits(["a * b", "ab"], "*"), {"a * b"})               # a lone star is text, not a prefix
+        from rawlayer.search import driver, normalize
+        self.assertEqual(normalize.relax("회의 *"), "회의")
+        # a NUL before the match: SQLite's substr() stops there, so the native shortcut must not answer
+        self.assertEqual(hits(["\x00회의\u11ab", "\x00회의"], "회의"), {"\x00회의"})
+        # the stem a rewrite made still spans the space its typed term spanned; the same term typed does not
+        d = driver.SearchDriver(None)
+        con = make_db(["송 금을 했다", "송금"])
+        try:
+            self.assertEqual(run_query(con, d.compile("송금을")[0]), {1, 2})
+            self.assertEqual(run_query(con, d.compile("송금")[0]), {2})
+        finally:
+            con.close()
+        self.assertEqual(hits(["a * b", "회의 *", "회의"], "회의 -*"), {"회의"})
+        nfd = unicodedata.normalize("NFD", "회의")
+        # the native shortcut gives way where normalisation changes the text: a trailing jamo joins 의, NFD text composes
+        self.assertEqual(hits(["회의\u11ab", nfd, "회의.", "x회의", "회 의"], "회의"), {nfd, "회의.", "x회의"})
+        self.assertEqual(hits(["공지 회의\u11ab", "공지 " + nfd], "공지 -회의"), {"공지 회의\u11ab"})
         bodies = ["AES-256", "AES-25", "xAES-256", "sha"]
         self.assertEqual(hits(bodies, "AES-25*"), {"AES-256", "AES-25"})      # the star opens a literal term's right edge
         self.assertEqual(hits(bodies, "AES-25"), {"AES-25"})

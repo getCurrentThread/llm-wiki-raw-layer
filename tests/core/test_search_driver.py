@@ -411,7 +411,7 @@ class TestEdges(T.ToyCase):
         for args in (["-회의"], ["-q", "-회의"]):                # argparse reads it as an option: the hint says how
             rc, _out, err = run_search("search", "toy", "--config", cfg, *args)
             self.assertEqual(rc, 2)
-            self.assertIn("after -- (-- -word) or as -q=QUERY / --query=QUERY", err)
+            self.assertIn("cannot start with '-'", err)
         for args in (["--", "-회의"], ["-q=-회의"], ["--query=-회의"]):     # these reach the query compiler
             rc, _out, err = run_search("search", "toy", "--config", cfg, *args)
             self.assertEqual(rc, 2)

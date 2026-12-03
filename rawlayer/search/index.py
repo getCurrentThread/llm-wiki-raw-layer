@@ -879,8 +879,7 @@ def add_search_arguments(p, modes, sender_help="substring of the sender name (or
     p.add_argument("query", nargs="?", default=None, metavar="QUERY",
                    help="search terms: words AND-ed, \"exact phrase\", a OR b, -exclude, prefix*")
     p.add_argument("-q", "--query", dest="query_opt", default=None, metavar="QUERY",
-                   help="the query as an option; one that starts with '-' is given as -q=QUERY or --query=QUERY "
-                        "(-q -x is read as two options), or as QUERY after --")
+                   help="the query as an option")
     p.add_argument("--sender", help=sender_help)
     p.add_argument("--since", metavar="DATE", help="YYYY-MM-DD, YYYY-MM, YYYY, 'YYYY-MM-DD HH:MM' or 3d/12h")
     p.add_argument("--until", metavar="DATE", help="inclusive: 2024-10 ends with the last second of October")
@@ -926,9 +925,10 @@ class Parser(argparse.ArgumentParser):
     """argparse that raises UsageError instead of exiting, so main() owns the exit code."""
 
     def error(self, message):
-        # argparse reads a query that starts with '-' as an option
+        # argparse reads a query that starts with '-' as an option (a mistyped --option keeps its plain message)
         if (message.startswith("unrecognized arguments:")
-                and any(w.startswith("-") for w in message.split(":", 1)[1].split())) \
+                and any(w.startswith("-") and not w.startswith("--") for w in message.split(":", 1)[1].split())) \
                 or message.startswith("argument -q/--query: expected one argument"):
-            message += "; a query that starts with '-' is given after -- (-- -word) or as -q=QUERY / --query=QUERY"
+            message += "; the query is one argument (\"word -other\") and cannot start with '-': put a positive " \
+                       "term first, or quote the term inside it ('\"-word\"') to search for the text itself"
         raise UsageError(message)

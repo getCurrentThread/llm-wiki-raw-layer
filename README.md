@@ -135,8 +135,8 @@ a row is and where its labels come from; AGENTS.md says how to search. How the i
 as a substring, the n-gram rules and why each exists) is `rawlayer/search/fts.py`'s, checked against an independent
 model by a property test in `tests/core/test_fts.py`. A search prints one envelope: the query as given and as run,
 `total`, `rows`, `index{seq, ledger_seq, stale}` and `notes`, plus `page` when browsing; large ids are strings.
-A row's `text` and `tools`, its `context` rows' too, are cut at `--max-text` characters (default 2000; such a row
-says `cut: true` and a note counts them): `--max-text 0` prints them whole.
+A row's `text`, `tools` and `recipients`, its `context` rows' too, are cut at `--max-text` characters (default 2000;
+such a row says `cut: true` and a note counts the cuts): `--max-text 0` prints them whole.
 With `--json` a search that fails prints `{"error", "message", "rc"}`
 there instead, next to its stderr line and exit code, so stdout always parses. Output
 is not masked: whoever uses it applies their own privacy rules (AGENTS.md).

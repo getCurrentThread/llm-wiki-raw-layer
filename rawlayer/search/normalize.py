@@ -18,7 +18,8 @@ cutting a particle or an ending off a term only widens what it finds, and nothin
                literally (quoted, one character, punctuation) is dropped, since fts refuses literal terms
                next to OR. None when that changes nothing: one term, or already all OR-ed.
 
-Both return a query whose matches are a superset of the original's."""
+Both return a query whose matches are a superset of the original's (rewrite's when its new terms are compiled
+as fts.build_fts_query's `bridged`: a two-syllable stem must still span the space its typed term spanned)."""
 import itertools
 import math
 
@@ -135,7 +136,8 @@ def relax(query):
     terms, dropped = [], False
     for g in groups:
         for is_phrase, text in g:
-            bare = text[:-1] if not is_phrase and text.endswith("*") else text     # a prefix term is not literal
+            # a prefix term is not literal (a lone "*" is text)
+            bare = text[:-1] if not is_phrase and text.endswith("*") and len(text) > 1 else text
             if is_phrase or fts._loses_characters(bare) or fts.is_weak_term(bare):
                 dropped = True
             elif text not in terms:
