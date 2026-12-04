@@ -5,6 +5,7 @@ import contextlib
 import io
 import itertools
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ from rawlayer import management, registry
 from rawlayer.capture import ledger
 from rawlayer.management import BaseCommand
 from rawlayer.management.commands import capture
+from rawlayer.management.commands import check as check_command
 from rawlayer.capture import run as capture_run
 from rawlayer.search import index
 from tests.core import toyfix as T
@@ -63,6 +65,26 @@ class TestProject(unittest.TestCase):
             rc, out, err = run("search", "bad", "--json")           # --json: the failure is on stdout too
             self.assertEqual((rc, json.loads(out)["error"]), (1, "error"))
             self.assertIn(json.loads(out)["message"], err)
+
+
+class TestRepository(unittest.TestCase):
+    def test_check_finds_what_a_commit_must_not_carry(self):
+        """a tracked data file, and a tracked line with a live config value (its URL's host too) or the profile path;
+        a value the config.example.json holds, one lowercase word, a number and another profile are not findings."""
+        repo = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-repo-")))
+        files = {".gitignore": "*.jsonl\n", "kept.jsonl": "{}\n", "ok.md": "claude 3 desktop\nC:\\Users\\other\n",
+                 "doc.md": "clean\nat https://Chat.Corp.test/x\nin c:/users/someone/data\n\"C:\\\\Users\\\\Someone\"\n"}
+        for name, text in files.items():
+            (repo / name).write_text(text, encoding="utf-8")
+        for argv in (["init", "-q"], ["add", "-f", "."]):
+            subprocess.run(["git", "-C", str(repo), *argv], check=True, capture_output=True)
+        live = {"impl": "claude", "toy_url": "https://chat.corp.test", "data_root": "C:\\Users\\someone\\d", "toy_n": 3,
+                "toy_mode": "desktop"}
+        found = check_command.repo_problems(repo, {"toy": (live, {"impl": "claude"})}, Path("C:\\Users\\someone"))
+        self.assertEqual(found, [("doc.md", 2, "a value of toy's config (toy_url)"),
+                                 ("doc.md", 3, "the owner's profile folder"), ("doc.md", 4, "the owner's profile folder"),
+                                 ("kept.jsonl", 0, "a file .gitignore names")])
+        self.assertIsNone(check_command.repo_problems(repo / "nowhere", {}, repo))
 
 
 class TestOwnership(T.ToyCase):

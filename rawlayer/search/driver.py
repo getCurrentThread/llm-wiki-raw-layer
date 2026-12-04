@@ -542,6 +542,9 @@ class SearchDriver:
                 else:
                     res = self.aggregate(con, a, q, flt, tz)
             shown = len(res["rows"])
+            if not res["total"]:
+                index.note(f"nothing matched: not proof of absence (index seq {fresh['seq']} of ledger seq "
+                           f"{fresh['ledger_seq']}) -- widen the terms or drop a filter before concluding")
             folded = a.dedup and dedup(res["rows"])     # the whole texts: two that differ past --max-text differ
             if a.max_text and (cut := cut_texts(res["rows"], a.max_text)):
                 index.note(f"{cut} text(s) longer than --max-text {a.max_text} were cut there (cut: true); "

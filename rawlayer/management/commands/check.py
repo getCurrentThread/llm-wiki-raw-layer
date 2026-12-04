@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
 import argparse
+import json
 import os
+import re
+import subprocess
 import sys
 import traceback
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ... import conf, registry, schedule
 from ..base import BaseCommand, default_config
@@ -44,6 +48,59 @@ def fire_minutes(s):
     """The minutes of the day (0..1439) at which schedule `s` starts its task."""
     h, m = map(int, s.start.split(":"))
     return {(h * 60 + m + k * s.every_hours * 60) % 1440 for k in range(24 // s.every_hours or 1)}
+
+
+def _tracked(project, *args):
+    """git ls-files of `project` ("/"-separated paths); None when it is not a git work tree or git is absent."""
+    try:
+        p = subprocess.run(["git", "--no-optional-locks", "-c", "safe.directory=*", "-C", os.fspath(project),
+                            "ls-files", "-z", *args], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout.decode("utf-8", "replace").split("\0")[:-1] if p.returncode == 0 else None
+
+
+def _leaves(value, key=""):
+    """(key, string) of every string in a JSON value, each under the key that holds it."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from _leaves(v, k)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _leaves(v, key)
+    elif isinstance(value, str):
+        yield key, value
+
+
+def repo_problems(project, configs, home):
+    """What a commit must not carry: sorted (path, line, what) for a tracked file .gitignore names (data; line 0),
+    and for a tracked line that holds the owner's profile folder `home` or a value of a live config. `configs` is
+    {app: (config, example)}: a value counts when it has six characters or more, is not a path, is not a value of
+    the app's config.example.json and is not one lowercase word (an option's choice, not an identifier); of a URL
+    the host counts too. A value itself is never returned. None when `project` is not a git work tree."""
+    files = _tracked(project)
+    if files is None:
+        return None
+
+    def norm(s):                        # one spelling of a path: case, both separators, a JSON-escaped backslash
+        return s.lower().replace("\\\\", "/").replace("\\", "/")
+    needles = {norm(os.fspath(home)): "the owner's profile folder"}
+    for app, (cfg, example) in configs.items():
+        public = {v for _k, v in _leaves(example)}
+        for key, v in _leaves(cfg):
+            for s in (v, urlsplit(v).hostname if "://" in v else None):
+                if s and len(s) >= 6 and s not in public and not os.path.isabs(s) and not re.fullmatch("[a-z_-]+", s):
+                    needles.setdefault(norm(s), f"a value of {app}'s config ({key})")
+    out = {(f, 0, "a file .gitignore names") for f in _tracked(project, "-ci", "--exclude-standard") or []}
+    for f in files:
+        try:
+            text = Path(project, f).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue                    # a binary file, or one deleted from the work tree
+        for n, line in enumerate(text.splitlines(), 1):
+            line = norm(line)
+            out |= {(f, n, what) for s, what in needles.items() if s in line}
+    return sorted(out)
 
 
 class Check:
@@ -93,6 +150,22 @@ class Check:
                 if same:
                     self.note(f"schedule: {a1} and {a2} start at the same minute "
                               f"({', '.join(f'{m // 60:02d}:{m % 60:02d}' for m in same)})")
+
+    def repository(self, apps):
+        """Nothing of the data parent in the repository: no tracked data file, and in no tracked file a value of a
+        live config or the owner's profile path (repo_problems). Silent outside a git work tree."""
+        configs = {}
+        for app in apps:
+            try:
+                configs[app] = tuple(json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+                                     for p in (Path(default_config(app)), Path(conf.PROJECT_DIR, app, "config.example.json")))
+            except (OSError, ValueError):
+                continue                # an unreadable config is check <app>'s to report
+        found = repo_problems(conf.PROJECT_DIR, configs, conf.settings().HOME_DIR)
+        for path, line, what in found or ():
+            self.error(f"repository: {path}:{line} holds {what}" if line else f"repository: {path} is tracked: {what}")
+        if found == []:
+            print("repository: no data file, live config value or profile path is tracked")
 
     def settings(self):
         st = conf.settings()
@@ -165,7 +238,8 @@ class Check:
 
 class Command(BaseCommand):
     help = ("the apps keep the app contract and keep clear of each other (origins, source keys, options, state "
-            "tables, task names); with <app>: that app, its "
+            "tables, task names), and the repository tracks no data file, live config value or profile path; "
+            "with <app>: that app, its "
             "config, and the ledger against the folded state")
     args = "[<app>] [--config CFG] [--rebuild-state] [--traceback]"
 
@@ -210,6 +284,7 @@ class Command(BaseCommand):
                 c.together(apps)
             else:
                 print("apps: not checked together while one does not load")
+            c.repository(apps)
         rc = c.rc()
         print(f"check: {'ok' if rc == 0 else 'problems'} errors={c.errors} refused={c.refused}")
         return rc

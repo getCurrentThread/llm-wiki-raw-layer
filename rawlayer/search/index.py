@@ -656,7 +656,7 @@ def freshness(data_root, meta):
 def open_search(data_root, spec):
     """(read-only connection with rs_contains registered and sqlite3.Row rows, meta, freshness)."""
     path = index_path(data_root, spec)
-    hint = f"run: python -s -B manage.py capture {spec.name}"
+    hint = f"when the owner asks, run: python -s -B manage.py capture {spec.name}"
     if not path.exists():
         raise UsageError(f"no {spec.name} index yet -- {hint}")
     con = open_ro(path)
@@ -685,8 +685,8 @@ def warn_if_stale(spec, fresh):
         return
     seq, led = fresh["seq"], fresh["ledger_seq"]
     what = "is behind" if seq is not None and seq < led else "does not match"
-    note(f"the {spec.name} index {what} the ledger (index seq {seq}, ledger seq {led}); results may miss or "
-         f"misstate the newest captures -- run: python -s -B manage.py capture {spec.name}")
+    note(f"the {spec.name} index {what} the ledger (index seq {seq}, ledger seq {led}): the newest captures may be "
+         f"missing or misstated here -- say so; capture runs only when the owner asks")
 
 
 # ------------------------------------------------------------------------------------------------ time
