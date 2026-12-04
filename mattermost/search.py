@@ -2,11 +2,11 @@
 """Mattermost raw search: the index <data_root>/index/mattermost.sqlite and the `manage.py search mattermost` command.
 
   python -s -B manage.py search mattermost --config CFG "배포 일정"
-  python -s -B manage.py search mattermost --config CFG 재연결 --channel 개발 --since 2024-10 --context 3
-  python -s -B manage.py search mattermost --config CFG 면접 --mode timeline     (also count / senders / channels)
+  python -s -B manage.py search mattermost --config CFG 재연결 --in 개발 --since 2024-10 --context 3
+  python -s -B manage.py search mattermost --config CFG 면접 --mode timeline     (also count / senders / places)
   python -s -B manage.py search mattermost --config CFG --thread <post_id>        (the root and every reply, in order)
-  python -s -B manage.py search mattermost --config CFG --channel 개발 --since 2024-10-03 --until 2024-10-03   (browse)
-  python -s -B manage.py search mattermost --config CFG --list-channels
+  python -s -B manage.py search mattermost --config CFG --in 개발 --since 2024-10-03 --until 2024-10-03   (browse)
+  python -s -B manage.py search mattermost --config CFG --list
 
 WHAT IS INDEXED (extractor "matter-2")
 --------------------------------------
@@ -455,13 +455,12 @@ class MatterSearch(drv.SearchDriver):
     sort_cols = ("ts_ms", "post_id")
     group_modes = {"senders": drv.Group("t.user_id", "user_id", "users", "username",
                                         extra=(("name", "name"), ("nickname", "nickname")), fallback=(None, "?")),
-                   "channels": drv.Group("t.channel_id", "channel_id", "channels", "label",
+                   "places": drv.Group("t.channel_id", "channel_id", "channels", "label",
                                          extra=(("team", "team"),), fallback=(None, "?"))}
     cursor_form = "<ts_ms>.<post_id>"
-    list_flag = "list_channels"
+    place_flag, list_flag = "channel", "list_channels"
     hits_noun = "posts"
-    browse_hint = ("give a query, or --channel / --team / --sender / --since / --until to browse, "
-                   "or --thread / --list-channels")
+    browse_hint = "give a query, or --in / --team / --sender / --since / --until to browse, or --thread / --list"
     Filters = _Filters
     key_col, container_col, container_src, chunk_gap_s = "post_id", "channel_id", "ch_src", 1800
     context_col = "channel_id"
@@ -470,16 +469,10 @@ class MatterSearch(drv.SearchDriver):
                 "coalesce((SELECT group_concat(value, ' ') FROM json_each(t.files)), '') ELSE '' END)")
 
     def arguments(self, p):
-        p.add_argument("--channel", action="append", default=[], metavar="C",
-                       help="substring of the channel label or URL name, or an exact channel id (repeat for several)")
         p.add_argument("--team", help="substring of the team name")
         p.add_argument("--include-system", action="store_true",
                        help="also show system posts (joins, leaves, header changes; hidden by default)")
-        p.add_argument("--thread", metavar="POST_ID",
-                       help="the whole thread containing this post: the root, then every reply in time order "
-                            "(query and selection filters do not apply)")
-        p.add_argument("--list-channels", action="store_true",
-                       help="channels by post count (with --channel / --team: matching ones)")
+        p.add_argument("--thread", metavar="ID", help=drv.THREAD_HELP)
 
     def chunk_units(self, con, container):
         rows = con.execute("SELECT post_id, ts, team, channel, sender, user_id, message FROM matter WHERE channel_id=? "
@@ -489,7 +482,7 @@ class MatterSearch(drv.SearchDriver):
 
     def check_args(self, a):
         if a.thread is not None and a.list_channels:
-            raise UsageError("give --thread or --list-channels, not both")
+            raise UsageError("give --thread or --list, not both")
         if a.thread is not None and not a.thread.strip():
             raise UsageError("--thread needs a post id")
         return "thread" if a.thread is not None else None

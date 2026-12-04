@@ -16,6 +16,7 @@ from rawlayer.capture import ledger
 from rawlayer.management import BaseCommand
 from rawlayer.management.commands import capture
 from rawlayer.management.commands import check as check_command
+from rawlayer.management.commands import search as search_command
 from rawlayer.capture import run as capture_run
 from rawlayer.search import index
 from tests.core import toyfix as T
@@ -53,6 +54,33 @@ class TestProject(unittest.TestCase):
             self.assertIsNone(registry.selected())
             rc, out, _err = run("collect", "a1")            # collect sends data out: no wiki declaration, no work
             self.assertEqual((rc, out, run("collect", "a1", "--config", "x.json", "--prune")[0]), (2, "", 2))
+
+    def test_search_help_without_an_app_is_search_alls(self):
+        """`search --help` names no app: the answer is `search all`'s help (what every app takes), not a refusal, and
+        the refusal of a search that names none says `all` -- agents that met the refusal asked two apps for their
+        help, then searched the six apps one by one. A command without `all` is refused as before."""
+        with Project({"a1": app_files("a1"), "a2": app_files("a2")}):
+            for flag in ("-h", "--help"):
+                with self.subTest(flag=flag), mock.patch.object(search_command, "search_all", return_value=0) as every:
+                    self.assertEqual(run("search", flag)[0], 0)
+                    every.assert_called_once_with(["a1", "a2"], [flag])
+            rc, _out, err = run("search", "회의")
+            self.assertTrue(rc == 2 and "all: every app" in err, err)
+            rc, _out, err = run("capture", "--help")
+            self.assertTrue(rc == 2 and "all:" not in err, err)
+
+    def test_help_carries_the_page_of_search(self):
+        """`manage.py help`, `--help`, `-h` and `help search` end with `search all`'s help page (every app's options),
+        so the first help an agent asks for is the last; a bare `manage.py`, an unknown command and the help of a
+        command without `all` do not start it."""
+        with Project({"a1": app_files("a1"), "a2": app_files("a2")}), \
+                mock.patch.object(search_command, "search_all", return_value=0) as every:
+            for argv in (("help",), ("--help",), ("-h",), ("help", "search")):
+                self.assertEqual(run(*argv)[0], 0)
+            self.assertEqual(every.call_args_list, [mock.call(["a1", "a2"], ["--help"])] * 4)
+            every.reset_mock()
+            self.assertEqual((run()[0], run("help", "capture")[0], run("help", "nope")[0]), (2, 0, 2))
+            every.assert_not_called()
 
     def test_app_contract_and_load_refusals(self):
         files = {"named": app_files("other"), "bad": app_files("bad", extra={"origins.py": "import not_a_module_anywhere\n"})}

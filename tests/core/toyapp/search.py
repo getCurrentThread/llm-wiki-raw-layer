@@ -119,7 +119,6 @@ class ToySearch(drv.SearchDriver):
     name, table, fts_table = NAME, "item", "item_fts"
     sort_cols = ("ts", "ts_ms", "id")
     group_modes = {"origins": drv.Group("t.origin", "origin")}
-    cursor_form = "<ts>.<ts_ms>.<id>"
     context_col = "origin"
     fields = ("date", "origin", "text", "deleted")
     Filters = ToyFilters

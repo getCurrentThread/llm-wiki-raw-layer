@@ -1,8 +1,8 @@
 # llm-wiki-raw-layer (raw ledgers)
 
 Checkout: `{{PROJECT}}`. The owner's private conversations and documents (apps: {{APPS}}), captured into
-append-only ledgers that `{{RUN}} search <app>` searches from any folder; a command's `--help` is its
-documentation. Inside the checkout, its `AGENTS.md` holds the rules.
+append-only ledgers that `{{RUN}} search all` (or `search <app>`) searches from any folder; `search --help` is the
+one page of every app's options. Inside the checkout, its `AGENTS.md` holds the rules.
 
 - Run `capture`, `collect`, `embed`, `schedule` or an `admin.py` only when the owner asks. `collect` sends private
   data out of the raw layer (to the wiki vault, whose ingest sends it to an LLM), and `collect --prune` deletes: only

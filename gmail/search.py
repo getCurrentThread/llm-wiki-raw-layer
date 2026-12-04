@@ -103,14 +103,12 @@ SPEC = GmailIndex()
 
 class Filters(drv.Filters):
     def __init__(self, a, tz):
-        a.include_deleted = a.include_deleted or a.include_removed
         super().__init__(a, tz)
-        self.selector |= bool(a.label or a.from_address or a.thread)
-        for value in (a.sender, a.from_address):
-            if value:
-                sql, params = index.like("t.sender", value)
-                self.where.append(sql)
-                self.params += params
+        self.selector |= bool(a.label or a.thread)
+        if a.sender:
+            sql, params = index.like("t.sender", a.sender)
+            self.where.append(sql)
+            self.params += params
         if a.thread:
             self.where.append("t.thread_id=?")
             self.params.append(a.thread)
@@ -120,8 +118,7 @@ class Filters(drv.Filters):
             self.params += [value] + params
 
     def summary(self, a):
-        return {**super().summary(a), "label": a.label, "from": a.from_address,
-                "thread": a.thread, "include_removed": a.include_removed}
+        return {**super().summary(a), "label": a.label, "thread": a.thread}
 
 
 # Where a reply's quoted history or the signature starts: the rest of the body is not this mail's own text.
@@ -144,17 +141,13 @@ class GmailSearch(drv.SearchDriver):
     fields = ("date", "subject", "sender", "recipients", "attachments", "text", "thread_id", "deleted")
     sort_cols = ("ts_ms", "msg_id")
     group_modes = {"senders": drv.Group("t.sender", "id"),
-                   "labels": drv.Group("m.label_id", "id", "labels", "name", "label_id", keep_empty=True),
-                   "threads": drv.Group("t.thread_id", "id")}
-    cursor_form = "ts_ms.hex_id"
-    hits_noun, browse_hint, Filters = "messages", "give a query or --label/--from/--thread/--since/--until", Filters
+                   "places": drv.Group("m.label_id", "id", "labels", "name", "label_id", keep_empty=True)}
+    place_flag = "label"
+    hits_noun, browse_hint, Filters = "messages", "give a query or --in/--sender/--thread/--since/--until", Filters
     key_col, container_col, container_src, context_col = "key", "msg_id", "states", "thread_id"
 
     def arguments(self, p):
-        p.add_argument("--label", action="append", default=[])
-        p.add_argument("--from", dest="from_address")
-        p.add_argument("--thread")
-        p.add_argument("--include-removed", action="store_true")
+        p.add_argument("--thread", metavar="ID", help="only the mails of this thread (a hit's thread_id)")
 
     def chunk_units(self, con, container):
         r = con.execute("SELECT key, ts, subject, sender, body_text, attachments FROM msgs WHERE msg_id=? AND deleted=0",
@@ -179,13 +172,13 @@ class GmailSearch(drv.SearchDriver):
             "date": index.fmt_ts(r["ts"], tz), "cursor": self.cursor(r)}
 
     def aggregate(self, con, a, q, flt, tz):
-        if a.mode != "labels":
+        if a.mode != "places":
             return super().aggregate(con, a, q, flt, tz)
         body, params = self.body(q, flt)
         total = con.execute(f"SELECT count(*) {body}", params).fetchone()[0]
         body = body.replace(" WHERE ", " JOIN membership m ON m.msg_id=t.msg_id WHERE ", 1)
         rows = con.execute(f"SELECT m.label_id AS gid,count(*) AS n,min(t.ts) AS f,max(t.ts) AS l {body} GROUP BY gid ORDER BY n DESC,gid LIMIT ?", params + [a.limit]).fetchall()
-        return {"mode": "labels", "total": total, "rows": [self.group_row(con, r, "labels", tz) for r in rows]}
+        return {"mode": "places", "total": total, "rows": [self.group_row(con, r, "places", tz) for r in rows]}
 
 
 DRIVER = GmailSearch(SPEC)

@@ -63,8 +63,12 @@ class Filters:
                 "include_deleted": bool(a.include_deleted)}
 
 
+THREAD_HELP = ("the whole thread containing this message: the root, then every reply in time order (query and "
+               "selection filters do not apply)")        # --thread of the sources whose messages form threads
+
+
 class Group(NamedTuple):
-    """One aggregate mode (--mode senders / rooms / ...): what its rows group by, and how a group is named."""
+    """One aggregate mode (--mode senders / places / ...): what its rows group by, and how a group is named."""
     col: str                         # the grouping column of the hits query, e.g. "t.author_id"
     key: str                         # the group's id field in a JSON row, e.g. "author_id"
     table: str = ""                  # the table that names a group ("" = the id is its own label)
@@ -83,13 +87,14 @@ class SearchDriver:
     sort_cols = ()                   # the keyset sort key, outermost first; the cursor joins a row's values
     group_modes = {}                 # mode -> Group; the aggregate modes of --mode, after hits / count / timeline
     sender_help = "substring of the sender name (or an exact user id)"       # what --sender matches here
-    cursor_form = ""                 # the shape of a --before/--after cursor, for --help: "<ts_ms>.<post_id>"
     context_col = ""                 # --context shows the neighbours of a hit in this column (a session, a thread)
     fields = ()                      # the keys of a hit row that the JSON shows without --fields (compact_rows)
     text_col = "message"             # what a verified term is checked against, as the n-grams see it: a column
                                      # of t, or a parenthesised SQL expression over t
     Filters = Filters                # the WHERE parts of --since / --until / --include-deleted; an app subclasses it
-    list_flag = ""                   # the --list-... argparse attr, "" when the source has no list mode
+    place_flag = ""                  # the argparse attr of --in, the source's place filter: its rooms, channels, labels,
+                                     # pages or projects under one name in every app ("" when it has none)
+    list_flag = ""                   # the argparse attr of --list, "" when the source has no list mode
     hits_noun = "messages"           # "--before/--after page through <noun> (--mode hits) only"
     browse_hint = ""                 # the usage error when neither a query nor a selector is given
     # dense retrieval (dense.py); a source without container_col has no embeddings and --hybrid falls back
@@ -109,15 +114,26 @@ class SearchDriver:
 
     # ---- arguments and validation
     def add_arguments(self, p):
-        """The search subcommand's arguments: the shared ones, the source's own (arguments()), then the cursors."""
+        """The search subcommand's arguments: the shared ones, the place filter and the list (one name and one help
+        text in every source), the source's own (arguments()), then the cursors."""
         index.add_search_arguments(p, self.modes, sender_help=self.sender_help)
+        if self.place_flag:
+            if "places" not in self.group_modes:         # one name in every app: `search all --mode places`
+                raise registry.RegistryError(f"{self.name}: a source with --in counts by it as --mode places")
+            p.add_argument("--in", dest=self.place_flag, action="append", default=[], metavar="NAME",
+                           help="only the rooms, channels, labels, pages or projects whose name holds this, or the one "
+                                "with this exact id (repeat for several)")
+        if self.list_flag:
+            p.add_argument("--list", dest=self.list_flag, action="store_true",
+                           help="the rooms, channels, pages or sessions by message count, most first (with --in: the "
+                                "matching ones)")
         self.arguments(p)
         p.add_argument("--before", metavar="CURSOR",
-                       help=f"browse: the page older than this cursor ({self.cursor_form}, printed with each page)")
+                       help="browse: the page older than this cursor (a cursor is printed with each page)")
         p.add_argument("--after", metavar="CURSOR", help="browse: the page newer than this cursor")
 
     def arguments(self, p):
-        """The source's own flags (its label filters, list and extra modes)."""
+        """The source's own flags (its other filters and extra modes)."""
 
     def check_args(self, a):
         """The app's own incompatibilities (UsageError) and its extra dispatch mode: None, or a name
@@ -163,7 +179,7 @@ class SearchDriver:
         raise NotImplementedError
 
     def group_row(self, con, r, mode, tz):
-        """One --mode senders/rooms(channels) row of a (gid, n, first, last) group, named from its Group's table."""
+        """One --mode senders/places row of a (gid, n, first, last) group, named from its Group's table."""
         g, gid = self.group_modes[mode], r["gid"]
         found = con.execute(f"SELECT {', '.join([g.label, *(c for _, c in g.extra)])} FROM {g.table} "
                             f"WHERE {g.id_col or g.key}=?", (gid,)).fetchone() if g.table else None
@@ -176,7 +192,7 @@ class SearchDriver:
                 **index.day_span(r["f"], r["l"], tz)}
 
     def list_all(self, con, a, tz):
-        """The --list-... mode."""
+        """The --list mode."""
         raise NotImplementedError
 
     def extra_result(self, con, a, extra, query, tz):

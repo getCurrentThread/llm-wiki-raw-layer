@@ -268,16 +268,14 @@ class NotionSearch(drv.SearchDriver):
     fields = ("date", "page_title", "page_id", "kind", "sender", "text", "deleted")
     sort_cols = ("ts_ms", "key")
     group_modes = {"senders": drv.Group("t.user_id", "user_id", "users", "name"),
-                   "pages": drv.Group("t.page_id", "page_id", "pages", "title")}
-    cursor_form = "ts_ms.nt:key"
-    list_flag = "list_pages"
-    hits_noun, browse_hint, Filters = "rows", "give a query or --page/--sender/--since/--until", Filters
+                   "places": drv.Group("t.page_id", "page_id", "pages", "title")}
+    place_flag, list_flag = "page", "list_pages"
+    hits_noun, browse_hint, Filters = "rows", "give a query or --in/--sender/--since/--until", Filters
     key_col, container_col, container_src = "key", "page_id", "page_src"
 
     def arguments(self, p):
-        p.add_argument("--page", action="append", default=[])
-        p.add_argument("--page-text", metavar="PAGE_ID")
-        p.add_argument("--list-pages", action="store_true")
+        p.add_argument("--page-text", metavar="PAGE_ID",
+                       help="the whole page with this id, in order (query and selection filters do not apply)")
 
     def chunk_units(self, con, container):
         rows = con.execute("SELECT key, ts, message, btype FROM nrows WHERE page_id=? AND deleted=0 AND message!='' "
@@ -289,7 +287,7 @@ class NotionSearch(drv.SearchDriver):
     def check_args(self, a):
         if a.page_text is not None:
             if a.list_pages or nt_id(a.page_text) is None:
-                raise index.UsageError("--page-text needs a UUID and cannot be combined with --list-pages")
+                raise index.UsageError("--page-text needs a UUID and cannot be combined with --list")
             return "page-text"
 
     def parse_cursor(self, value, flag, before=True):

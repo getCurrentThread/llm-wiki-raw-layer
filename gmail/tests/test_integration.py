@@ -46,7 +46,7 @@ class IntegrationTests(unittest.TestCase):
         sync(self.fx.root, self.imap.client())
         self.build()
         self.assertEqual(self.query("deployment")["total"], 0)
-        self.assertEqual(self.query("deployment", "--include-removed")["total"], 2)
+        self.assertEqual(self.query("deployment", "--include-deleted")["total"], 2)
         incremental = self.snapshot()
         index.update(self.fx.data_root, SPEC, rebuild=True)
         self.assertEqual(incremental, self.snapshot())

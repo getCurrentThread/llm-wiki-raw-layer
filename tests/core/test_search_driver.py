@@ -411,24 +411,78 @@ class TestOutputForms(unittest.TestCase):
         with self.assertRaises(index.UsageError):
             index.load_data_root(None)
 
-    def test_search_all_help_is_the_first_apps(self):
-        """For -h or --help at any place among `search all`'s arguments and any exit code of the first app's help: only
-        that app is asked, for --help; the answer is what `all` takes (--max-text too) and that app's help text, never
-        an envelope; the exit code is that help's (f7097d5)."""
+    def test_the_place_filter_and_the_list_have_one_name(self):
+        """--in and --list are the driver's, stored under the attribute a source names (its rooms, channels, pages,
+        ...): every app's help prints the same two entries and `search all --in X` reaches each app; a source that
+        names none (the toy) does not take them. Six apps had five names for the filter and four for the list. The
+        mode that counts by place is `places` in each of them too (`search all --mode places`): a source with --in
+        and no such mode does not load."""
+        class Rooms(drv.SearchDriver):
+            place_flag, list_flag, group_modes = "room", "list_rooms", {"places": drv.Group("t.room", "room")}
+
+        class Unnamed(drv.SearchDriver):
+            place_flag, group_modes = "room", {"rooms": drv.Group("t.room", "room")}
+        p, q = index.Parser(prog="x"), index.Parser(prog="x")
+        with self.assertRaises(drv.registry.RegistryError):
+            Unnamed(None).add_arguments(index.Parser(prog="x"))
+        Rooms(None).add_arguments(p)
+        self.assertEqual(p.parse_args(["--mode", "places"]).mode, "places")
+        a = p.parse_args(["--in", "a", "--in", "b", "--list"])
+        self.assertEqual((a.room, a.list_rooms, p.parse_args([]).room), (["a", "b"], True, []))
+        D.add_arguments(q)
+        self.assertFalse({"--in", "--list"} & set(q._option_string_actions))
+        with self.assertRaises(index.UsageError):
+            q.parse_args(["--list"])
+
+    def test_search_all_help_is_one_page_for_every_app(self):
+        """For -h or --help at any place among `search all`'s arguments: every app is asked for its --help, once; the
+        answer is what `all` takes (--max-text too) and where to start, then the query, an entry only some print (an
+        own filter, or their wording of a shared option) under those apps, the entries every app prints alike once and
+        last, and the output note once -- never an envelope; an app without a help text is named with what it said; the exit
+        code is the first failing help's, else 0 (f7097d5; agents asked `search`, then each app, for the same options)."""
+        def text(app, own, sender="of the sender"):
+            return (f"usage: manage.py search {app} [-h]\n\n{app} search.\n\npositional arguments:\n  QUERY   terms\n\n"
+                    f"options:\n  -h, --help   show this\n  --sender S   substring {sender}\n"
+                    f"  --since DATE YYYY-MM-DD or\n               3d/12h\n{own}\noutput (--json): one object\n")
+        helps = {"app0": text("app0", "  --project P  a project\n", "of the role"),
+                 "app1": text("app1", "  --team T     a team\n"), "app2": text("app2", "  --team T     a team\n"),
+                 "app3": "Traceback"}
+        want = "\n\n".join([
+            "usage: manage.py search <app>|all [QUERY] [options]",
+            "positional arguments:\n  QUERY   terms",
+            "app0:\n  --sender S   substring of the role\n  --project P  a project\n"
+            "app1, app2:\n  --sender S   substring of the sender\n  --team T     a team\n"
+            "every app:\n  -h, --help   show this\n  --since DATE YYYY-MM-DD or\n               3d/12h",
+            "app3:\n  Traceback",
+            "output (--json): one object"])
         for flag, pos, code in itertools.product(("-h", "--help"), (0, 1, 3), (0, 2)):
             argv, asked = ["회의", "--limit", "3"], []
             argv.insert(pos, flag)
 
             def fake_run(cmd, **_kw):
-                asked.append(cmd)
-                return types.SimpleNamespace(stdout="usage: app0 help", returncode=code)
+                asked.append(cmd[-3:])
+                return types.SimpleNamespace(stdout=helps[cmd[-2]], returncode=code if cmd[-2] == "app1" else 0)
             with self.subTest(argv=argv, code=code), mock.patch("subprocess.run", fake_run), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
-                rc = search_cmd.search_all(["app0", "app1"], argv)
-                self.assertEqual((rc, len(asked), asked[0][-3:]), (code, 1, ["search", "app0", "--help"]))
-                text = out.getvalue()
-                self.assertTrue(text.startswith("search all:") and "usage: app0 help" in text and "--max-text" in text)
-                self.assertFalse(text.lstrip().startswith("{"))
+                rc = search_cmd.search_all(list(helps), argv)
+                self.assertEqual((rc, sorted(asked)), (code, [["search", app, "--help"] for app in helps]))
+                page = out.getvalue()
+                self.assertTrue(page.startswith("search all:") and "--max-text" in page and "--mode timeline" in page)
+                self.assertEqual(page[page.index("usage: manage.py search <app>|all"):].strip(), want)
+
+    def test_search_all_timeline_keeps_the_newest_months(self):
+        """`search all --mode timeline`: the apps' months are one series -- by month (the apps in their order within
+        one), the newest --limit rows kept as an app keeps its own, 0 keeping all. Taking turns cut each app's newest
+        months, the ones a "when" question is after."""
+        a = [{"bucket": m, "n": 1} for m in ("2021-11", "2023-05", "2026-12")]
+        b = [{"bucket": m, "n": 2} for m in ("2025-09", "2026-11", "2026-12")]
+        envs = {"a": {"mode": "timeline", "total": 3, "rows": a}, "b": {"mode": "timeline", "total": 6, "rows": b}}
+        want = [("2021-11", "a"), ("2023-05", "a"), ("2025-09", "b"), ("2026-11", "b"), ("2026-12", "a"), ("2026-12", "b")]
+        for limit in (0, 1, 3, 6, 9):
+            with self.subTest(limit=limit):
+                env = search_cmd.merge(copy.deepcopy(envs), limit)
+                self.assertEqual([(r["bucket"], r["app"]) for r in env["rows"]], want[-limit:] if limit else want)
+                self.assertEqual(env["total"], 9)
 
     def test_search_all_merges_the_apps(self):
         """For 0-6 apps each answering an envelope (random rows, totals and dates, some missing or "?"), an error

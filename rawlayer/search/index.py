@@ -880,7 +880,10 @@ def add_search_arguments(p, modes, sender_help="substring of the sender name (or
     p.add_argument("--until", metavar="DATE", help="inclusive: 2024-10 ends with the last second of October")
     p.add_argument("--tz", default=DEFAULT_TZ, help="fixed UTC offset for dates, months and display "
                                                     "(default +09:00)")
-    p.add_argument("--mode", choices=modes, default="hits")
+    p.add_argument("--mode", choices=modes, default="hits",
+                   help="hits: the matching messages (default); count: their number; timeline: their number per month; "
+                        "senders, places (the rooms, channels, labels, pages or projects) and any other: their number "
+                        "per group (a row each with its first and last date, most first)")
     p.add_argument("--context", type=int, default=0, metavar="N", help="N messages before and after each hit")
     p.add_argument("--limit", type=int, default=20, help="rows (default 20); timeline: newest N months")
     p.add_argument("--width", type=int, default=140, help="snippet width in characters (default 140)")

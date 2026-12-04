@@ -103,18 +103,15 @@ class Filters(drv.Filters):
 
     def __init__(self, a, tz):
         super().__init__(a, tz)
-        self.selector |= bool(a.project or a.role)
+        self.selector |= bool(a.project)
         self.like_any(self.where, self.params, "t.project", a.project)
-        if a.role:
-            self.where.append("t.role=?")
-            self.params.append(a.role)
         if a.sender:
             sql, ps = index.like("t.role", a.sender)
             self.where.append(sql)
             self.params += ps
 
     def summary(self, a):
-        return {**super().summary(a), "project": a.project, "role": a.role, "session": a.session}
+        return {**super().summary(a), "project": a.project, "session": a.session}
 
 
 class ClaudeCodeSearch(drv.SearchDriver):
@@ -123,17 +120,14 @@ class ClaudeCodeSearch(drv.SearchDriver):
     sort_cols = ("ts_ms", "sid", "id")       # the row id makes the key unique: history rows can share ts_ms, n, session
     group_modes = {"senders": drv.Group("t.role", "role"),
                    "sessions": drv.Group("t.session_id", "session_id", "sessions", "label"),
-                   "projects": drv.Group("t.project", "project")}
+                   "places": drv.Group("t.project", "project")}
     sender_help, cursor_form = "substring of the role: user, assistant or prompt", "<ts_ms>.<n>.<row>"
-    list_flag = "list_sessions"
-    hits_noun, browse_hint, Filters = "messages", "give a query or --project/--role/--sender/--since/--until", Filters
+    place_flag, list_flag = "project", "list_sessions"
+    hits_noun, browse_hint, Filters = "messages", "give a query or --in/--sender/--since/--until", Filters
     key_col, container_col, context_col, text_col = "key", "session_id", "session_id", "search_text"
 
     def arguments(self, p):
-        p.add_argument("--project", action="append", default=[], help="substring of the working folder")
-        p.add_argument("--role", choices=("user", "assistant", "prompt"))
         p.add_argument("--session", metavar="ID", help="show the whole session, including subagents, in order")
-        p.add_argument("--list-sessions", action="store_true")
 
     def chunk_units(self, con, container):
         rows = con.execute("SELECT * FROM msgs WHERE session_id=? AND held=1 AND (message!='' OR tools!='') "
@@ -146,7 +140,7 @@ class ClaudeCodeSearch(drv.SearchDriver):
     def check_args(self, a):
         if a.session is not None:
             if cc_id(a.session) is None or a.list_sessions:
-                raise index.UsageError("--session needs a valid id and cannot be combined with --list-sessions")
+                raise index.UsageError("--session needs a valid id and cannot be combined with --list")
             return "session"
 
     def parse_cursor(self, value, flag, before=True):
@@ -173,7 +167,7 @@ class ClaudeCodeSearch(drv.SearchDriver):
                            (a.session,)).fetchall()
         if not rows:
             raise index.UsageError("session not in Claude Code index")
-        self.unit_note(a, query, "--session", ("project", "role"))
+        self.unit_note(a, query, "--session", ("project",))
         return {"mode": "session", "session_id": a.session, "total": len(rows),
                 "rows": [self.hit(r, tz, [], a.width) for r in rows]}
 

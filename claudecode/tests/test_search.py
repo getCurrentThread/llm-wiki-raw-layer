@@ -43,7 +43,7 @@ class PropertyTests(unittest.TestCase):
         return fx
 
     def browse(self, fx, *args):
-        rc, out, err = h.run_rawsearch(["claudecode", "--config", fx.config_path, "--json", "--fields", "all", "--project", "synthetic",
+        rc, out, err = h.run_rawsearch(["claudecode", "--config", fx.config_path, "--json", "--fields", "all", "--in", "synthetic",
                                         *args])
         self.assertEqual(rc, 0, err)
         return json.loads(out)

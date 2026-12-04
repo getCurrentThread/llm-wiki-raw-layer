@@ -177,18 +177,15 @@ class DiscordSearch(drv.SearchDriver):
     # Channel disambiguates duplicated parent/thread starter snowflakes for paging.
     sort_cols = ("ts_ms", "sid", "channel_id")
     group_modes = {"senders": drv.Group("t.user_id", "user_id", "users", "name"),
-                   "channels": drv.Group("t.channel_id", "channel_id", "channels", "label")}
-    cursor_form = "ts_ms.snowflake.channel_id"
-    list_flag = "list_channels"
-    hits_noun, browse_hint, Filters = "messages", "give a query or --channel/--guild/--sender/--since/--until", Filters
+                   "places": drv.Group("t.channel_id", "channel_id", "channels", "label")}
+    place_flag, list_flag = "channel", "list_channels"
+    hits_noun, browse_hint, Filters = "messages", "give a query or --in/--guild/--sender/--since/--until", Filters
     key_col, container_col, container_src, chunk_gap_s = "key", "channel_id", "ch_src", 1800
     context_col = "channel_id"
 
     def arguments(self, p):
-        p.add_argument("--channel", action="append", default=[])
-        p.add_argument("--guild")
-        p.add_argument("--thread", metavar="MSG_ID")
-        p.add_argument("--list-channels", action="store_true")
+        p.add_argument("--guild", help="substring of the server (guild) name, or its exact id")
+        p.add_argument("--thread", metavar="ID", help=drv.THREAD_HELP)
 
     def chunk_units(self, con, container):
         rows = con.execute("SELECT key, ts, guild, channel, sender, user_id, message FROM msgs WHERE channel_id=? "
@@ -199,7 +196,7 @@ class DiscordSearch(drv.SearchDriver):
     def check_args(self, a):
         if a.thread is not None:
             if a.list_channels or snowflake_ms(a.thread) is None:
-                raise index.UsageError("--thread needs a snowflake and cannot be combined with --list-channels")
+                raise index.UsageError("--thread needs a snowflake and cannot be combined with --list")
             return "thread"
 
     def parse_cursor(self, value, flag, before=True):

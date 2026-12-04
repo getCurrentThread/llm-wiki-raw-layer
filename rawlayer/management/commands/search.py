@@ -2,6 +2,7 @@
 import argparse
 import itertools
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -14,11 +15,15 @@ _KEPT = ("mode", "total", "normalized_query", "relaxed", "hybrid", "index", "not
 
 def merge(envs, limit=20, sort="rank", dedup=False, fields=None, max_text=0):
     """One envelope from each app's ({app: envelope}): the rows tagged with their app -- by date for --sort
-    newest/oldest (undated rows last), else taking turns (ranks of different indexes do not compare) -- cut to
+    newest/oldest (undated rows last), timeline rows by month (the newest `limit`, as an app keeps its own: taking
+    turns cut each app's newest months), else taking turns (ranks of different indexes do not compare) -- cut to
     `limit`, their texts cut at `max_text` after --dedup compared them whole; the apps' totals added up; each app's
     own total, index, notes or error under "apps"."""
     per = [[dict(r, app=app) for r in env.get("rows", [])] for app, env in envs.items()]
-    if sort == "rank":
+    timeline = any(env.get("mode") == "timeline" for env in envs.values())
+    if timeline:
+        rows = index.clip_buckets(sorted(itertools.chain(*per), key=lambda r: r.get("bucket") or ""), limit)[0]
+    elif sort == "rank":
         rows = [r for turn in itertools.zip_longest(*per) for r in turn if r is not None]
     else:
         rows = list(itertools.chain(*per))
@@ -27,7 +32,8 @@ def merge(envs, limit=20, sort="rank", dedup=False, fields=None, max_text=0):
                       reverse=sort == "newest") + undated
     notes = []
     folded = dedup and driver.dedup(rows)
-    rows = rows[:limit]
+    if not timeline:                    # clip_buckets cut them, and its limit 0 keeps every month
+        rows = rows[:limit]
     if max_text and (cut := driver.cut_texts(rows, max_text)):
         notes.append(f"{cut} text(s) longer than --max-text {max_text} were cut there (cut: true); "
                      f"--max-text 0 prints them whole")
@@ -37,6 +43,43 @@ def merge(envs, limit=20, sort="rank", dedup=False, fields=None, max_text=0):
         driver.keep_fields(rows, set(fields) | {"app"})
     return {"source": "all", "total": sum(e.get("total") or 0 for e in envs.values()), "rows": rows,
             "apps": {app: {k: env[k] for k in _KEPT if k in env} for app, env in envs.items()}, "notes": notes}
+
+
+def _entries(text):
+    """The entries of an argparse help text's options section, each with its wrapped lines; None without one."""
+    _head, found, rest = text.partition("\noptions:\n")
+    if not found:
+        return None
+    out = []
+    for line in rest.split("\n\n")[0].splitlines():
+        if line.startswith("  -"):
+            out.append(line)
+        elif out and line.strip():
+            out[-1] += "\n" + line
+    return out
+
+
+def help_page(helps):
+    """`search --help`: one page from every app's help text ({app: text}) -- the query, then the option entries
+    grouped by the apps that print them alike: what only some print first (an app's own filters, its modes, its
+    wording of a shared option), every app's last -- a reader may cut the page short (head -80 cut the own filters
+    of the apps asked about) -- and the output note once. An app without a help text is named with
+    what it said. Agents asked `search`, then each app in turn, for the same nineteen options."""
+    entries = {app: _entries(text) for app, text in helps.items()}
+    where, groups = {}, {}
+    for app, es in entries.items():
+        for e in es or ():
+            where.setdefault(e, []).append(app)
+    for e, at in where.items():
+        groups.setdefault(tuple(at), []).append(e)
+    every = tuple(app for app, es in entries.items() if es is not None)
+    text = helps[every[0]] if every else ""
+    parts = ["usage: manage.py search <app>|all [QUERY] [options]",
+             "positional arguments:\n" + text.partition("\npositional arguments:\n")[2].split("\n\n")[0],
+             "\n".join(("every app" if at == every else ", ".join(at)) + ":\n" + "\n".join(es)
+                       for at, es in sorted(groups.items(), key=lambda g: len(g[0])))]      # stable: the apps' order
+    parts += [f"{app}:\n  {helps[app].strip() or 'no help text'}" for app, es in entries.items() if es is None]
+    return "\n\n".join(parts + [text.partition("\noptions:\n")[2].partition("\n\n")[2].strip()])
 
 
 def search_all(apps, argv):
@@ -54,17 +97,23 @@ def search_all(apps, argv):
     ap.add_argument("--width", default="140")
     own, rest = ap.parse_known_args(argv)
     project = Path(conf.PROJECT_DIR)
-    if "-h" in argv or "--help" in argv:            # an app's help text is no JSON envelope: show the first app's
-        p = subprocess.run([sys.executable, "-s", "-B", str(project / "manage.py"), "search", apps[0], "--help"],
-                           cwd=project, capture_output=True, encoding="utf-8", errors="replace") if apps else None
+    if "-h" in argv or "--help" in argv:            # no envelope: one page, every app asked for its help text
+        def ask(app):
+            return subprocess.run([sys.executable, "-s", "-B", str(project / "manage.py"), "search", app, "--help"],
+                                  cwd=project, capture_output=True, encoding="utf-8", errors="replace",
+                                  env={**os.environ, "COLUMNS": "150"})      # wide entries: a page of 90 lines, not 129
+        with ThreadPoolExecutor(len(apps) or 1) as pool:
+            got = dict(zip(apps, pool.map(ask, apps)))
         index.setup_stdio()
         print("search all: the same search in every app; it takes --limit, --sort, --fields, --dedup, --max-text,\n"
-              "--format and --width itself, and an app's own filters (--room, --channel, ...) fail in the other apps.\n"
+              "--format and --width itself, and an app's own options (--guild, --team, --session, ...) fail in the other apps.\n"
               "It answers {\"source\": \"all\", \"total\", \"rows\" (each naming its \"app\"), \"apps\" (each app's total,\n"
               "index, notes or error), \"notes\"}. Each app's --config is supplied for you (do not pass it).\n"
-              "The usage below is one app's: %s.\n" % (apps[0] if apps else "none"))
-        print(p.stdout if p else "no apps")
-        return p.returncode if p else 1
+              "Where and when first, then read: search all \"A OR B\" --mode timeline --format lines (hits per app and\n"
+              "month), then search <app> \"A OR B\" --since YYYY-MM --sort newest --format lines.\n"
+              "Below: the query, each app's own options, what every app takes, the output.\n")
+        print(help_page({app: p.stdout for app, p in got.items()}) if apps else "no apps")
+        return next((p.returncode for p in got.values() if p.returncode), 0) if apps else 1
 
     # without --fields each app answers compact (driver.compact_rows), which the merge and --dedup read as well
     # shortcut: --max-text under --width cuts a text that kept no snippet, compact here instead if it matters
@@ -95,7 +144,7 @@ def search_all(apps, argv):
 
 
 class Command(BaseCommand):
-    help = "search the app's index, or every app's with `search all` (manage.py search <app> --help for the options)"
+    help = "search the app's index, or every app's with `search all` (every app's options: the page below, also manage.py search --help)"
     args = "[QUERY] [options] [--config CFG]"
     app = "required"
     config = True

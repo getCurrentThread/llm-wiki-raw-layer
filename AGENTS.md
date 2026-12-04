@@ -1,8 +1,8 @@
 # AGENTS.md — llm-wiki-raw-layer
 
 The owner's private conversations and documents, captured into append-only ledgers that
-`python -s -B manage.py search <app>` searches. `manage.py --help` lists the commands and each command's `--help`
-is its documentation. Data lives outside the repository.
+`python -s -B manage.py search all` (or `search <app>`) searches. `manage.py --help` lists the commands and each
+command's `--help` is its documentation. Data lives outside the repository.
 
 - A change is done when `python -s -B manage.py test` and `python -s -B manage.py check` pass.
 - Run `capture`, `collect`, `embed`, `schedule` or an `admin.py` only when the owner asks.

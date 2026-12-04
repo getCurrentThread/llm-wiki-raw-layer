@@ -675,7 +675,7 @@ def _chat_id(value):
 def resolve_room(fragment):
     """--room <title fragment> -> the one chat id whose indexed room title matches: read-only, straight from
     the search index (located and opened exactly as kakaotalk search does; only data_root is read from the
-    config), with search's own --room title semantics (a case-insensitive LIKE substring, wildcards
+    config), with the title semantics of search's --in (a case-insensitive LIKE substring, wildcards
     escaped). Zero matches refuse room_not_found; several refuse ambiguous_room_title with the count only."""
     import sqlite3
 

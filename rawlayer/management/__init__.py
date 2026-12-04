@@ -66,6 +66,20 @@ def usage(topic=None):
     return "\n".join(lines)
 
 
+def _pages(names):
+    """After a help text: the whole help page of each of these commands that takes `all` (search: every app's
+    options), so the first help asked for says it all."""
+    core = core_commands()
+    for name in names:
+        try:
+            cmd = load(core[name])
+        except Exception:  # noqa: BLE001 -- a help listing never fails on one command
+            continue
+        if getattr(cmd, "all_apps", False):
+            print(flush=True)
+            cmd.run_all(["--help"])
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if not argv or argv[0] in ("-h", "--help", "help"):
@@ -74,8 +88,11 @@ def main(argv=None):
             if text is None:
                 return _err(f"unknown command {argv[1]!r} (manage.py help)")
             print(text)
+            _pages([argv[1]])
             return 0
         print(usage())
+        if argv:                            # asked for help: a bare manage.py is a usage error
+            _pages(core_commands())
         return 0 if argv else 2
     name, rest = argv[0], argv[1:]
     apps = registry.discover()
@@ -97,8 +114,11 @@ def main(argv=None):
         elif len(apps) == 1 and cmd.app == "required":
             app = apps[0]
         elif cmd.app == "required":
-            return _err(f"{name}: name the app: manage.py {name} <app> ...  (apps: {', '.join(apps) or 'none'})",
-                        argv=rest)
+            every = getattr(cmd, "all_apps", False)
+            if every and ("-h" in rest or "--help" in rest):    # `search --help`: what every app takes
+                return cmd.run_all(rest)
+            return _err(f"{name}: name the app: manage.py {name} <app> ...  (apps: {', '.join(apps) or 'none'}"
+                        f"{'; all: every app' if every else ''})", argv=rest)
     if app is not None:
         try:
             registry.select(app)

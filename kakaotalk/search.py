@@ -2,11 +2,11 @@
 """KakaoTalk raw search: the index <data_root>/index/kakaotalk.sqlite and the `manage.py search kakaotalk` command.
 
   python -s -B manage.py search kakaotalk --config CFG "송금 계좌"
-  python -s -B manage.py search kakaotalk --config CFG 회의 --room 스터디 --since 2024-10 --context 3
-  python -s -B manage.py search kakaotalk --config CFG 면접 --mode timeline        (also count / senders / rooms)
-  python -s -B manage.py search kakaotalk --config CFG --room 스터디                (browse: newest page first)
-  python -s -B manage.py search kakaotalk --config CFG --room 스터디 --before 1727758980.12345.678
-  python -s -B manage.py search kakaotalk --config CFG --list-rooms
+  python -s -B manage.py search kakaotalk --config CFG 회의 --in 스터디 --since 2024-10 --context 3
+  python -s -B manage.py search kakaotalk --config CFG 면접 --mode timeline        (also count / senders / places)
+  python -s -B manage.py search kakaotalk --config CFG --in 스터디                  (browse: newest page first)
+  python -s -B manage.py search kakaotalk --config CFG --in 스터디 --before 1727758980.12345.678
+  python -s -B manage.py search kakaotalk --config CFG --list
   python -s -B manage.py embed kakaotalk --config CFG            # dense sidecar: rooms as containers, 30 min gap
   python -s -B manage.py search kakaotalk --config CFG 회의 --hybrid
 
@@ -456,21 +456,15 @@ class KakaoSearch(drv.SearchDriver):
     fts_table = "kakao_fts"
     sort_cols = ("ts", "log_no", "id")
     group_modes = {"senders": drv.Group("t.author_id", "author_id", "authors", "name", fallback=(None, "?")),
-                   "rooms": drv.Group("t.chat_id", "chat_id", "rooms", "title", fallback=("(untitled)",))}
-    cursor_form = "<ts>.<logId>.<row>"
-    list_flag = "list_rooms"
-    browse_hint = "give a query, or --room / --sender / --since / --until to browse, or --list-rooms"
+                   "places": drv.Group("t.chat_id", "chat_id", "rooms", "title", fallback=("(untitled)",))}
+    place_flag, list_flag = "room", "list_rooms"
+    browse_hint = "give a query, or --in / --sender / --since / --until to browse, or --list"
     Filters = _Filters
     # dense retrieval (rawlayer/search/dense.py): rooms are the containers (a chunk never leaves its room);
     # room_src.seq marks a retitle, which re-chunks that room. key_col stays "": the stable key is the composite
     # string rec_key() builds, so key_select and rec_key/key_where below override the column-based defaults.
     container_col, container_src, chunk_gap_s = "chat_id", "room_src", 1800
     context_col, key_select = "chat_id", "t.chat_id, t.log_id"
-
-    def arguments(self, p):
-        p.add_argument("--room", action="append", default=[], metavar="R",
-                       help="substring of the room title, or a chat id (repeat for several rooms)")
-        p.add_argument("--list-rooms", action="store_true", help="rooms by message count (with --room: matching ones)")
 
     def rec_key(self, r):
         return rec_key(r["chat_id"], r["log_id"])
