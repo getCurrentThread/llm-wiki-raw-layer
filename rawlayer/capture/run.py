@@ -87,7 +87,7 @@ def code_paths():
     app = registry.selected()
     if app is None:
         return ["."]
-    return ["manage.py", "CORE.md", "rawlayer", "tests/__init__.py", "tests/core", "appkit/archive.py", "config", app]
+    return ["manage.py", "rawlayer", "tests/__init__.py", "tests/core", "appkit/archive.py", "config", app]
 
 
 def repo_info():

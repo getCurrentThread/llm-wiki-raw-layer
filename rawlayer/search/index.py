@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Shared machinery of the raw-search indexes: config, ledger reading, the index driver (full rebuild and
 incremental catch-up), version gate, locking, time and rendering helpers. Each app's search.py owns one index file
-<data_root>/index/<name>.sqlite through a SourceIndex subclass (CORE.md, "search.py").
+<data_root>/index/<name>.sqlite through a SourceIndex subclass (an app's search.py).
 
 THE INDEX IS A PURE FUNCTION OF THE LEDGER
 ------------------------------------------

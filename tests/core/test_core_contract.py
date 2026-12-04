@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""The framework (rawlayer/) stays source-agnostic (CORE.md): no origin, source or app name in its code; the project's
+"""The framework (rawlayer/) stays source-agnostic: no origin, source or app name in its code; the project's
 apps keep the app contract."""
 import importlib
 import ast

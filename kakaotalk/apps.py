@@ -9,7 +9,7 @@ class KakaoConfig(AppConfig):
     wiki = (None, "chat")       # `manage.py collect`: a chat layout, no config keys (settings: the command line)
     # The scheduled task `manage.py schedule install kakaotalk` registers: `manage.py capture kakaotalk --config
     # <CFG>` as SYSTEM, daily from `start` (local time) and every `every_hours` hours after it, at most `limit_hours`
-    # hours per run. Start minutes are staggered across the apps: README.md, "Scheduled tasks".
+    # hours per run. Start minutes are staggered across the apps.
     schedule = {
         "task": r"\llm-wiki\kakaotalk-capture",
         "start": "01:14",

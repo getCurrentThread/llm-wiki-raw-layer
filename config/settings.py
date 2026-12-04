@@ -28,5 +28,6 @@ DATA_PARENT = HOME_DIR / "llm-wiki-data"
 SQLITE_VEC_DIR = Path(r"C:\Program Files\sqlite-vec")
 
 # App folders to leave out of this project (an app being moved in or out, say). Never leave out an app whose
-# scheduled task is still registered: its runs would fail.
+# scheduled task is still registered (its runs would fail), nor one whose ledger already holds its origins (every
+# manifest holding their segments or containers would stop validating).
 EXCLUDE_APPS = ()

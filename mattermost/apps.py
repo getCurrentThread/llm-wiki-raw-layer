@@ -24,7 +24,7 @@ class MatterConfig(AppConfig):
     wiki = ("mm", "chat")
     # The scheduled task `manage.py schedule install mattermost` registers: `manage.py capture mattermost --config
     # <CFG>` as SYSTEM, daily from `start` (local time) and every `every_hours` hours after it, at most `limit_hours`
-    # hours per run. Start minutes are staggered across the apps: README.md, "Scheduled tasks".
+    # hours per run. Start minutes are staggered across the apps.
     schedule = {
         "task": r"\llm-wiki\mattermost-capture",
         "start": "02:14",

@@ -2,7 +2,7 @@
 
 This file tells an LLM agent how to bring this repository's apps into live operation on a Windows machine, keep
 them healthy and recover them, one gated step at a time. It covers operations only. Contracts and design live in
-[CORE.md](CORE.md), [README.md](README.md) and each `<app>/README.md`; this file links to them instead of
+the code's docstrings and each `<app>/README.md`; this file links to them instead of
 repeating them.
 
 ## 1. How to use this file
@@ -104,7 +104,7 @@ repeating them.
 
 | command | exit codes |
 |---|---|
-| `capture` | CORE.md ("What the core guarantees", Exit codes); 75 is also returned below the disk floor (nothing committed) |
+| `capture` | 0 ok · 3 suspect · 75 busy or skipped · 2 refused · 1 error (the header of `rawlayer/capture/run.py`); 75 is also returned below the disk floor (nothing committed) |
 | `-m <app>.fetch` | 0 ok · 75 `errors` above 0, busy, a network or API failure, or another non-auth category · 2 `auth_required`, `auth_failed`, `account_changed` (the last only from a sync run, never from `--auth-check`) · 1 config or unexpected error · with `--capture`, a non-zero code of its `capture` step (the row above) is returned as is |
 | `check` | 0 · 1 errors (including `differing_rows>0`) · 2 config refused. It does not test the ACL or Windows Search. |
 | `tools/bootstrap.py` | 0 ok · 3 needs attention (`doctor`: an item under `need attention`; `config`: placeholders left or the config refused; `agents status`: an item not current; `agents uninstall`: an item kept) · 2 refused, nothing written (usage, kakaotalk, a key or value the app refuses, an edit that would make an accepted config refused) · 1 error |
@@ -337,7 +337,7 @@ If one app's install rc is not 0, gate the other apps normally. After the fix, r
 ## 6. App cards
 
 Every task is `\llm-wiki\<app>-capture`; its start times, intervals and run limit (one hour, except kakaotalk's 2 h) are in
-[README.md](README.md#scheduled-tasks).
+`AppConfig.schedule` of each `<app>/apps.py`.
 
 ### 6.1 gmail (IMAP, app password)
 
@@ -542,7 +542,7 @@ refuse it, so check it with section 8 steps 2-5 directly.
 3. **Check.** `python -s -B manage.py check kakaotalk`: report its pass/fail lines.
 4. **Index.** `python -s -B manage.py capture kakaotalk` builds the index. Like every capture, run it only when the
    owner asks (AGENTS.md).
-5. **Schedule.** 5.7–5.10 with `kakaotalk` (`\llm-wiki\kakaotalk-capture`, 01:14 / 3 h / 2 h; README.md).
+5. **Schedule.** 5.7–5.10 with `kakaotalk` (`\llm-wiki\kakaotalk-capture`, 01:14 / 3 h / 2 h; `kakaotalk/apps.py`).
 
 ### 6.6 claudecode
 
@@ -823,7 +823,7 @@ headless `claude -p` calls, run by its `scripts\ingest_runner.py`.
 `python -s -B manage.py collect <app>` (the pipeline's third step: source, fetch, archive, capture, ledger and index,
 collect, the vault's `raw\sources\`, headless ingest, wiki pages) renders an app's index as Markdown sources under
 `<DATA_PARENT>\second-brain\raw\sources\<app>\`. Which apps export, with which prefix and layout: `AppConfig.wiki` in each
-`<app>/apps.py` (CORE.md, "The app contract"); the files: the docstring of `rawlayer/collect.py`. KakaoTalk only
+`<app>/apps.py` (`rawlayer/registry.py`); the files: the docstring of `rawlayer/collect.py`. KakaoTalk only
 when the owner asks for it (AGENTS.md). The sources hold plaintext like the index, so the project stays
 under `<DATA_PARENT>`. Ingest sends the sources' text to Claude, under the owner's Claude Code sign-in: private
 messages leave the machine. That choice is the owner's. The command prints counts only; run it only when the

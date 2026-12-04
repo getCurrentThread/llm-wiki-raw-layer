@@ -1,5 +1,5 @@
 """Tokenizer + query compiler (rawlayer.search.fts) against a real in-memory FTS5 table built like the search index:
-the randomized property test README.md cites (index + Query == truth) and the properties of the parser, the
+the randomized property test (index + Query == truth) and the properties of the parser, the
 column-filter rule, rs_contains_syl, norm and highlight."""
 import functools
 import itertools
