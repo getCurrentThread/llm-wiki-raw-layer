@@ -3,7 +3,7 @@
 frida (the client keeps its session, TLS and sync; no credential or key material is read, stored or printed). Every
 command posts only as the owner's own signed-in account on this machine, one message at a time.
 
-  check | calibrate | rooms | send | listen      (kakaotalk/README.md, "Administration", documents each one)
+  check | calibrate | rooms | send | listen      (each one's --help; kakaotalk/README.md, "Administration": the rules)
 
 Exit codes: 0 ok | 1 a write happened but did not succeed (server_rejected, unconfirmed, failed_after_write) |
 2 refused before any write."""

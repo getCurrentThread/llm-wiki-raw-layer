@@ -4,8 +4,8 @@ that brings this project's apps into live operation. Standard library only; it r
 
   doctor | config get|set|defaults <app> | checkpoint show|mark|clear <app> | agents status|install|uninstall
 
-llm.md says what each command does and prints (doctor: section 4; config and checkpoint: 5.0 and 5.3; agents: 11);
-`--help` lists the options. Every path printed is masked (<DATA_PARENT>, <PROJECT>, <HOME>, <user>), and no config
+`--help` says what each command does and takes; llm.md says when to run it (doctor: section 4; config and checkpoint:
+5.0 and 5.3; agents: 11). Every path printed is masked (<DATA_PARENT>, <PROJECT>, <HOME>, <user>), and no config
 value, token or archive content is printed. It does not cover kakaotalk yet (llm.md 6.5).
 
 Exit codes: 0 ok / ready | 3 needs attention | 2 refused or usage | 1 error."""

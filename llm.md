@@ -26,9 +26,8 @@ repeating them.
   arrives broken.
 - Agent shells usually keep no variables between tool calls. Send every `$name = ...` definition (the 7.2 values,
   for example) in the same command that uses it.
-- Run every command from `<PROJECT>`. Pass `--config <CFG>` to every command that accepts it: `check <app>`,
-  `capture`, `search`, the fetch steps, `schedule install` and `schedule status`. `setup`, `test`, `schedule run`
-  and `schedule remove` take none; `setup` writes `<CFG>` itself.
+- Run every command from `<PROJECT>`. Pass `--config <CFG>` to every command that accepts it (`--help` lists them);
+  `setup` writes `<CFG>` itself.
 - Placeholders appear bare in some commands and already inside quotes in others (for example 5.3,
   7.2 and 7.4). Substitute every one before running a command:
   - Wrap a bare path in single quotes.
@@ -52,8 +51,8 @@ repeating them.
 | `<DATA_ROOT>` | `<DATA_PARENT>\raw\<app>` |
 | `<CFG>` | `<DATA_ROOT>\config.json` |
 | `<PY>` | absolute path of the Python interpreter the scheduled task will start (0.2) |
-| `<source_key>` | the app's `sources` entry: `gm_archive`, `dc_archive`, `nt_archive`, `mm_archive` or `cc_archive` |
-| `<sync_key>` | the app's sync option: `gm_sync`, `dc_sync`, `nt_sync`, `mm_sync` or `cc_sync` (5.6) |
+| `<source_key>` | the app's `sources` entry, named in its card (6.1–6.4, 6.6) |
+| `<sync_key>` | the app's sync option, named in its card (5.6) |
 | `<REPO_URL>` | the clone URL of this repository, which the owner gives (section 4) |
 | `<keys>` | the key names a `setup` line lists after `fill in config.json:` (5.1) |
 | `<N>` | a fetch step bound, given by the app card |
@@ -107,13 +106,12 @@ repeating them.
 |---|---|
 | `capture` | CORE.md ("What the core guarantees", Exit codes); 75 is also returned below the disk floor (nothing committed) |
 | `-m <app>.fetch` | 0 ok · 75 `errors` above 0, busy, a network or API failure, or another non-auth category · 2 `auth_required`, `auth_failed`, `account_changed` (the last only from a sync run, never from `--auth-check`) · 1 config or unexpected error · with `--capture`, a non-zero code of its `capture` step (the row above) is returned as is |
-| `-m mattermost.fetch --login` | 0 `auth_ready` · 2 every failure; `status` names the cause (6.4) |
-| `search` | 0 (also for zero hits) · 2 usage, query or missing/outdated index · 75 retry later · 1 |
-| `embed` (section 12) | 0 ok, also with chunks left by `--limit` · 2 usage, no or another sqlite-vec, another model or dims without `--rebuild` · 75 another embed holds the lock, or the embedding server failed (what was embedded is kept) · 1 error |
 | `check` | 0 · 1 errors (including `differing_rows>0`) · 2 config refused. It does not test the ACL or Windows Search. |
-| `setup` | 0 ready · 3 placeholders remain, the config refused, or an ACL/Windows Search problem (read every line) · 2 refused (usage, or the config is already there) · 1 error |
-| `schedule` | 0 · 2 refused or not elevated · 1 `schtasks` failed · 3 needs attention (from a non-elevated prompt, possibly only "not readable") |
 | `tools/bootstrap.py` | 0 ok · 3 needs attention (`doctor`: an item under `need attention`; `config`: placeholders left or the config refused; `agents status`: an item not current; `agents uninstall`: an item kept) · 2 refused, nothing written (usage, kakaotalk, a key or value the app refuses, an edit that would make an accepted config refused) · 1 error |
+
+The exit codes of `search`, `embed`, `setup`, `schedule` and `mattermost.fetch --login` are in the docstrings of
+`rawlayer/search/driver.py`, `rawlayer/search/dense.py`, `rawlayer/management/commands/setup.py`, `rawlayer/schedule.py`
+and `appkit/archive.py`.
 
 - **`check <app>` lines:**
   - `config: ok`
@@ -125,28 +123,20 @@ repeating them.
   While a capture runs (often the scheduled task), the seal and replay lines are missing: a `busy` line and
   `note: ledger busy ...; the folded state was not verified` print instead, with exit 0. That is not a pass: check
   again after the run.
-- **Fetch output:** one JSON line with sorted keys, e.g.
-  `{"app": "gmail", "errors": 0, "limited": false, "messages_written": 200, ...}`. Gates quote its fields in that
-  form. A failure line carries the category in `status` (e.g. `"status": "auth_required"`) and has no `errors`.
+- **Fetch output:** one JSON line with sorted keys (`appkit/archive.py`, `main`); gates quote its fields as
+  `"errors": 0`. A failure line carries the category in `status` (e.g. `"status": "auth_required"`) and has no `errors`.
 - **Scheduled task result:** the task returns the capture command's code, which is the capture step's. With a sync option on, the
   fetch runs inside capture: its failures (an expired token included) show as capture 75, and its counts
   (`errors`, `limited`, `messages_written`) are written nowhere.
-- **`schedule status` output:** `last result:` prints the code, followed by its text when the code is known.
-  - Ok: `0 (ok)`, `0x00041301 (running now)`, `0x00041303 (has not run yet)`.
-  - Not ok: `1 (capture error)`, `2 (capture refused)`, `3 (capture suspect)`,
-    `75 (capture busy, or an origin skipped)`, `124 (capture timed out)`,
-    `0x00041306 (stopped (time limit, or by hand))`,
-    `0x80070002 (the interpreter or a file the action names was not found)`.
-  - Any other code is printed without a text and is not ok.
+- **`schedule status` output:** `last result:` prints the code, then its text from `RESULTS` in `rawlayer/schedule.py`; a
+  code with no text is not ok.
 - **task.log:** `<DATA_ROOT>\reports\task.log`.
-  - Every run appends a block: the scheduled task, `capture`, and a fetch step with `--capture`. A block is a bare
-    line `run`, then `<UTC> step=capture rc=N seconds=N` with capture's indented lines, then
-    `<UTC> step=index rc=N seconds=N` with the index's lines.
-  - Index runs after every capture rc. A step line is written when its step ends, so while capture works the
+  - Every run (the scheduled task, `capture`, a fetch step with `--capture`) appends a block; its format is in the
+    docstring of `rawlayer/management/commands/capture.py`.
+  - A step line is written when its step ends, so while capture works the
     newest block is the single line `run`. A run (scheduled, or a manual `capture` or `--capture`) is in progress
     while the newest block has no `step=index` line yet; elevated status shows a scheduled one as `running now`.
     A block that never gets one was stopped (section 9).
-  - The file rolls over to `task.log.1` above 4 MiB.
   - A run refused before its data root was known logs to `<DATA_PARENT>\task-refused.log` instead. A task whose
     interpreter or checkout could not start writes nothing.
 
@@ -163,18 +153,13 @@ repeating them.
 
   The reason lines under `step=capture`:
   - `capture done ... seq=N`: committed.
-  - `capture busy`: another process held the ledger lock; nothing committed.
-  - `capture skipped disk_floor=yes`: below the disk floor; nothing committed.
-  - `refused: precondition or configuration`, with rc 2. It never names the reason (section 9, capture 2 row).
   - `<source_key> status=error`: that origin failed, for example the sync inside it. gmail and notion also print
     a line starting `origin error <source_key>` before it; discord and mattermost do not.
-  - `<source_key> status=suspect`, with `capture done ... suspect=N` and rc 3: a key captured before is missing
-    from a container that was read in full; that origin committed nothing.
   - `<source_key> status=unstable`: the source kept changing through all three read passes, so nothing of that
     origin was read this run (another program was writing the archive). Capture still commits and exits 75.
-
-  Under `step=index`, rc 75 with `<app>: busy reason=another index update holds the lock` means another run's
-  index step held the index lock.
+  - `capture busy`, `capture skipped disk_floor=yes`, `refused: precondition or configuration` (rc 2; it never names the
+    reason), and under `step=index` rc 75 with `<app>: busy reason=another index update holds the lock`: the section 9
+    rows say what they mean. `status=suspect` (with `capture done ... suspect=N`, rc 3) has its section 9 row too.
 
 ## 4. Phase 0 — machine preflight (once per machine)
 
@@ -186,20 +171,12 @@ checkout is never moved, re-cloned or updated (`git pull`) unless the owner asks
 rule 7 applies to code updates too.
 Gate: `git -C '<PROJECT>' rev-parse --is-inside-work-tree` prints `true`.
 
-**Doctor.** `python -s -B '<PROJECT>\tools\bootstrap.py' doctor` runs from any folder and needs no elevation.
-- It reads and stats only: no lock, no file content, and masked paths.
+**Doctor.** `python -s -B '<PROJECT>\tools\bootstrap.py' doctor` runs from any folder, needs no elevation, and reads and
+stats only: no lock, no file content, masked paths.
 - Its `machine` block answers the gates of 0.1–0.3 and 0.5, except the shell. It checks that a `pwsh` 7.3 or newer
   is installed, not which shell runs your commands. So always run 0.1's `$PSVersionTable.PSVersion` and
   `$PSNativeCommandArgumentPassing` gates yourself, in your own shell. The rows below stay the definition of each
   gate; run a row's own command when doctor names a problem in it, or when the owner asks.
-- Then one block per in-scope app except kakaotalk, which the tool does not cover yet (6.5): config, credential and source paths (whether
-  they are there), index, task, the newest task.log run and the checkpoints. `next` is the llm.md step to do next;
-  `8` means live.
-- Without elevation, doctor cannot read a SYSTEM task, so its task is `unknown`. Then `next` is `8` only once a
-  `5.10` checkpoint is recorded (5.10, section 8). Without one, it is `5.7`: check the task elevated first.
-- It exits 0 when nothing needs attention, and 3 otherwise. An app with no config counts only when named with
-  `--app <app>`.
-- `--json` prints the same as one object.
 Gate for Phase 0: its `machine` lines show no problem, and `need attention` lists no `machine` item.
 
 Do 0.6 first: the installs in 0.1 and 0.2 and the exclusion in 0.5 can need the owner.
@@ -217,15 +194,9 @@ Do 0.6 first: the installs in 0.1 and 0.2 and the exclusion in 0.5 can need the 
 
 The app cards in section 6 run these steps at the points they name, with their own keys, bounds and commands.
 
-**5.0 The bootstrap tool.** `tools/bootstrap.py` does the config edits and the bookkeeping of these steps; this
-section says what each command prints (`--help` lists the options). Run it as `python -s -B tools/bootstrap.py ...` from `<PROJECT>`, or with
-its full path from anywhere. It prints key names and states, never config values. It refuses kakaotalk.
-- `config get <app>`: each key's state, never its value.
-- `config set <app> <KEY> <VALUE> [<KEY> <VALUE> ...]`: the 5.3 edit (`--string` keeps every value a string). After
-  writing, it reports the placeholders left, `config ok` or the refusal, and what `schedule install` would refuse.
-- `config defaults <app>`: fills the keys `setup` fills (5.1) into a config that is already there; it never
-  replaces a value that is set.
-- `checkpoint mark <app> <step> [--field NAME=VALUE ...]`: records a passed gate in
+**5.0 The bootstrap tool.** `tools/bootstrap.py` does the config edits and the bookkeeping of these steps; its docstring
+and `--help` give the commands and what they print (never a config value). Run it as `python -s -B tools/bootstrap.py ...`.
+- `checkpoint mark <app> <step> [--field NAME=VALUE ...]`: record each passed gate in
   `<DATA_ROOT>\reports\bootstrap.json`. It takes only these steps:
   - section 5: `5.1`, `5.2`, `5.3`, `5.4`, `5.5`, `genesis_complete` (5.5), `5.6`, `5.7`, `5.8`, `5.9`, `5.10`;
   - gmail (6.1): `6.1.1`, `6.1.2`, `6.1.3`, `6.1.4`, `6.1.5`, `6.1.6`, `6.1.7`;
@@ -237,13 +208,9 @@ its full path from anywhere. It prints key names and states, never config values
   `6.<card>.<n>` is numbered step `<n>` of a card whose steps are a numbered list, and a bare card id is a gate
   the card names without a step. Fields are integers or booleans: `rc`, `head_seq`, `total`, `errors`, `limited`,
   `messages_written`, `posts_written`, `channels`, `pages`, `excluded`, `unavailable`, `differing_rows`.
-- `checkpoint show <app>` lists what is recorded, and `checkpoint clear <app> [<step>]` removes it.
 
-**5.1 Setup.** `python -s -B manage.py setup <app>` creates `<DATA_PARENT>` with a protected ACL when it is
-missing, and writes `<CFG>`. It fills the app's own paths:
-- the archive folder, which it creates, and the credential files' paths, all in `<DATA_ROOT>`;
-- for a desktop source, the desktop path in `<HOME>`, when it is there.
-
+**5.1 Setup.** `python -s -B manage.py setup <app>` creates `<DATA_PARENT>` when it is missing and writes `<CFG>` (the
+docstring of `rawlayer/management/commands/setup.py` lists what it fills and checks).
 The app card lists what stays for you to fill.
 Gates:
 - Read every line. Exit 0, or exit 3 with `fill in config.json: <keys>; then manage.py check <app>`. `<CFG>` is
@@ -258,8 +225,7 @@ Gates:
   the config.
 
 **5.2 Archive folder.** 5.1 creates `<DATA_ROOT>\archive`. For a config written before `setup` filled defaults,
-run `python -s -B tools/bootstrap.py config defaults <app>`. It creates the folder and fills only keys that are
-still unset.
+run `python -s -B tools/bootstrap.py config defaults <app>`.
 Gate: `Test-Path -LiteralPath <DATA_ROOT>\archive` is True. Inside `<DATA_ROOT>` the folder inherits the protected
 ACL.
 
@@ -268,17 +234,10 @@ ACL.
 `python -s -B tools/bootstrap.py config set <app> sources.<source_key> '<DATA_ROOT>\archive' <key> <value> ...`
 - Values `true`, `false`, `null`, plain integers (`0`, `-5`) and values starting with `[` or `{` are parsed as
   JSON. Anything else, `007` and `3.5` included, is a string.
-- Source paths go under `sources.<source_key>`; app options are top-level keys. Any other key is refused, and
-  `v`, `impl` and `data_root` need `--force`, which needs the owner's approval (rule 10).
+- Source paths go under `sources.<source_key>`; app options are top-level keys. `v`, `impl` and `data_root` need
+  `--force`, which needs the owner's approval (rule 10).
 - Pass a list as one argument: `'["one", "two"]'`.
 - Never end a quoted Windows path with a backslash.
-- Before it writes anything, the tool refuses (exit 2, `<CFG>` unchanged):
-  - a value that is still a placeholder (`<...>`), in a list too;
-  - a `sources.<source_key>` that is not an absolute path to an existing folder;
-  - a value the app's own option check rejects.
-- When `<CFG>` is accepted (`config ok`), an edit that would make it refused is refused too: exit 2 with the
-  reason, `<CFG>` unchanged. A config that is not accepted yet can be filled one key at a time.
-- It keeps the file it replaces as `config.json.prev`.
 
 If the tool itself exits 1 (an error), stop and report; never fall back to a text edit of `<CFG>`.
 
@@ -315,9 +274,7 @@ Gates:
 - That command exits 0, and `config set` prints no `schedule install would refuse:` line.
 - `python -s -B tools/bootstrap.py config get <app>` shows `<sync_key>` as `true`.
 - `check <app> --config <CFG>` exits 0 and prints no line starting with
-  `note: schedule install would refuse this config:`. Examples of such a note:
-  `app gmail: gm_sync requires the app password file`,
-  `app discord: dc_sync requires an absolute dc_desktop_path to an existing folder (SYSTEM has another %APPDATA%)`.
+  `note: schedule install would refuse this config:`.
 
 **5.7 Preview the task.**
 `python -s -B manage.py schedule install <app> --config <CFG> --python <PY> --dry-run > $null`
@@ -363,7 +320,7 @@ Gate: `rc=0` and `last result:` `0 (ok)`. Status also lists the newest run's ste
 `rc=0`. On `running now`, the run is still going: wait and repeat 5.10 later.
 After `0 (ok)`, run `python -s -B manage.py check <app> --config <CFG>` and the 5.5 timeline command once more.
 Their `head_seq` and `total`, with `next run:` from this status, form the report's `baseline:` line (section 10).
-Record the pass, which lets a non-elevated doctor report the app as live (section 4):
+Record the pass, which lets a non-elevated doctor report the app as live:
 `python -s -B tools/bootstrap.py checkpoint mark <app> 5.10 --field head_seq=<HEAD_SEQ> --field total=<TOTAL>`.
 
 **Several apps, or the fewest UAC prompts.**
@@ -379,21 +336,12 @@ If one app's install rc is not 0, gate the other apps normally. After the fix, r
 
 ## 6. App cards
 
-| app | keys to set or check after `setup` (5.1) | sync option | details |
-|---|---|---|---|
-| gmail | `gm_imap_user` (the Gmail address); `setup` fills `sources.gm_archive` and `gm_imap_password_file` | `gm_sync` | [gmail/README.md](gmail/README.md) |
-| discord | `dc_desktop_path` when the cache is not at its standard place | `dc_sync` | [discord/README.md](discord/README.md) |
-| notion | `nt_desktop_path` when the database is not at its standard place | `nt_sync` | [notion/README.md](notion/README.md) |
-| mattermost | `mm_url`, `mm_exclude_patterns` (the owner's values) | `mm_sync` | [mattermost/README.md](mattermost/README.md) |
-| claudecode | none: `setup` fills `sources.cc_archive` and `cc_claude_dir` (`<HOME>\.claude`) | `cc_sync` | [claudecode/README.md](claudecode/README.md) |
-
-Every task is `\llm-wiki\<app>-capture`, with a run limit of one hour; [README.md](README.md#scheduled-tasks) has
-the start times and intervals.
+Every task is `\llm-wiki\<app>-capture`; its start times, intervals and run limit (one hour, except kakaotalk's 2 h) are in
+[README.md](README.md#scheduled-tasks).
 
 ### 6.1 gmail (IMAP, app password)
 
 Values:
-- `sources.gm_archive` = `<DATA_ROOT>\archive` (5.1 fills it)
 - `gm_imap_password_file` = `<DATA_ROOT>\app_password.txt` (5.1 fills it)
 - `gm_imap_user` = the Gmail address to archive. The owner gives it; it is no secret, but never echo it in a
   report (rule 3). Set it in 5.3.
@@ -531,8 +479,7 @@ Recovery:
 The fetch step reads the server's REST API with the owner's session token
 ([mattermost/README.md](mattermost/README.md)).
 
-Values (5.1 fills the archive and the token file):
-- `sources.mm_archive` = `<DATA_ROOT>\archive`
+Values (5.1 fills the token file):
 - `mm_url` = the server's `https://` address, which the owner gives
 - `mm_token_file` = `<DATA_ROOT>\token.txt`
 - `mm_exclude_patterns` = `[]` unless the owner names channels to skip. Each pattern is a plain text fragment,
@@ -809,34 +756,24 @@ Never include the items listed in rule 3.
 
 ## 11. Agent integration (Claude Code)
 
-`python -s -B tools/bootstrap.py agents ...` (`tools/agentkit.py`; `--help` and its docstring give the states and
-options) renders `tools/agent_templates/` into Claude Code's global configuration, so that the ledgers can
-be searched and this runbook found from any folder: a marked block in `<HOME>\.claude\CLAUDE.md`, the `raw-search`
-and `llm-wiki-setup` skills and the `raw-retriever` subagent under `<HOME>\.claude\`. It needs
-no elevation and touches no data. Its manifest lives in `%LOCALAPPDATA%\llm-wiki-raw-layer\agentkit`,
-never in `<PROJECT>`.
+`python -s -B tools/bootstrap.py agents ...` (`tools/agentkit.py`; `--help` and its docstring give the items, states,
+options and the manifest) renders `tools/agent_templates/` into Claude Code's global configuration, so that the ledgers can
+be searched and this runbook found from any folder. It needs no elevation and touches no data.
 
-1. `agents status`. Exit 0 when every item is `current`. `project_mismatch` means the integration points at another
-   checkout; `unreadable` (a global CLAUDE.md that is not UTF-8 or whose markers are broken) is for the owner to fix
-   by hand.
-2. `agents install --dry-run`. It prints the diff with paths masked and changes nothing. Show the owner the diff and
-   wait for an explicit yes: it rewrites their global configuration (rule 10).
+1. `agents status`. `project_mismatch` means the integration points at another checkout; `unreadable` (a global
+   CLAUDE.md that is not UTF-8 or whose markers are broken) is for the owner to fix by hand.
+2. `agents install --dry-run`. Show the owner the diff and wait for an explicit yes: it rewrites their global
+   configuration (rule 10).
 3. With that yes, the same command without `--dry-run`. `install` refuses a `modified` or `foreign` item and replaces
    nothing: the owner moves it away by hand first.
    Gate: `agents status` exits 0, and in a new Claude Code session opened outside `<PROJECT>`, `/raw-search` answers.
 4. Re-run `install` after `git pull` or a moved checkout: a template change shows as `stale`, a moved one as
    `project_mismatch`.
 
-`agents uninstall [--dry-run]` undoes install and keeps, and names, what was changed by hand. After editing a
-template, run `install` again.
-
 ## 12. Dense retrieval (optional)
 
-`search <app> --hybrid` fuses the keyword hits with a ranking by meaning, read from
-`<DATA_ROOT>\index\<app>.vec.sqlite`. `manage.py embed <app>` builds that file from the app's index with a local
-embedding model. Nothing leaves the machine: the model runs in Ollama on a loopback address (embed and search
-refuse any other URL and ignore proxies) and sqlite-vec stores the vectors. Without the file, `--hybrid` returns the
-plain keyword hits, with `hybrid.available: false` and the reason. The file holds vectors and record keys, no text,
+`manage.py embed <app>` builds `<DATA_ROOT>\index\<app>.vec.sqlite` from the app's index with a local embedding model, and
+`search <app> --hybrid` reads it (`rawlayer/search/dense.py`, docstring). The file holds vectors and record keys, no text,
 but the vectors are derived from private text: it stays in `<DATA_ROOT>\index` like the index. Run `embed` only when
 the owner asks. Like `capture --rebuild-index`, `embed --rebuild` needs no approval (rule 10): it rebuilds derived
 data only.
@@ -871,15 +808,9 @@ shows `available: True`. Look only at that field: the rows are private text.
 depends on the GPU and the model. Gate: exit 0 with `pending=0`, and `src_seq` equal
 to `seq`. An interrupted run, or one that exits 75, resumes where it stopped: run the same command again.
 
-**12.6 Keeping it current.** No scheduled task runs `embed`: run it after captures, when the owner decides. It
-re-chunks only the containers that changed since its last complete run, and those a moved row left.
-`hybrid.stale: true` in a search result
-(also one of its `notes`) means that the index holds rows changed since the embeddings were made, that the index
-was rebuilt since, or that a code update changed the chunker: a plain `embed <app>` then re-chunks every container
-and embeds only the chunks that came out different (a Gmail run that changed only labels sets it too; the embed then embeds nothing). To change the
-model or the dims, run `embed <app> --model <model> --rebuild`. A sidecar that
-another sqlite-vec version made is refused at search time with that reason. A batch the server fails is retried
-twice (after 2 and 10 seconds) before the run exits 75.
+**12.6 Keeping it current.** No scheduled task runs `embed`: run it after captures, when the owner decides.
+`hybrid.stale: true` in a search result (also one of its `notes`): see THE SIDECAR in the docstring of
+`rawlayer/search/dense.py`; a plain `embed <app>` then catches up (a Gmail run that changed only labels sets it too, and the embed then embeds nothing).
 
 **12.7 Measuring.** No measuring tool ships any more (removed 2026-11-14); judge a ranking change on the owner's own queries.
 
@@ -891,25 +822,12 @@ skill `llm-wiki-ingest` (outside this repository, in `<HOME>\.claude\skills\`) i
 headless `claude -p` calls, run by its `scripts\ingest_runner.py`.
 `python -s -B manage.py collect <app>` (the pipeline's third step: source, fetch, archive, capture, ledger and index,
 collect, the vault's `raw\sources\`, headless ingest, wiki pages) renders an app's index as Markdown sources under
-`<DATA_PARENT>\second-brain\raw\sources\<app>\`. Discord, Mattermost, KakaoTalk and Claude Code get files per channel, room or
-session, and Gmail gets files of all its mail: closed months are packed into files of about 16,000 characters, each
-named after its first month. A month is written only once it is over. Notion gets one file per page. KakaoTalk only
+`<DATA_PARENT>\second-brain\raw\sources\<app>\`. Which apps export, with which prefix and layout: `AppConfig.wiki` in each
+`<app>/apps.py` (CORE.md, "The app contract"); the files: the docstring of `rawlayer/collect.py`. KakaoTalk only
 when the owner asks for it (AGENTS.md). The sources hold plaintext like the index, so the project stays
 under `<DATA_PARENT>`. Ingest sends the sources' text to Claude, under the owner's Claude Code sign-in: private
 messages leave the machine. That choice is the owner's. The command prints counts only; run it only when the
-owner asks. It refuses to run as LocalSystem (exit 2, nothing read or written), so it can never be a SYSTEM task, and
-an app exports only when its `apps.py` declares `wiki` (CORE.md, "The app contract"):
-
-| app | `wiki` (prefix, layout) | the files under `raw\sources\<app>\` |
-|---|---|---|
-| claudecode | `cc`, chat | per session, `<project › session> (<h8>)\`: its closed months (a session still running this month waits for the month's end) |
-| discord | `dc`, chat | per channel: its closed months |
-| gmail | `gm`, mail | the closed months, a section per mail |
-| kakaotalk | none, chat | per room: its closed months; no config keys, the settings come on the command line (13.4) |
-| mattermost | `mm`, chat | per channel: its closed months |
-| notion | `nt`, page | one file per page, headings kept |
-
-With `<p>_wiki_project` empty (the default) nothing is exported.
+owner asks. It refuses to run as LocalSystem (exit 2, nothing read or written), so it can never be a SYSTEM task.
 
 **13.1 Ingest tooling (owner).** Claude Code is installed and signed in under the owner's account, and the
 `llm-wiki-ingest` skill sits in `<HOME>\.claude\skills\` with its `scripts\ingest_runner.py` (its docstring and the
@@ -923,23 +841,16 @@ output language and how people are to be named; its `schema.md` holds the page t
 Open the folder as an Obsidian vault. Gate: `Test-Path '<DATA_PARENT>\second-brain\schema.md'` and
 `Test-Path '<DATA_PARENT>\second-brain\wiki'` are both `True`.
 
-**13.3 Ingest runs (owner).** Each run of the runner takes the sources that are new or changed since their last
-ingest, batches small files of one app into one call, and runs one `claude -p` call at a time in the vault: safe
-mode (no hooks, plugins, CLAUDE.md or other skills), file tools confined to the vault, writes only under `wiki\`, no
-Bash and no saved session (a saved transcript would come back as a claudecode source). It then places the new pages
-in hubs and lints the pages it touched. Its state (`state.json`, `run.log`, the lock) is in
+**13.3 Ingest runs (owner).** Each run of the runner takes the sources that are new or changed since their last ingest
+(its docstring and `SKILL.md` say how). Its state (`state.json`, `run.log`, the lock) is in
 `<DATA_PARENT>\jobs\ingest`. The owner's daily task `\llm-wiki\wiki-ingest` (03:00) runs it with a bounded `--limit`, under
 the owner's account with limited rights, never as SYSTEM; it never runs `collect`. Gate: after a run,
 `state.json` marks the run's files `done`, and a page under `wiki\sources\` names each in its frontmatter `sources`.
 
 **13.4 Config.** Set `python -s -B tools/bootstrap.py config set <app> <p>_wiki_project '<DATA_PARENT>\second-brain'`, where
-`<p>` is `dc`, `gm`, `mm`, `nt` or `cc`, the prefix the app declares in `AppConfig.wiki`. A Claude Code session is one
-container, as a channel is, so claudecode exports like a chat app. Three optional keys narrow what is written:
-- `<p>_wiki_include`: substrings of the channel label (`team › channel`), page breadcrumb or mail
-  `subject / sender`, casefolded, as a JSON list on stdin. An empty list keeps everything.
-- `<p>_wiki_exclude`: substrings to leave out, in the same form; an exclude wins over an include.
-- `<p>_wiki_since`: a first month, `YYYY-MM`. A chat or mail file is kept when its newest month is not before it, so
-  moving it adds or drops whole files and never re-packs the files it keeps.
+`<p>` is `dc`, `gm`, `mm`, `nt` or `cc`, the prefix the app declares in `AppConfig.wiki`. The optional keys
+`<p>_wiki_include`, `<p>_wiki_exclude` and `<p>_wiki_since` narrow what is written (`rawlayer/collect.py`, docstring); the two
+lists are JSON lists, and non-ASCII substrings go in as a JSON object on stdin: `config set <app> -`.
 
 kakaotalk's declaration has a layout (chat) but no prefix, so it has no wiki keys. Give its settings on the command line instead, with `--project`,
 `--include` and `--exclude` (repeat each for each substring) and `--since`; these flags also override any app's keys.
@@ -947,10 +858,8 @@ kakaotalk's declaration has a layout (chat) but no prefix, so it has no wiki key
 Gate: exit 0.
 
 **13.5 Count.** Run `python -s -B manage.py collect <app> --dry-run`. Gate: exit 0 and a line
-`collect: <app> dry-run files=N written=N unchanged=N held=N filtered=N orphans=N`. `files` is the number of
-source files, `held` the records of open months and `filtered` those that include/since left out; `undated=N` is
-added when chat or mail records have no date (they are never written). Show the owner the counts before the first
-run: every file ingested costs Claude usage.
+`collect: <app> dry-run files=N written=N unchanged=N held=N filtered=N orphans=N` (the counts: `rawlayer/collect.py`).
+Show the owner the counts before the first run: every file ingested costs Claude usage.
 
 **13.6 Export.** Run `python -s -B manage.py collect <app>`.
 
@@ -962,11 +871,8 @@ Gate:
 For a first ingest, go app by app. Start with the app whose dry run (13.5) shows the fewest files: it measures the
 cost of one file. Narrow the large apps with `<p>_wiki_include` and `<p>_wiki_since`.
 
-**13.7 Ingest progress.** `state.json` records each source file under `raw\sources\` with its SHA-256 and a status:
-`done`, `pending` (tried, not done yet), `failed` (three calls did not produce its summary page) or `oversize`
-(longer than the runner's cap, held until a run with a larger `--max-chars`, which takes each alone). A file whose
-content changed is ingested again. A usage or rate limit, an overload or a sign-in failure stops the run and leaves
-its files as they were; the next run goes on. `--app <app>` limits a run to one app's sources.
+**13.7 Ingest progress.** The statuses in the runner's `state.json` (`done`, `pending`, `failed`, `oversize`), what stops a
+run, and `--app <app>`: the `llm-wiki-ingest` skill's `SKILL.md` and the runner's docstring.
 
 **13.8 Daily export (optional, the owner's choice).** This may only be a task under the owner's account, with no
 elevation and never as SYSTEM: `manage.py collect` refuses as LocalSystem (exit 2). Its actions run one after another.
@@ -982,11 +888,8 @@ Gate: `Start-ScheduledTask llm-wiki-wiki-export`, then `(Get-ScheduledTaskInfo l
 is 0. The task does not belong to `schedule`: `schedule status` does not report it, and `Unregister-ScheduledTask
 llm-wiki-wiki-export` removes it. It only writes sources: the ingest task (13.3) takes them on its next runs.
 
-**13.9 Orphans.** `orphans=N` counts the files under `raw\sources\<app>\` that a run no longer produces. A renamed
-channel, a narrower include or a purge leaves them, and so does an old month that shrank (deleted messages): files pack
-months from the oldest forward, so later files of that stream are renamed and ingested again. They are kept: their
-summary pages cite them. `--prune` deletes the files only; the pages under `wiki\` that cite them stay, citing a
+**13.9 Orphans.** `orphans=N` counts the files under `raw\sources\<app>\` that a run no longer produces. They are kept
+(`rawlayer/collect.py`, docstring). `--prune` deletes the files only; the pages under `wiki\` that cite them stay, citing a
 missing source, until someone cleans them up by hand. Run it only on the owner's explicit yes, after a
-`--prune --dry-run` that shows the count. `--prune` refuses (exit 2, nothing deleted)
-while the index is stale or when the run produced no file: run capture first. When nothing should be exported any more
-(an include narrowed to nothing), the owner deletes the files by hand.
+`--prune --dry-run` that shows the count. When nothing should be exported any more (an include narrowed to nothing), the
+owner deletes the files by hand.
