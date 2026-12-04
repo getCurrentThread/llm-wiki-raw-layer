@@ -43,7 +43,7 @@ class InstallUninstall(Home):
                     self.put(".claude/CLAUDE.md", mine)
                 before = self.snapshot()
                 self.assertEqual(set(self.kit().status()[0].values()), {"absent"})
-                self.assertEqual(len(self.kit().install()), 4)                      # the block and three files
+                self.assertEqual(len(self.kit().install()), 2)                      # the block and the skill
                 rows, mismatch = self.kit().status()
                 self.assertEqual((set(rows.values()), mismatch), ({"current"}, False))
                 self.assertEqual(self.kit().install(), [])          # idempotent
@@ -66,18 +66,18 @@ class InstallUninstall(Home):
 
     def test_hand_changes_are_kept(self):
         self.kit().install()
-        skill = self.home / ".claude/skills/raw-search/SKILL.md"
+        skill = self.home / ".claude/skills/llm-wiki-setup/SKILL.md"
         skill.write_bytes(skill.read_bytes() + b"\nmine\n")
         doc = self.home / ".claude/CLAUDE.md"
-        doc.write_bytes(doc.read_bytes().replace(b"Privacy (strict)", b"Privacy (mine)"))
+        doc.write_bytes(doc.read_bytes().replace(b"(raw ledgers)", b"(mine)"))
         with self.assertRaises(K.Refused):
             self.kit().install()
         self.assertEqual(len(self.kit().uninstall()[1]), 2)
         self.assertTrue(skill.exists())
-        self.assertIn(b"Privacy (mine)", doc.read_bytes())
+        self.assertIn(b"(mine)", doc.read_bytes())
 
     def test_foreign_items_are_refused(self):
-        for rel, raw in ((".claude/agents/raw-retriever.md", "남의 에이전트\r\n".encode("cp949")),   # not even UTF-8
+        for rel, raw in ((".claude/skills/llm-wiki-setup/SKILL.md", "남의 스킬\r\n".encode("cp949")),   # not even UTF-8
                          (".claude/CLAUDE.md", "# 내 규칙\r\n".encode("cp949"))):
             with self.subTest(rel=rel):
                 self.put(rel, raw)
@@ -97,7 +97,7 @@ class Frontmatter(Home):
     VALUES = ("sonnet", "a: b, c", '"quoted"', "[Bash, Read]", "<question or terms>", "한글 값", "{{APPS}}", "Bash(x:*)")
 
     def test_install_keeps_every_frontmatter_key(self):
-        """for any frontmatter mapping in the skill and agent templates (the keys Claude Code reads and others, values
+        """for any frontmatter mapping in the skill template (the keys Claude Code reads and others, values
         with colons, quotes, brackets, non-ASCII and template variables), and for the shipped templates: install writes
         each file and reading it back gives every key and value in order (b1a2827)."""
         templates = self.home.parent / (self.home.name + "-templates")
@@ -117,8 +117,7 @@ class Frontmatter(Home):
             return {rel: front((kit.home / rel).read_text(encoding="utf-8")) for _t, rel in K.GLOBAL_FILES}
         with mock.patch.object(K, "TEMPLATES", templates):
             apps = ", ".join(APPS)
-            shipped = {rel: [(k, v.replace("{{BASH_SEARCH}}", K.values(APPS)["BASH_SEARCH"]))
-                             for k, v in front((templates / t).read_text(encoding="utf-8"))] for t, rel in K.GLOBAL_FILES}
+            shipped = {rel: front((templates / t).read_text(encoding="utf-8")) for t, rel in K.GLOBAL_FILES}
             self.assertEqual(installed("shipped", True), shipped)
 
             def check(rng):
@@ -143,6 +142,6 @@ class Cli(Home):
                 if argv == ["install", "--dry-run"]:
                     self.assertEqual(self.snapshot(), {})
                     self.assertIn("+++ <HOME>/.claude/CLAUDE.md", "\n".join(printed))
-            self.put(".claude/agents/raw-retriever.md", "someone else's agent\n")
+            self.put(".claude/skills/llm-wiki-setup/SKILL.md", "someone else's skill\n")
             self.assertEqual(K.main(["install"], kit=self.kit()), 2)
         self.assertNotIn(str(Path.home()), "\n".join(printed))

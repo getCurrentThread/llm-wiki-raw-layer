@@ -9,8 +9,7 @@ REPO = Path(__file__).resolve().parents[2]
 DOCS = [p for p in sorted(REPO.rglob("*.md")) if not any(x.startswith(".") for x in p.relative_to(REPO).parts)]
 TOP = {p.name for p in REPO.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))}
 NAMED = re.compile(r"`((?:[\w.-]+/)+[\w.-]*)`")       # `folder/...`: no placeholder, option or wildcard in it
-BUDGET = {"AGENTS.md": 1700, "CLAUDE.md": 100, "tools/agent_templates/rules.md": 3800,
-          "tools/agent_templates/_search.md": 6300}       # the sizes the 2026-12 ablation left
+BUDGET = {"AGENTS.md": 1700, "CLAUDE.md": 100, "tools/agent_templates/rules.md": 1500}   # what the 2026-12 ablation left
 
 
 class Docs(unittest.TestCase):

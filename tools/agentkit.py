@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """python -s -B <PROJECT>/tools/bootstrap.py agents <command> ... -- this checkout's agent integration (llm.md 11):
 tools/agent_templates/ rendered into Claude Code's global configuration, i.e. a marked block in .claude/CLAUDE.md (the
-rest of the file kept byte for byte), the raw-search and llm-wiki-setup skills and the raw-retriever subagent.
+rest of the file kept byte for byte) and the llm-wiki-setup skill.
 Standard library only.
 
   status                              each item absent, current, stale (an older version this tool wrote), modified
@@ -34,9 +34,7 @@ _END = re.compile(r"^<!-- llm-wiki-raw-layer:end -->[ \t]*(?:\r?\n|\Z)", re.M)
 BOM = b"\xef\xbb\xbf"
 CLAUDE_MD = ".claude/CLAUDE.md"
 # (template, path): each file is its template rendered, frontmatter included as written
-GLOBAL_FILES = (("raw-search.md", ".claude/skills/raw-search/SKILL.md"),
-                ("llm-wiki-setup.md", ".claude/skills/llm-wiki-setup/SKILL.md"),
-                ("raw-retriever.md", ".claude/agents/raw-retriever.md"))
+GLOBAL_FILES = (("llm-wiki-setup.md", ".claude/skills/llm-wiki-setup/SKILL.md"),)
 _VAR = re.compile(r"\{\{(include:)?([A-Za-z0-9_.-]+)\}\}")
 
 
@@ -61,8 +59,7 @@ def values(found):
     posix = PROJECT.as_posix()
     run = f'python -s -B "{posix}/manage.py"'
     return {"PROJECT": str(PROJECT), "APPS": ", ".join(found), "RUN": run,
-            "BOOT": f'python -s -B "{posix}/tools/bootstrap.py"', "DOC": f"{posix}/", "WHERE": "from any folder",
-            "BASH_SEARCH": f"Bash({run} search:*)"}
+            "BOOT": f'python -s -B "{posix}/tools/bootstrap.py"', "DOC": f"{posix}/", "WHERE": "from any folder"}
 
 
 def render(name, vals, _depth=0):

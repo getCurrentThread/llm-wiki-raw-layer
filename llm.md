@@ -766,7 +766,7 @@ be searched and this runbook found from any folder. It needs no elevation and to
    configuration (rule 10).
 3. With that yes, the same command without `--dry-run`. `install` refuses a `modified` or `foreign` item and replaces
    nothing: the owner moves it away by hand first.
-   Gate: `agents status` exits 0, and in a new Claude Code session opened outside `<PROJECT>`, `/raw-search` answers.
+   Gate: `agents status` exits 0.
 4. Re-run `install` after `git pull` or a moved checkout: a template change shows as `stale`, a moved one as
    `project_mismatch`.
 
