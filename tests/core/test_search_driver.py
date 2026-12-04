@@ -23,7 +23,7 @@ from unittest import mock
 
 from rawlayer.capture import fsio
 from rawlayer.management.commands import search as search_cmd
-from rawlayer.search import driver as drv, fts, index
+from rawlayer.search import dense, driver as drv, fts, index
 from tests.core import appfix as h
 from tests.core import toyfix as T
 from tests.core.toyapp import search as toy
@@ -399,6 +399,17 @@ class TestOutputForms(unittest.TestCase):
             seen["break"] += any(len(str(v).splitlines()) > 1 for r in rows for v in r.values())
         h.forall(check, self.CASES)
         self.assertTrue(all(seen[k] > 20 for k in ("context", "apps", "page", "break")), seen)
+
+    def test_help_does_not_ask_for_the_config_manage_py_passes(self):
+        """`manage.py search <app>` and `embed <app>` pass the app's own --config, so their usage lines print it as
+        optional: read as required, it sent agents looking for a config file outside the checkout. Without one, a
+        usage error."""
+        p = index.Parser(prog="x")
+        index.add_search_arguments(p, ["hits"])
+        self.assertIn("[--config CONFIG]", p.format_usage())
+        self.assertIn("[--config CONFIG]", dense._parser().format_usage())
+        with self.assertRaises(index.UsageError):
+            index.load_data_root(None)
 
     def test_search_all_help_is_the_first_apps(self):
         """For -h or --help at any place among `search all`'s arguments and any exit code of the first app's help: only

@@ -106,6 +106,8 @@ def load_data_root(config_path):
     """data_root, as a Path, from a capture config file; nothing else in it is read. It must be an existing
     absolute directory inside the protected data parent (capture.paths.DATA_PARENT, the ACL'd and Search-excluded
     folder), and <data_root>/index must not lead out of it through a junction: the index holds plaintext."""
+    if not config_path:
+        raise UsageError("--config is missing")
     try:
         d = fsio.read_json(config_path)
     except OSError:
@@ -868,7 +870,7 @@ def like(col, value):
 
 def add_search_arguments(p, modes, sender_help="substring of the sender name (or an exact user id)"):
     """Arguments every source's search subcommand shares (sender_help: what --sender matches in this source)."""
-    p.add_argument("--config", required=True, help="capture config file (only data_root is read)")
+    p.add_argument("--config", help="config file, only data_root is read (manage.py passes the app's own)")
     p.add_argument("query", nargs="?", default=None, metavar="QUERY",
                    help="search terms: words AND-ed, \"exact phrase\", a OR b, -exclude, prefix*")
     p.add_argument("-q", "--query", dest="query_opt", default=None, metavar="QUERY",

@@ -431,7 +431,7 @@ def _parser():
                        "(<data_root>/index/<app>.vec.sqlite) for search --hybrid. Needs Ollama on this machine and "
                        "sqlite-vec (llm.md 12).")
     ap.add_argument("app")
-    ap.add_argument("--config", required=True, help="capture config file (only data_root is read)")
+    ap.add_argument("--config", help="config file, only data_root is read (manage.py passes the app's own)")
     ap.add_argument("--model", help=f"Ollama embedding model (default: the sidecar's, else {DEFAULT_MODEL})")
     ap.add_argument("--dims", type=int, help=f"vector size (default: the sidecar's, else {DEFAULT_DIMS})")
     ap.add_argument("--url", help=f"the Ollama server, a loopback IP only (default: the sidecar's, else {DEFAULT_URL})")
