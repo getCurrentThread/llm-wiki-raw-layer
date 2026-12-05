@@ -52,8 +52,8 @@ def main(argv=None):
             raise C.Refused(f"{a.app} declares no wiki export (its wiki in config/apps.py)")
         prefix, kind = app.wiki
         search = getattr(registry.search_modules().get(a.app), "APP", None)
-        if "chunk_units" not in (search or {}):     # the message predates APP: collect prints what it printed
-            raise C.Refused(f"{a.app} has no search driver that chunks its index (search.DRIVER.chunk_units)")
+        if "chunk_units" not in (search or {}):
+            raise C.Refused(f"{a.app} has no search APP that chunks its index (chunk_units in {a.app}/search.py)")
         search = s.complete(search)
         config = a.config or default_config(a.app)
         data_root = s.load_data_root(config)
