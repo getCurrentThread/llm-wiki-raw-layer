@@ -138,6 +138,16 @@ def _optional(module):
         raise
 
 
+def _search(name):
+    """The app's search module, or None; one on rawlayer/core/search.py (it holds APP) in the old shape (SPEC, DRIVER)
+    that the contract check, check and collect read. Coexistence: goes when they read APP, with the last app's move."""
+    mod = _optional(name + ".search")
+    if mod is None or not hasattr(mod, "APP"):
+        return mod
+    from .core import search  # noqa: PLC0415 -- the core imports the registry
+    return search.old_driver(mod.APP)
+
+
 def _archive_inputs(prefix):
     """The inputs of an app whose origins.py has no resolve(): none, or the archive `<prefix>_archive`, the config's
     "sources" path."""
@@ -170,7 +180,7 @@ def load_app(app):
         origins=tuple(cls() for cls in origins.ORIGINS),
         inputs=origins if hasattr(origins, "resolve") else _archive_inputs(app.archive),
         words=tuple(getattr(origins, "WORDS", ())), patterns=tuple(getattr(origins, "PATTERNS", ())),
-        search=_optional(name + ".search"))
+        search=_search(name))
 
 
 def load(names):

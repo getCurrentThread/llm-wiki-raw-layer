@@ -1,11 +1,14 @@
-"""claudecode index: incremental == rebuild over random rounds, browsing pages through every row once, the erasure
-path, a whole session with its subagents."""
+"""claudecode on rawlayer/core/search.py: incremental == rebuild over random rounds, browsing pages through every row
+once, the erasure path, a whole session with its subagents, the index step and collect through driver.main and the
+registry's old-shape view."""
 import json
 import sqlite3
 import unittest
 from contextlib import closing
+from rawlayer import collect, registry
+from rawlayer.core import search as s
 from rawlayer.search import fts, index
-from claudecode.search import DRIVER, SPEC, ClaudeCodeApplier
+from claudecode.search import APP
 from .fixtures import Fixture, CID, MID, row
 from tests.core import appfix as h
 
@@ -39,7 +42,7 @@ class PropertyTests(unittest.TestCase):
         for w in writes:
             fx.write(w)
             self.assertEqual(h.capture(fx), 0)
-            index.update(fx.data_root, SPEC)
+            s.update(fx.data_root, APP)
         return fx
 
     def browse(self, fx, *args):
@@ -52,14 +55,14 @@ class PropertyTests(unittest.TestCase):
         """For all ledgers of random rounds (rows added, texts edited): the index caught up after every round equals
         the one rebuilt from the whole ledger, row ids included (invariant)."""
         def snapshot(fx):
-            with closing(sqlite3.connect(index.index_path(fx.data_root, SPEC))) as con:
+            with closing(sqlite3.connect(s.index_path(fx.data_root, APP))) as con:
                 return {t: con.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall()
                         for t in ("msgs", "sessions", "counts")}
 
         def check(rng):
             fx = self.indexed(generated(rng, rounds=3))
             incremental = snapshot(fx)
-            index.update(fx.data_root, SPEC, rebuild=True)
+            s.update(fx.data_root, APP, rebuild=True)
             self.assertEqual(incremental, snapshot(fx))
         h.forall(check, ROUND_CASES)
 
@@ -74,11 +77,11 @@ class PropertyTests(unittest.TestCase):
             rows = [(cid, r) for cid, parts in writes[-1].items() for r in parts[0]]
             want = sorted(f"cc:msg:{cid}:{r['uuid']}" for cid, r in rows)
             ties.append(len(rows) - len({(cid, r["ts"], r["n"]) for cid, r in rows}))     # the old key's duplicates
-            with closing(sqlite3.connect(index.index_path(fx.data_root, SPEC))) as con:
+            with closing(sqlite3.connect(s.index_path(fx.data_root, APP))) as con:
                 con.row_factory = sqlite3.Row
                 for r in con.execute("SELECT * FROM msgs"):
-                    self.assertEqual(DRIVER.parse_cursor(DRIVER.cursor(r), "--before"),
-                                     tuple(r[c] for c in DRIVER.sort_cols))
+                    self.assertEqual(APP["cursor"](APP["hit"](r, 0, [], 140)["cursor"], "--before"),
+                                     tuple(r[c] for c in APP["sort_cols"]))
             for limit in ("1", "2", "3"):
                 env = self.browse(fx, "--limit", limit)
                 older = env["rows"]
@@ -101,7 +104,7 @@ class SearchTests(unittest.TestCase):
         self.fx = Fixture()
         self.addCleanup(h.force_rmtree, self.fx.base)
         self.assertEqual(h.capture(self.fx), 0)
-        index.update(self.fx.data_root, SPEC)
+        s.update(self.fx.data_root, APP)
 
     def query(self, *args):
         rc, out, err = h.run_rawsearch(["claudecode", "--config", self.fx.config_path, "--json", "--fields", "all", *args])
@@ -109,19 +112,21 @@ class SearchTests(unittest.TestCase):
         return json.loads(out)
 
     def test_purged_clears_search_text(self):         # the erasure path: neither the message nor its FTS entry stays
-        con = sqlite3.connect(":memory:")
+        con = sqlite3.connect(":memory:", isolation_level=None)
         self.addCleanup(con.close)
         fts.register_functions(con)
-        con.executescript(index.META_DDL)
-        SPEC.create_tables(con)
-        SPEC.create_triggers(con)
-        app, rec = ClaudeCodeApplier(con, False), h.records(self.fx)[0]
-        app.record(rec, 1)
-        app.end_manifest(1)
+        con.executescript(s.META_DDL)
+        con.executescript(APP["schema"])
+        con.execute(fts.fts_ddl("msgs"))
+        for stmt in s.fts_triggers("msgs"):
+            con.execute(stmt)
+        st, rec = s.new_state(APP, False), h.records(self.fx)[0]
+        APP["fold"](con, rec, 1, st)
+        APP["derive"](con, st)
         match = "SELECT count(*) FROM msgs_fts WHERE msgs_fts MATCH 'deployment'"
         self.assertEqual(con.execute(match).fetchone()[0], 1)
-        app.record(dict(rec, op="purged", rev=2, native=None), 2)
-        app.end_manifest(2)
+        APP["fold"](con, dict(rec, op="purged", rev=2, native=None), 2, st)
+        APP["derive"](con, st)
         self.assertEqual(con.execute("SELECT message,tools,ng FROM msgs").fetchone(), ("", "", ""))
         self.assertEqual(con.execute(match).fetchone()[0], 0)
 
@@ -132,8 +137,30 @@ class SearchTests(unittest.TestCase):
                                   ts="2024-10-01T00:00:01Z")]],
                      "other": [[row("other", session="other")]]})
         self.assertEqual(h.capture(self.fx), 0)
-        index.update(self.fx.data_root, SPEC)
+        s.update(self.fx.data_root, APP)
         result = self.query("--session", CID, "--limit", "1")
         self.assertEqual((result["mode"], result["total"]), ("session", 3))
         self.assertEqual([r["key"] for r in result["rows"]],
                          [f"cc:msg:{CID}:{MID}", f"cc:msg:{agent}:agent-reply", f"cc:msg:{CID}:reply"])
+
+    def test_index_step_runs_on_the_core(self):
+        """capture's index step (driver.main ["index", ...]) is served by the core: the line of counts, then current."""
+        s.update(self.fx.data_root, APP, rebuild=True)
+        self.fx.write({CID: [[row(), row("second", n=1)]]})
+        self.assertEqual(h.capture(self.fx), 0)
+        rc, out, err = h.run_rawsearch(["index", "--config", self.fx.config_path, "--json"])
+        self.assertEqual((rc, err), (0, ""))
+        rep = json.loads(out)["claudecode"]
+        self.assertEqual((rep["action"], rep["manifests"], rep["records"], rep["behind"]), ("updated", 1, 1, False))
+        rc, out, _err = h.run_rawsearch(["index", "--config", self.fx.config_path])
+        self.assertEqual(rc, 0)
+        self.assertRegex(out, r"^claudecode: current seq=2 ledger_seq=2 manifests=0 records=0 seconds=[0-9.]+\n$")
+
+    def test_collect_reads_the_old_shape(self):
+        """collect's path (rawlayer/commands/collect.py) on the registry's view of APP: open, stamp check, export."""
+        drv = registry.search_modules()["claudecode"].DRIVER
+        con, _meta, fresh = index.open_search(self.fx.data_root, drv.spec)
+        self.addCleanup(con.close)
+        self.assertEqual(drv.changed_containers(con, 0), ["session-one"])
+        rep = collect.export("claudecode", "chat", drv, con, self.fx.base / "vault", dry_run=True)
+        self.assertEqual((rep["files"], rep["written"], fresh["stale"]), (1, 1, False))

@@ -685,6 +685,11 @@ def main(argv=None):
         return rc
     try:
         mods = dict(registry.search_modules())
+        # coexistence: an app whose search.py holds APP runs on rawlayer/core/search.py (every caller of this main
+        # comes through here); goes with this module when the last app has moved
+        if len(mods) == 1 and hasattr(next(iter(mods.values())), "APP"):
+            from ..core import search  # noqa: PLC0415
+            return search.main(argv)
         a = _parser(mods).parse_args(argv)
         if a.command == "index":
             return cmd_index(a, mods)

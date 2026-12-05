@@ -60,6 +60,7 @@ class TestRefusals(unittest.TestCase):
             "an archive key taken": lambda: [f("arc1", archive="ar", inputs=False), f("arc2", archive="ar", inputs=False)],
             "a search SPEC named otherwise": lambda: [f("srch", search=types.SimpleNamespace(
                 SPEC=types.SimpleNamespace(name="other")))],
+            "a search APP named otherwise": lambda: [f("srapp", search=types.SimpleNamespace(APP={"name": "other"}))],
             "a vocabulary word's shape": lambda: [f("words", words=["two words"])],
             "one state table, two DDLs": lambda: [f("tab", origins=[_origin("toy_t", state_tables=state[0]),
                                                                     _origin("toy_u", state_tables=state[1])])],
