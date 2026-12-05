@@ -3,10 +3,11 @@ import contextlib
 import io
 import json
 import unittest
+from collections import Counter
 from unittest.mock import patch
 from rawlayer.capture import fsio, publicout
-from rawlayer.capture.model import ContainerError
 from rawlayer.core import search as s
+from rawlayer.core.capture import Failed
 from gmail.fetch import sync, main
 from gmail.origins import MAX_MS, containers, safe_rel
 from gmail.search import APP
@@ -47,14 +48,31 @@ class HardeningTests(unittest.TestCase):
             reads.append(path.name)
             return original(path)
         with patch("gmail.origins.fsio.read_shared", side_effect=read):
-            for c in containers(self.fx.root):
+            for c in containers(self.fx.root, Counter()):
                 reads.clear()
-                list(c.iter_obs())
+                list(c["rows"])
                 self.assertEqual(reads.count("manifest.json"), 1)
-        cs = containers(self.fx.root)
+        cs = containers(self.fx.root, Counter())
         self.fx.save("manifest.json", dict(self.manifest(), generation="changed"))
-        with self.assertRaises(ContainerError):
-            list(cs[0].iter_obs())
+        with self.assertRaises(Failed):
+            list(cs[0]["rows"])
+
+    def test_a_manifest_changed_by_the_end_of_the_listing_fails_the_read(self):
+        """The listing ends with a second read of manifest.json: changed by then, the read fails (exit 75) and notes
+        nothing it counted, an orphan file included, as the old engine dropped the notes of its listed containers."""
+        self.fx.save("exports/20000101T000000000000Z.json", {"version": 1, "messages": []})      # an orphan
+        reads, original = [], fsio.read_shared
+
+        def read(path):
+            reads.append(path.name)
+            moved = path.name == "manifest.json" and reads.count("manifest.json") == 2
+            return original(path) + (b" " if moved else b"")
+        with patch("gmail.origins.fsio.read_shared", side_effect=read):
+            self.assertEqual(h.capture(self.fx), 75)
+        doc = h.manifests(self.fx)[-1]["origins"]["gm_archive"]
+        self.assertEqual((doc["status"], doc["notes"], doc["containers"]), ("error", {"read_error": 1}, {}))
+        self.assertEqual(h.capture(self.fx), 0)
+        self.assertEqual(h.manifests(self.fx)[-1]["origins"]["gm_archive"]["notes"], {"orphan_file": 1})
 
     def test_path_escape_rejected_without_open(self):
         man = self.manifest()
