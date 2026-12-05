@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """The kakaotalk backup origin on synthetic inputs: pinned genesis records (types, 2^53 ids, derived titles), an
-unchanged re-run and the ledger invariants. Not covered, on purpose: malformed primary keys (counted and skipped);
-vanished, determinism and recovery are core (tests/core)."""
+unchanged re-run and the ledger invariants, schema_base and a column added later. Not covered, on purpose: malformed
+primary keys (counted and skipped); vanished, determinism and recovery are core (tests/core)."""
 import gzip
+import json
 import shutil
+import sqlite3
 import unittest
 
 from rawlayer.capture import canon
@@ -42,3 +44,20 @@ class TestCapture(unittest.TestCase):
         self.assertEqual((bad, nums["containers_skipped"], nums["containers_checked"]), ({}, 0, 2))
         self.assertEqual(sum(1 for r in h.records(self.fx) if r["kind"] == "msg"), 6)     # the 2^53 row included
 
+    def test_schema_base_and_a_column_added_later(self):
+        """schema_base keeps each table's rev-1 columns: a column added later is left out of every row while it holds
+        its default (no record but the schema's), and taken in where it does not."""
+        self.assertEqual(h.capture(self.fx, ORIGINS), 0)
+        for sql in ("ALTER TABLE chatLogs ADD COLUMN extra2 INTEGER DEFAULT 0", "UPDATE chatLogs SET extra2=5 WHERE logId=2"):
+            con = sqlite3.connect(self.fx.backup / "101.sqlite")
+            con.execute(sql)
+            con.commit()
+            con.close()
+            self.assertEqual(h.capture(self.fx, ORIGINS), 0)
+        recs = [(r["seq"], r["key"], r["rev"], r["native"].get("extra2", "-")) for r in h.records(self.fx) if r["seq"] > 1]
+        self.assertEqual(recs, [(2, "kakao:101@chatLogs", 2, "-"), (3, "kakao:101:msg:2", 2, 5)])
+        con = sqlite3.connect(self.fx.data_root / "raw" / ".state" / "state.sqlite")
+        cols = con.execute("SELECT cols FROM schema_base WHERE origin='backup_decrypted' AND key='kakao:101@chatLogs'").fetchone()
+        con.close()
+        self.assertEqual(json.loads(cols[0])[-2:], ["deleted", "prevLogId"])
+        self.assertEqual(h.replay_diff(self.fx), 0)

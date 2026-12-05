@@ -9,7 +9,6 @@ import sqlite3
 from pathlib import Path
 
 from rawlayer.capture import canon, fsio
-from rawlayer.capture.model import Container, Obs
 
 from . import dumper
 from .. import roomlist
@@ -62,33 +61,33 @@ def backup_containers(ctx):
             continue
         present.add(chat_id)
         out.append(_room_container(ctx, root, name, chat_id, man.get(chat_id), names))
-    ctx.origin_notes["backup_decrypted"]["not_room"] += not_room
+    ctx.notes["not_room"] += not_room
     # SPEC 8.3: a room file that is gone -> no records, note room_gone (C1 reports it)
     before = {k[len("kakao:"):] for (k,) in ctx.state.execute(
         "SELECT key FROM heads WHERE origin='backup_decrypted' AND kind='room' AND op='put'")}
     gone = len(before - present)
     if gone:
-        ctx.origin_notes["backup_decrypted"]["room_gone"] += gone
+        ctx.notes["room_gone"] += gone
     return out
 
 
 def _room_container(ctx, root, name, chat_id, man_entry, names=None):
     path = root / name
-    c = Container(name, canon.source_id(name), asof_s=fsio.mtime_s(path))
+    c = {"sid": canon.source_id(name), "status": "ok", "asof": fsio.mtime_s(path), "facts": {}}
     state = {"con": None}
 
     def it():
         con = fsio.connect_ro(path, immutable=True)
         state["con"] = con
-        c.tables = dumper.table_counts(con)
-        yield Obs("room", f"kakao:{chat_id}", {"chatId": chat_id}, dict(man_entry or {}), None, c.asof_s)
-        yield from dumper.iter_room_obs(con, chat_id, base_for(ctx, "backup_decrypted"), c.notes, c.asof_s,
-                                        counts=c.tables, names=names)
+        tables = c["facts"]["tables"] = dumper.table_counts(con)
+        yield "room", f"kakao:{chat_id}", {"chatId": chat_id}, dict(man_entry or {}), None
+        yield from dumper.iter_room_obs(con, chat_id, base_for(ctx, "backup_decrypted"), ctx.notes, counts=tables,
+                                        names=names)
 
     def cleanup():
+        c["rows"].close()       # rows the core stopped reading (dup_key) keep the file open until closed
         if state["con"] is not None:
             state["con"].close()
 
-    c.iter_obs = it
-    c.cleanup = cleanup
+    c["rows"], c["cleanup"] = it(), cleanup
     return c

@@ -20,7 +20,7 @@ from pathlib import Path
 from Crypto.Cipher import AES
 
 from rawlayer.capture import canon, fsio
-from rawlayer.capture.model import Container, ContainerError, Obs
+from rawlayer.core.capture import Failed
 
 from . import dumper
 from .. import roomlist
@@ -90,7 +90,7 @@ def _read_db(main_path, wal_path, key, work_dir, read):
             fsio.remove_file(tmp)
             for suf in ("-wal", "-shm", "-journal"):
                 fsio.remove_file(tmp.with_name(tmp.name + suf))
-    except (ContainerError, sqlite3.Error, OSError, ValueError):
+    except (Failed, sqlite3.Error, OSError, ValueError):
         return {}
 
 
@@ -160,9 +160,9 @@ def read_wal(wal):
 
 def build_image(key, main, wal):
     """-> (plaintext image bytes or None when pages had to be zero-filled, wal facts).
-    Raises ContainerError('unreadable', ...) when main is not whole pages."""
+    Raises Failed('unreadable', ...) when main is not whole pages."""
     if len(main) == 0 or len(main) % PAGE:
-        raise ContainerError("unreadable", "main_not_page_multiple")
+        raise Failed("unreadable", "main_not_page_multiple")
     facts, frames, commit_size = read_wal(wal)
     n_main = len(main) // PAGE
     latest = {}
@@ -216,7 +216,7 @@ def stable_read(main_p, wal_p):
             return main, wal, before
         if attempt + 1 < ATTEMPTS:
             time.sleep(RETRY_SLEEP)
-    raise ContainerError("unstable", "unstable")
+    raise Failed("unstable", "unstable")
 
 
 # ---------------------------------------------------------------- containers
@@ -233,13 +233,13 @@ def edb_containers(ctx):
     if lkey is not None and (d / LIST_FILE).exists():
         titles = _read_db(d / LIST_FILE, d / (LIST_FILE + "-wal"), lkey, ctx.work_dir, roomlist.chat_titles)
         if titles:
-            ctx.origin_notes["edb"]["titled"] = len(titles)
+            ctx.notes["titled"] = len(titles)
     if ukey is not None and (d.parent / USERS_FILE).exists():
         names = _read_db(d.parent / USERS_FILE, d.parent / (USERS_FILE + "-wal"), ukey, ctx.work_dir,
                          roomlist.user_names)
         if names:
-            ctx.origin_notes["edb"]["named"] = len(names)
-    notes = ctx.origin_notes["edb"]
+            ctx.notes["named"] = len(names)
+    notes = ctx.notes
     names = names or None
     out = []
     present = set()
@@ -262,31 +262,30 @@ def edb_containers(ctx):
 
 
 def _room(ctx, d, name, chat, key, title=None, names=None):
-    rel = "chat_data/" + name
     main_p = d / name
     wal_p = d / (name + "-wal")
-    c = Container(rel, edb_sid(chat), status="clean")
+    c = {"sid": edb_sid(chat), "status": "clean", "asof": None, "facts": {}}
     if key is None:
-        c.status = "no_key"
+        c["status"] = "no_key"
         return c
     held = {"con": None, "tmp": None}
 
     def it():
         main, wal, st = stable_read(main_p, wal_p)
-        c.asof_s = max(int(st[0][1] // 1_000_000_000), int(st[1][1] // 1_000_000_000) if st[1] else 0)
+        c["asof"] = max(int(st[0][1] // 1_000_000_000), int(st[1][1] // 1_000_000_000) if st[1] else 0)
         salt_fp = hashlib.sha256(main[:16]).hexdigest()[:16]
         img, wal_facts = build_image(key, main, wal)
         del main, wal
-        c.wal = wal_facts
+        c["facts"]["wal"] = wal_facts
         if img is None:
-            raise ContainerError("unreadable", "zero_filled")
+            raise Failed("unreadable", "zero_filled")
         if not header_ok(img):
             prev = edb_salt(ctx.state, chat)
             if prev is not None and prev != salt_fp:
-                raise ContainerError("rekeyed", "gate_header")
-            raise ContainerError("unreadable", "gate_header")
+                raise Failed("rekeyed", "gate_header")
+            raise Failed("unreadable", "gate_header")
         if wal_facts["state"] == "bad_header":
-            c.status = "partial"
+            c["status"] = "partial"
         tmp = Path(ctx.work_dir) / (secrets.token_hex(8) + ".sqlite")
         held["tmp"] = tmp
         tmp.write_bytes(img)
@@ -294,19 +293,17 @@ def _room(ctx, d, name, chat, key, title=None, names=None):
         con = fsio.connect_ro(tmp, immutable=True)
         held["con"] = con
         if con.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-            raise ContainerError("unreadable", "quick_check")
-        c.tables = dumper.table_counts(con)
-        yield Obs("room", f"kakao:{chat}",
-                  {"chatId": chat, "salt_fp": salt_fp},
-                  {"title": title} if title else {}, None, c.asof_s)
+            raise Failed("unreadable", "quick_check")
+        tables = c["facts"]["tables"] = dumper.table_counts(con)
+        yield "room", f"kakao:{chat}", {"chatId": chat, "salt_fp": salt_fp}, {"title": title} if title else {}, None
         # the image is a private file written once above: the counts taken before the room record still hold
-        yield from dumper.iter_room_obs(con, chat, base_for(ctx, "edb"), c.notes, c.asof_s, names=names,
-                                        counts=c.tables)
+        yield from dumper.iter_room_obs(con, chat, base_for(ctx, "edb"), ctx.notes, names=names, counts=tables)
         # immutable=1 never writes beside the image; a sidecar means it was not read as one frozen file
         if any(tmp.with_name(tmp.name + suf).exists() for suf in ("-wal", "-shm", "-journal")):
-            raise ContainerError("unreadable", "sidecar_left")
+            raise Failed("unreadable", "sidecar_left")
 
     def cleanup():
+        c["rows"].close()       # rows the core stopped reading (dup_key) keep the image open until closed
         if held["con"] is not None:
             held["con"].close()
         tmp = held["tmp"]
@@ -315,6 +312,5 @@ def _room(ctx, d, name, chat, key, title=None, names=None):
             for suf in ("-wal", "-shm", "-journal"):        # counted in it() (room -> unreadable)
                 fsio.remove_file(tmp.with_name(tmp.name + suf))
 
-    c.iter_obs = it
-    c.cleanup = cleanup
+    c["rows"], c["cleanup"] = it(), cleanup
     return c

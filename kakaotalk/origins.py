@@ -1,16 +1,21 @@
 # -*- coding: utf-8 -*-
-"""kakaotalk's capture side: where its sources are (resolve), the strings its
-readers put in manifests (WORDS, PATTERNS) and ORIGINS; the readers are in readers/.
+"""kakaotalk's capture side: ORIGINS (the capture core's contract, rawlayer/core/capture.py), where its sources are
+(resolve: config.json "sources") and the strings its readers put in manifests (WORDS, PATTERNS); the readers are in
+readers/.
 
-Where the KakaoTalk sources are: config.json "sources".
-
-Strings the KakaoTalk readers put in manifests (origin names, kinds and statuses come from origins.py).
-
-The KakaoTalk origins, in ledger order. Every origin keys messages the same way (kakao:<chatId>:msg:<logId>),
-so a message seen by several of them can be matched across origins."""
+backup_decrypted: decrypted talk-backup room DBs, <chatId>.sqlite (static), one container each, titled and named by
+the backup's own client databases through the manifest and the sibling TalkUserDB.sqlite (readers/out.py).
+edb: the PC client's encrypted room DBs, chat_data/chatLogs_<chatId>.edb (SPEC 10.3, 10.4), one container each: a room
+that does not read completely is routine (no key yet, rekeyed, mid-write), so missing keys go through pending -> absent
+behind the shrink guard. The client's own chat-list and user databases beside the rooms title the rooms and name the
+senders (readers/edb.py; pycryptodome is imported only when edb is read).
+Every origin keys messages the same way (kakao:<chatId>:msg:<logId>), so a message seen by several of them can be
+matched across origins. Both fold schema_base into state.sqlite, edb also edb_salt (kakaotalk/state.py)."""
 from pathlib import Path
+
 from rawlayer.capture import fsio
-from rawlayer.capture.origins import Origin, PendingAbsentMixin
+from rawlayer.core.capture import Guard, Policy
+
 from . import state as kstate
 from .readers import out
 
@@ -39,52 +44,28 @@ PATTERNS = (
 )
 
 
-class KakaoOrigin(Origin):
-    kinds = frozenset({"schema", "msg", "room", "hist", "meta", "attachment"})
-    day_kinds = frozenset({"msg"})
-    state_tables = (kstate.SCHEMA_BASE,)
-
-    def apply_put(self, cur, rec):
-        kstate.apply_schema_base(cur, rec)
+def read_edb(ctx):
+    from .readers import edb  # noqa: PLC0415 -- pycryptodome is needed only when edb is read
+    return edb.edb_containers(ctx)
 
 
-class BackupDecrypted(KakaoOrigin):
-    """Decrypted talk-backup room DBs, <chatId>.sqlite (static), titled and named by the backup's own
-    client databases through the manifest and the sibling TalkUserDB.sqlite."""
-    name = "backup_decrypted"
-
-    def read(self, ctx):
-        return out.backup_containers(ctx)
-
-
-class Edb(PendingAbsentMixin, KakaoOrigin):
-    """The PC client's encrypted room DBs, chat_data/chatLogs_<chatId>.edb (SPEC 10.3, 10.4): a room that does not
-    read completely is routine (no key yet, rekeyed, mid-write), so missing keys go through pending -> absent
-    behind the shrink guard. The client's own chat-list and user databases beside the rooms title the rooms
-    and name the senders."""
-    name = "edb"
-    statuses = PendingAbsentMixin.statuses | {"rekeyed", "no_key", "unreadable"}
-    fail_statuses = frozenset({"unstable", "rekeyed", "no_key", "unreadable"})
-    fail_default = "unreadable"
-    state_tables = KakaoOrigin.state_tables + (kstate.EDB_SALT,)
-
-    def read(self, ctx):
-        from .readers import edb  # noqa: PLC0415 -- pycryptodome is needed only when edb is read
-        return edb.edb_containers(ctx)
-
-    def apply_put(self, cur, rec):
-        super().apply_put(cur, rec)
-        kstate.apply_edb_salt(cur, rec)
-
-    def estimate_peak(self, inputs):
-        # two copies of the largest room (main + WAL): the image and its plaintext temp file
-        room = 0
-        d = Path(inputs.edb_dir)
-        if d.is_dir():
-            for p in d.iterdir():
-                if p.name.startswith("chatLogs_") and p.name.endswith(".edb"):
-                    room = max(room, fsio.size(p) + fsio.size(p.with_name(p.name + "-wal")))
-        return 2 * room
+def edb_peak(inputs):
+    """Two copies of the largest room (main + WAL): the image and its plaintext temp file."""
+    room = 0
+    d = Path(inputs.edb_dir)
+    if d.is_dir():
+        for p in d.iterdir():
+            if p.name.startswith("chatLogs_") and p.name.endswith(".edb"):
+                room = max(room, fsio.size(p) + fsio.size(p.with_name(p.name + "-wal")))
+    return 2 * room
 
 
-ORIGINS = (BackupDecrypted, Edb)
+KINDS = ("schema", "msg", "room", "hist", "meta", "attachment")
+SCHEMA_BASE = kstate.SCHEMA_BASE + (kstate.apply_schema_base,)
+
+ORIGINS = {
+    "backup_decrypted": Policy(read=out.backup_containers, kinds=KINDS, day_kinds=("msg",), tables=(SCHEMA_BASE,)),
+    "edb": Policy(read=read_edb, kinds=KINDS, day_kinds=("msg",), guard=Guard(0.9, 50, 0.01),
+                  fail=("unreadable", "unstable", "rekeyed", "no_key"),
+                  tables=(SCHEMA_BASE, kstate.EDB_SALT + (kstate.apply_edb_salt,)), peak=edb_peak),
+}

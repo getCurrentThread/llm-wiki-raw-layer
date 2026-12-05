@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 """The edb origin on synthetic SQLCipher-style files: statuses, WAL handling, unreadable rooms, checkpoint race, a partial
-room keeping pending, a sidecar appearing mid-read, exit 75 for defective inputs. Not covered, on purpose: rekeyed rooms,
-the shrink guard, absent records / two-phase / flap, recovery (core)."""
+room keeping pending, a sidecar appearing mid-read, exit 75 for defective inputs; pending -> absent, the shrink guard,
+rekeyed rooms and the state tables as the old engine ran them (PendingAbsentMixin). Not covered, on purpose: flap,
+recovery (core)."""
 import hashlib
 import os
 import shutil
+import sqlite3
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -220,3 +222,105 @@ class TestEdbRead(EdbBase):
                 self.keystore()
                 shutil.rmtree(self.cd, ignore_errors=True)
 
+
+class TestEdbTwoPhase(EdbBase):
+    def state(self, sql):
+        con = sqlite3.connect(self.fx.data_root / "raw" / ".state" / "state.sqlite")
+        try:
+            return con.execute(sql).fetchall()
+        finally:
+            con.close()
+
+    def last_records(self):
+        seq = len(h.manifests(self.fx))
+        return [(r["key"], r["op"], r["rev"]) for r in h.records(self.fx) if r["seq"] == seq]
+
+    def test_pending_absent_drop_and_rooms_not_read(self):
+        """A missing row is pending, then absent at the next clean read of its room (src and src_asof_s the room's);
+        one seen again is dropped. A room gone or without a key this run leaves its pending rows as they are."""
+        self.room(51, rows(51, 1, 40))
+        self.room(52, rows(52, 1, 40))
+        self.assertEqual(self.capture(), 0)
+        self.room(51, rows(51, 1, 37))
+        self.room(52, rows(52, 1, 39))
+        self.assertEqual(self.capture(), 0)
+        self.assertEqual(self.edb()["pending"], {"add": ["kakao:51:msg:38", "kakao:51:msg:39", "kakao:51:msg:40",
+                                                         "kakao:52:msg:40"], "drop": []})
+        self.room(51, rows(51, 1, 37) + rows(51, 40, 40))
+        (self.cd / "chatLogs_52.edb").replace(self.plain / "52.edb")
+        self.assertEqual(self.capture(), 0)
+        asof = (self.cd / "chatLogs_51.edb").stat().st_mtime_ns // 1_000_000_000
+        self.assertEqual((self.edb()["pending"], self.edb()["counts"], self.edb()["notes"]),
+                         ({"add": [], "drop": ["kakao:51:msg:40"]}, {"put": 0, "absent": 2}, {"room_gone": 1}))
+        self.assertEqual([(r["key"], r["rev"], r["src"], r["src_asof_s"]) for r in h.records(self.fx) if r["op"] == "absent"],
+                         [("kakao:51:msg:38", 2, sid(51), asof), ("kakao:51:msg:39", 2, sid(51), asof)])
+        (self.plain / "52.edb").replace(self.cd / "chatLogs_52.edb")
+        key = self.keys.pop(52)
+        self.keystore()
+        self.assertEqual(self.capture(), 0)
+        self.assertEqual((self.cont(52)["status"], self.state("SELECT key FROM heads WHERE pending > 0")),
+                         ("no_key", [("kakao:52:msg:40",)]))
+        self.keys[52] = key
+        self.keystore()
+        self.assertEqual(self.capture(), 0)
+        self.assertEqual((self.last_records(), self.state("SELECT key FROM heads WHERE pending > 0")),
+                         ([("kakao:52:msg:40", "absent", 2)], []))
+        self.assertEqual((h.replay_diff(self.fx), h.invariants(self.fx)[0]), (0, {}))
+
+    def test_the_shrink_guard_commits_puts_and_drops(self):
+        """A run that observes less than 90% of what its clean rooms held is suspect: no row turns pending or absent,
+        but its puts and its drops commit."""
+        self.room(61, rows(61, 1, 40))
+        self.room(62, rows(62, 1, 40))
+        self.assertEqual(self.capture(), 0)
+        self.room(62, rows(62, 1, 39))
+        self.assertEqual(self.capture(), 0)
+        self.room(61, rows(61, 1, 20))                         # 20 of 86 keys missing
+        self.room(62, rows(62, 1, 41))                         # 40 seen again, 41 new
+        self.assertEqual(self.capture(), 3)
+        d = self.edb()
+        self.assertEqual((d["status"], d["notes"], d["counts"], d["pending"]),
+                         ("suspect", {"shrink_guard": 1}, {"put": 1, "absent": 0}, {"add": [], "drop": ["kakao:62:msg:40"]}))
+        self.assertEqual((self.last_records(), self.state("SELECT key FROM heads WHERE pending > 0")),
+                         ([("kakao:62:msg:41", "put", 1)], []))
+
+    def test_rekeyed_room_and_the_state_tables(self):
+        """A room whose header fails under a salt other than the one edb_salt holds is rekeyed (no record); with its new
+        key the room record is put with the new salt, edb_salt follows, schema_base keeps each table's rev-1 columns."""
+        self.room(71, rows(71, 1, 3))
+        self.room(72, rows(72, 1, 3))                           # read clean: the guard sees an observed room
+        self.assertEqual(self.capture(), 0)
+        fp = self.state("SELECT chat_id, salt_fp FROM edb_salt")
+        E.place_room(self.fx, 71, rows(71, 1, 3), E.key_for(710), salt=b"\x07" * 16)      # the store keeps the old key
+        self.assertEqual(self.capture(), 0)
+        self.assertEqual((self.cont(71)["status"], self.edb()["notes"], self.last_records(),
+                          self.state("SELECT chat_id, salt_fp FROM edb_salt")), ("rekeyed", {"gate_header": 1}, [], fp))
+        self.keys[71] = E.key_for(710)
+        self.keystore()
+        self.assertEqual(self.capture(), 0)
+        self.assertEqual((self.cont(71)["status"], self.last_records(), self.state("SELECT chat_id, salt_fp FROM edb_salt")),
+                         ("clean", [("kakao:71", "put", 2)], [("71", hashlib.sha256(b"\x07" * 16).hexdigest()[:16])] + fp[1:]))
+        self.assertEqual(self.state("SELECT origin, key FROM schema_base WHERE key LIKE 'kakao:71@%'"),
+                         [("edb", "kakao:71@chatLogHistory"), ("edb", "kakao:71@chatLogs")])
+        self.assertEqual(h.replay_diff(self.fx), 0)
+
+    def test_a_room_the_core_stops_reading_leaves_no_image(self):
+        """Its rows stopped at a repeated key (dup_key), the room's cleanup still removes the plaintext image: the rows
+        are closed first, so the database file is no longer held open."""
+        self.room(91, rows(91, 1, 3))
+        self.room(92, rows(92, 1, 3))
+        real_rows, real_remove, left = src_kakao_edb.dumper.iter_room_obs, fsio.remove_file, []
+
+        def twice(con, chat, *a, **kw):
+            for row in real_rows(con, chat, *a, **kw):
+                yield row
+                if chat == "91" and row[0] == "msg":          # while the table's cursor is open
+                    yield row
+
+        def remove(path):
+            real_remove(path)
+            if Path(path).suffix == ".sqlite":
+                left.append(Path(path).exists())
+        with mock.patch.object(src_kakao_edb.dumper, "iter_room_obs", twice), mock.patch.object(fsio, "remove_file", remove):
+            self.assertEqual(self.capture(), 0)
+        self.assertEqual((self.cont(91)["status"], self.edb()["notes"], left), ("unreadable", {"dup_key": 1}, [False, False]))

@@ -3,7 +3,7 @@
 import hashlib
 
 from rawlayer.capture import canon
-from rawlayer.capture.model import ContainerError, Obs
+from rawlayer.core.capture import Failed
 
 
 TABLE_KIND = {"chatLogs": "msg", "chatLogHistory": "hist", "chatLogMeta": "meta", "chatLog_attachment": "attachment"}
@@ -51,11 +51,11 @@ def make_row_native(cols, row, base, defaults):
     return out
 
 
-def iter_room_obs(con, chat_id, base_for, notes, asof_s, counts, names=None):
-    """Yield schema + row observations of one room DB. `base_for(schema_key)` returns the rev-1 column
-    names (or None). `names`, when given ({str(authorId): account display name}, from the client's user
-    database), labels each message's sender. `counts` (table_counts of the same frozen connection) is each
-    table's expected row count. Raises ContainerError('count_mismatch', ...) when the rows read disagree with it."""
+def iter_room_obs(con, chat_id, base_for, notes, counts, names=None):
+    """Yield the schema and table rows (kind, key, native, derived, ts_ms) of one room DB. `base_for(schema_key)`
+    returns the rev-1 column names (or None). `names`, when given ({str(authorId): account display name}, from the
+    client's user database), labels each message's sender. `counts` (table_counts of the same frozen connection) is
+    each table's expected row count. Raises Failed('count_mismatch', ...) when the rows read disagree with it."""
     tables = list_tables(con)
     infos = {}
     for t in tables:
@@ -63,7 +63,7 @@ def iter_room_obs(con, chat_id, base_for, notes, asof_s, counts, names=None):
             continue
         info = infos[t] = table_info(con, t)
         skey = f"kakao:{chat_id}@{t}"
-        yield Obs("schema", skey, schema_native(t, info), {}, None, asof_s)
+        yield "schema", skey, schema_native(t, info), {}, None
     for t in tables:
         kind = TABLE_KIND.get(t)
         if kind is None:
@@ -99,9 +99,9 @@ def iter_room_obs(con, chat_id, base_for, notes, asof_s, counts, names=None):
                 if names:
                     nm = names.get(canon.as_str(raw.get("authorId")))
                     derived = {"sender": nm} if isinstance(nm, str) and nm.strip() else {}
-            yield Obs(kind, key, native, derived, ts, asof_s)
+            yield kind, key, native, derived, ts
         if seen != expected:
-            raise ContainerError("count_mismatch", "count_mismatch")
+            raise Failed("count_mismatch", "count_mismatch")
 
 
 # KakaoTalk value rule (SPEC 6): the message timestamp.
