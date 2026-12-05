@@ -1,4 +1,5 @@
-"""Private, atomic archive publication shared by the app-owned fetch steps, and the origin base of their archives."""
+"""Private, atomic archive publication shared by the app-owned fetch steps, and the checks their readers share
+(strict_json, partitions, orphans)."""
 import contextlib
 import datetime as dt
 import json
@@ -10,8 +11,7 @@ import sys
 import uuid
 
 from rawlayer.capture.fsio import lock_fd, unlock_fd
-from rawlayer.capture import canon, fsio
-from rawlayer.capture.origins import Origin, OriginRead, Unstable
+from rawlayer.capture import fsio
 from rawlayer.registry import identifiers, text  # noqa: F401 -- the apps import them from here
 
 
@@ -119,67 +119,6 @@ def read_token(env, configured, bad):
     if not value or re.search(bad, value):
         raise FetchError("auth_required")
     return value
-
-
-class ArchiveOrigin(Origin):
-    """An origin that reads the archive its app's fetch step keeps (AppConfig.archive `p`): it is named `<p>_archive`
-    as its input attribute is, an app calls `self.fetch(ctx)` first in read / read_once, and `peak` lists the
-    (folder below the archive, glob) pairs whose files a capture may copy: estimate_peak is their size (none: 0)."""
-    peak = ()
-
-    def fetch(self, ctx):
-        """With the app's *_sync on, run its fetch step into the archive first (unless the fetch step itself started
-        this capture: RAWLAYER_ARCHIVE_READY). Any fetch error stops the read, so nothing half-fetched is diffed."""
-        if getattr(ctx.cfg, self.name.removesuffix("_archive") + "_sync") \
-                and os.environ.get("RAWLAYER_ARCHIVE_READY") != "1":
-            import importlib
-            from rawlayer.capture.run import prechecked
-            prechecked(getattr(ctx.inputs, self.name))
-            app = type(self).__module__.partition(".")[0]       # the app's folder: <app>/origins.py holds the origin
-            if importlib.import_module(app + ".fetch").sync_config(ctx.cfg).get("errors"):
-                raise FetchError("collection_incomplete")
-
-    def estimate_peak(self, inputs):
-        root = getattr(inputs, self.name)
-        return sum(p.stat().st_size for folder, pattern in self.peak for p in (root / folder).glob(pattern)
-                   if p.is_file())
-
-
-class ArchivePass:
-    """One stable pass over an archive whose manifest.json lists immutable exports/ partitions (claudecode,
-    discord): the OriginRead, its containers, the partition checks, the orphan count and the stability check."""
-
-    def __init__(self, root, denylist, origin):
-        self.root = Path(root)
-        self.manifest = self.root / "manifest.json"
-        self.before = fsio.read_shared(self.manifest)
-        self.man = strict_json(self.before)
-        self.rd = OriginRead(origin, denylist)
-        self.referenced = set()
-
-    def container(self, rel, status="ok", path=None):
-        sid = canon.source_id(rel)
-        self.rd.containers[sid] = {"status": status}
-        if status == "ok":
-            self.rd.asof[sid] = fsio.mtime_s(path or self.manifest)
-        return sid
-
-    def failed(self, note, head, files, safe):
-        """A container that cannot be trusted: its manifest entry and every safe partition of it are errors."""
-        self.rd.notes[note] += 1
-        self.container(head, "error")
-        for rel in files:
-            if safe(rel):
-                self.container(rel, "error")
-
-    def partitions(self, files, safe, within, items, count, owner, mismatch, project=list):
-        return partitions(self.root, files, safe, within, items, count, owner, mismatch, project)
-
-    def finish(self):
-        self.rd.notes["orphan_file"] += orphans(self.root, self.referenced)
-        if fsio.read_shared(self.manifest) != self.before:
-            raise Unstable()
-        return self.rd
 
 
 def partitions(root, files, safe, within, items, count, owner, mismatch, project=list):

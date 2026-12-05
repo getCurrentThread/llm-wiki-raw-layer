@@ -1,16 +1,19 @@
 # -*- coding: utf-8 -*-
-"""notion's capture side: ORIGINS (the registry's contract, rawlayer/registry.py), the strings its
+"""notion's capture side: ORIGINS (the capture core's contract, rawlayer/core/capture.py), the strings its
 reader puts in manifests (WORDS, PATTERNS) and the reader itself.
 
-One lazy, atomically replaced snapshot per container; tombstones retain all keys."""
+nt_archive: the fetch step's archive, one atomically replaced JSON snapshot per container, read container by
+container: pages/<id[:2]>/<id>.json (the page record, its blocks and comments), ds/<id>.json (a data source record)
+and users.json (user records). A container is read and checked whole before its first row (all or nothing:
+bad_file); every record carries its file's mtime. A tombstone (a page's _gone_at) keeps all its keys."""
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
+
 from appkit.archive import strict_json
 from rawlayer.capture import canon, fsio
-from rawlayer.capture.model import Container, ContainerError, Obs
 from rawlayer.capture.canon import iso_ms
-from appkit.archive import ArchiveOrigin
+from rawlayer.core.capture import Failed, Policy, size
 
 
 def nt_id(value):
@@ -85,64 +88,56 @@ def _page(obj, expected):
         if bid not in seen:
             order.append([bid, depth, parent])
             seen.add(bid)
-    result = [Obs("page", "nt:page:" + expected, page, {"order": order}, iso_ms(page.get("last_edited_time")))]
+    result = [("page", "nt:page:" + expected, page, {"order": order}, iso_ms(page.get("last_edited_time")))]
     for kind, values in (("block", blocks), ("comment", comments)):
         for ident, value in sorted(values.items()):
-            result.append(Obs(kind, f"nt:{kind}:{expected}:{ident}", value, {},
-                              iso_ms(value.get("last_edited_time") or value.get("created_time"))))
+            result.append((kind, f"nt:{kind}:{expected}:{ident}", value, {},
+                           iso_ms(value.get("last_edited_time") or value.get("created_time"))))
     return result
 
 
+def _rows(c, path, rel, within):
+    """The rows of one container, read whole before the first is given; sets c["asof"]. Failed(error, bad_file)
+    when it cannot be trusted."""
+    try:
+        if not path.resolve().is_relative_to(within):
+            raise ValueError("path")
+        obj = strict_json(fsio.read_shared(path))
+        c["asof"] = fsio.mtime_s(path)
+        if rel.startswith("pages/"):
+            ident = nt_id(path.stem)
+            # one spelling per page id (uuid.UUID reads many): two files must never yield one key
+            if ident is None or rel != f"pages/{ident[:2]}/{ident}.json" or not isinstance(obj, dict):
+                raise ValueError("page")
+            rows = _page(obj, ident)
+        elif rel.startswith("ds/"):
+            ident = nt_id(path.stem)
+            if not isinstance(obj, dict) or ident != path.stem or nt_id(obj.get("id")) != ident:
+                raise ValueError("ds")
+            rows = [("ds", "nt:ds:" + ident, project(obj), {}, None)]
+        else:
+            rows = [("user", "nt:user:" + ident, value, {}, None) for ident, value in sorted(_objects(obj).items())]
+        yield from rows
+    except (OSError, ValueError, AttributeError, TypeError):
+        raise Failed("error", "bad_file") from None
+
+
 def containers(root):
+    """The containers of the archive at root, all listed before any is read."""
     root = Path(root)
     if not root.is_dir():
         raise OSError("archive missing")
-    out = []
-    root_resolved = root.resolve()
-    paths = sorted((root / "pages").rglob("*.json")) + sorted((root / "ds").glob("*.json")) + [root / "users.json"]
-    for path in paths:
+    within, out = root.resolve(), []
+    for path in sorted((root / "pages").rglob("*.json")) + sorted((root / "ds").glob("*.json")) + [root / "users.json"]:
         rel = path.relative_to(root).as_posix()
-        c = Container(rel, canon.source_id(rel))
-
-        def read(path=path, c=c, rel=rel):
-            try:
-                if not path.resolve().is_relative_to(root_resolved):
-                    raise ValueError("path")
-                obj = strict_json(fsio.read_shared(path))
-                c.asof_s = fsio.mtime_s(path)
-                if rel.startswith("pages/"):
-                    ident = nt_id(path.stem)
-                    # one spelling per page id (uuid.UUID reads many): two files must never yield one key
-                    if ident is None or rel != f"pages/{ident[:2]}/{ident}.json" or not isinstance(obj, dict):
-                        raise ValueError("page")
-                    values = _page(obj, ident)
-                elif rel.startswith("ds/"):
-                    ident = nt_id(path.stem)
-                    if not isinstance(obj, dict) or ident != path.stem or nt_id(obj.get("id")) != ident:
-                        raise ValueError("ds")
-                    values = [Obs("ds", "nt:ds:" + ident, project(obj), {})]
-                else:
-                    values = [Obs("user", "nt:user:" + ident, value, {}) for ident, value in sorted(_objects(obj).items())]
-                for ob in values:
-                    ob.src_asof_s = c.asof_s
-                yield from values
-            except (OSError, ValueError, AttributeError, TypeError):
-                raise ContainerError("error", "bad_file") from None
-
-        c.iter_obs = read
+        c = {"sid": canon.source_id(rel), "status": "ok", "asof": None}
+        c["rows"] = _rows(c, path, rel, within)
         out.append(c)
     return out
 
 
-class NtArchive(ArchiveOrigin):
-    name = "nt_archive"
-    kinds = frozenset({"page", "block", "comment", "ds", "user"})
-    day_kinds = frozenset({"block"})
-    peak = (("", "**/*.json"),)
-
-    def read(self, ctx):
-        self.fetch(ctx)
-        return containers(ctx.inputs.nt_archive)
-
-
-ORIGINS = (NtArchive,)
+ORIGINS = {
+    "nt_archive": Policy(read=lambda ctx: containers(ctx.inputs.nt_archive),
+                         kinds=("page", "block", "comment", "ds", "user"), day_kinds=("block",),
+                         peak=lambda inputs: size(inputs.nt_archive, "**/*.json")),
+}

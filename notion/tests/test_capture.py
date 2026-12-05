@@ -1,8 +1,9 @@
 """Notion archive capture: genesis, a rotating file URL is no revision, a bad page file is all or nothing, one file per
 page key, hostile values."""
 import unittest
-from rawlayer.capture.model import ContainerError
+from rawlayer.capture import canon
 from rawlayer.core import search as s
+from rawlayer.core.capture import Failed
 from notion.origins import containers
 from notion.search import APP
 from .fixtures import Fixture, block, page, BID, PID, UID, OTHER
@@ -51,10 +52,10 @@ class CaptureTests(unittest.TestCase):
                     with self.subTest(rel=rel):
                         h.force_rmtree(self.fx.root)
                         self.fx.save(rel, value)
-                        c = next(c for c in containers(self.fx.root) if c.relpath == rel)
+                        c = next(c for c in containers(self.fx.root) if c["sid"] == canon.source_id(rel))
                         try:
-                            keys = [ob.key for ob in c.iter_obs()]
-                        except ContainerError:
+                            keys = [row[1] for row in c["rows"]]
+                        except Failed:
                             keys = []
                         self.assertEqual(bool(keys), rel in (f"pages/00/{PID}.json", f"ds/{PID}.json"), keys)
 
