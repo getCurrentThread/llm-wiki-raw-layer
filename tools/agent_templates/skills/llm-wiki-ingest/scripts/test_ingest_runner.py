@@ -1,0 +1,457 @@
+"""python -s -B test_ingest_runner.py -- the runner's plan, the split of oversize files, its checks after a call, and
+its lock (no claude call)."""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import pathlib
+import random
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import ingest_runner as R  # noqa: E402
+
+
+def page(rel):
+    return f'---\ntype: source\ntitle: "x"\nsources: {json.dumps([rel], ensure_ascii=False)}\n---\nbody\n'
+
+
+def doc(days, per_day, line="- 10:00 abcdefghi"):
+    """A chat-layout source: 3 frontmatter lines (13 chars), then `days` day headings (14 chars) of `per_day` entry
+    lines (18 chars) each."""
+    out = ["---", "x: 1", "---"]
+    for d in range(days):
+        out += [f"## 2026-01-{d + 1:02d}"] + [line] * per_day
+    return "\n".join(out) + "\n"
+
+
+class Vault:
+    def __init__(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        (self.root / "wiki" / "sources").mkdir(parents=True)
+        (self.root / "wiki" / "index.md").write_bytes(b"# Index\n\n## Sources\n- [[old]] \xe2\x80\x94 old\n")
+        (self.root / "wiki" / "log.md").write_text("# Log\n", encoding="utf-8")
+
+    def src(self, rel, text):
+        p = self.root / "raw" / "sources" / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(text.encode("utf-8"))      # not write_text: Windows would turn \n into \r\n
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+class PlanTest(unittest.TestCase):
+    def setUp(self):
+        self.v = Vault()
+        self.addCleanup(self.v.tmp.cleanup)
+
+    def test_scan_and_plan(self):
+        v = self.v
+        done = v.src("a/x/2026-01.md", "seen")
+        v.src("a/x/2026-02.md", "changed")
+        for m in ("03", "04", "05"):
+            v.src(f"a/x/2026-{m}.md", "new " * 10)
+        v.src("a/y/big.md", "z" * 500)
+        v.src("b/r/2026-01.md", "other app")
+        v.src("b/r/note.pdf", "not text")
+        state = {"v": 1, "files": {"a/x/2026-01.md": {"sha256": done, "status": "done", "attempts": 0},
+                                   "a/x/2026-02.md": {"sha256": "0" * 64, "status": "failed", "attempts": 3}}}
+        cands, held = R.scan(v.root, state, max_chars=100)
+        self.assertEqual([r for r, _ in cands], ["a/x/2026-02.md", "a/x/2026-03.md", "a/x/2026-04.md",
+                                                 "a/x/2026-05.md", "b/r/2026-01.md"])
+        self.assertEqual(state["files"]["a/x/2026-02.md"]["attempts"], 0)       # changed: new again
+        self.assertEqual(held["done"], ["a/x/2026-01.md"])
+        self.assertEqual(held["oversize"], [{"path": "a/y/big.md", "chars": 500}])
+        big = state["files"]["a/y/big.md"]
+        self.assertEqual((big["status"], big["parts_total"], big["parts_done"]), ("oversize", len(big["ranges"]), 0))
+        with mock.patch.object(R, "BATCH_FILES", 3):
+            self.assertEqual(R.plan(cands), [["a/x/2026-02.md", "a/x/2026-03.md", "a/x/2026-04.md"],
+                                             ["b/r/2026-01.md"], ["a/x/2026-05.md"]])   # the apps take turns
+        self.assertEqual(R.scan(v.root, state, apps={"b"})[0], [("b/r/2026-01.md", 9)])
+        cands, held = R.scan(v.root, state, max_chars=1000)                      # a larger cap takes it
+        self.assertIn(("a/y/big.md", 500), cands)
+        self.assertNotIn("ranges", state["files"]["a/y/big.md"])                 # whole again: no parts left over
+        with mock.patch.object(R, "BATCH_CHARS", 100):
+            self.assertIn(["a/y/big.md"], R.plan(cands))                         # alone in its call
+
+    def test_page_sources(self):
+        self.assertEqual(R.page_sources(page("m/a, b (1)/2026-07.md")), ["m/a, b (1)/2026-07.md"])
+        self.assertEqual(R.page_sources("---\nsources: ['m/x.md', 'm/y.md']\n---\n"), ["m/x.md", "m/y.md"])
+        self.assertEqual(R.page_sources('---\nsources:\n  - "m/x.md"\n  - m/y.md\ntags: []\n---\n'),
+                         ["m/x.md", "m/y.md"])
+        self.assertEqual(R.page_sources("no frontmatter"), [])
+
+
+def sized(text, a, b):
+    return sum(len(x) + 1 for x in text.split("\n")[a - 1:b])
+
+
+class SplitTest(unittest.TestCase):
+    def check(self, text, cap):
+        """The parts tile the file (no gap, no overlap) and none is over cap unless it is one long line."""
+        parts = R.split(text, cap)
+        n = len(text[:-1].split("\n") if text.endswith("\n") else text.split("\n"))
+        self.assertEqual(parts[0][0], 1)
+        self.assertEqual(parts[-1][1], n)
+        for (a, b), (a2, _) in zip(parts, parts[1:]):
+            self.assertEqual(a2, b + 1)
+        for a, b in parts:
+            self.assertLessEqual(a, b)
+            self.assertTrue(sized(text, a, b) <= cap or a == b, (a, b))
+        return parts
+
+    def test_day_boundaries(self):
+        text = doc(3, 4)                       # preamble 13, each day 86: the preamble and day 1 make 99
+        self.assertEqual(self.check(text, 100), [[1, 8], [9, 13], [14, 18]])
+        self.assertEqual(self.check(text, 1000), [[1, 18]])                         # all fits: one part
+        self.assertEqual(self.check(text, 190), [[1, 13], [14, 18]])                # two days fit, not three
+
+    def test_one_long_day(self):
+        text = doc(1, 50)                      # the day (914) is longer than a part: no part for the frontmatter alone
+        parts = self.check(text, 100)
+        self.assertEqual(parts[0], [1, 8])     # frontmatter, heading and 4 entries
+        self.assertEqual(len(parts), 11)       # then 46 entries, 5 to a part
+
+    def test_long_day_then_short_day(self):
+        text = doc(1, 12) + "## 2026-01-09\n- 10:00 abcdefghi\n"
+        parts = self.check(text, 100)
+        a, b = parts[-1]                       # the short day joins the tail of the long one
+        lines = text.split("\n")
+        self.assertTrue(lines[a - 1].startswith("- "))
+        self.assertIn("## 2026-01-09", lines[a - 1:b])
+
+    def test_single_line_over_cap(self):
+        text = "---\nx: 1\n---\n## 2026-01-01\n" + "z" * 250 + "\n- 10:00 abcdefghi\n"
+        self.assertIn([5, 5], self.check(text, 100))                               # the long line alone
+
+    def test_no_trailing_newline_and_random_files(self):
+        self.check(doc(2, 3).rstrip("\n"), 60)
+        rnd = random.Random(7)
+        for _ in range(300):
+            lines = ["## d" if rnd.random() < 0.1 else "x" * rnd.randint(0, 40) for _ in range(rnd.randint(1, 60))]
+            self.check("\n".join(lines) + rnd.choice(["", "\n"]), rnd.choice([30, 50, 120, 500]))
+
+
+class Fake:
+    """Stands in for call(): writes the summary page the way a good call would, unless told otherwise."""
+    OK = {"rc": 0, "json": {"is_error": False, "result": "ok"}, "stderr": "", "timeout": False}
+
+    def __init__(self, fail=(), stop=(), rename=()):
+        self.calls, self.parts, self.fail, self.stop, self.rename = [], [], set(fail), set(stop), set(rename)
+
+    def __call__(self, vault, batch, today, part=None):
+        src = vault / "wiki" / "sources"
+        for p in src.glob("*.md"):
+            os.utime(p, (time.time() - 100,) * 2)       # the earlier calls were long ago
+        key = (batch[0], part["i"]) if part else None
+        self.calls.append(("part", batch[0], part["i"], part["n"]) if part else ("batch", list(batch)))
+        self.parts.append(part)
+        if key in self.stop:
+            return {"rc": 1, "json": {"is_error": True, "result": "usage limit reached"}, "stderr": "",
+                    "timeout": False}
+        if key not in self.fail:
+            for rel in batch:
+                name = rel.replace("/", "-")
+                if part and part["page"]:
+                    name = ("dup-" if key in self.rename else "") + part["page"]
+                (src / name).write_text(page(rel), encoding="utf-8")
+        return self.OK
+
+
+class PartsTest(unittest.TestCase):
+    BIG, SMALL = "c/big/2026-01.md", "c/small/2026-01.md"
+
+    def setUp(self):
+        self.v = Vault()
+        self.addCleanup(self.v.tmp.cleanup)
+        self.state_dir = self.v.root / "jobs"
+        self.state_dir.mkdir()
+        for name in ("hub_sync", "touched_lint"):
+            p = mock.patch.object(R, name, return_value={})
+            p.start()
+            self.addCleanup(p.stop)
+        self.v.src(self.BIG, doc(3, 4))                  # 3 parts at 100 characters
+        self.v.src(self.SMALL, "tiny")
+
+    def go(self, fake, limit=10, dry=False):
+        return R.run(self.v.root, self.state_dir, set(), limit, 100, dry, fake)
+
+    def entry(self, rel=None):
+        return R.load_state(self.state_dir)["files"][rel or self.BIG]
+
+    def test_parts_run_after_normal_files_and_count_as_calls(self):
+        f = Fake()
+        rep, rc = self.go(f, limit=2)
+        self.assertEqual(f.calls, [("batch", [self.SMALL]), ("part", self.BIG, 1, 3)])
+        self.assertEqual((rc, rep["ran"], rep["files_done"], rep["parts_done"]), (0, 2, 1, 1))
+        self.v.src("c/small/2026-02.md", "new")          # a new normal file arrives mid-way: it goes first
+        f = Fake()
+        self.go(f, limit=2)
+        self.assertEqual(f.calls, [("batch", ["c/small/2026-02.md"]), ("part", self.BIG, 2, 3)])
+
+    def test_resume_across_runs_until_done(self):
+        self.go(Fake(), limit=2)
+        f = Fake()
+        self.go(f, limit=1)
+        self.assertEqual(f.calls, [("part", self.BIG, 2, 3)])
+        self.assertEqual(self.entry()["parts_done"], 2)
+        f = Fake()
+        rep, _ = self.go(f, limit=5)
+        self.assertEqual(f.calls, [("part", self.BIG, 3, 3)])
+        e = self.entry()
+        self.assertEqual((e["status"], e["parts_done"], e["part_attempts"]), ("done", 3, 0))
+        self.assertEqual((rep["files_done"], rep["parts_done"]), (1, 1))
+        self.assertEqual(e["page"], self.BIG.replace("/", "-"))
+        f = Fake()
+        self.go(f)
+        self.assertEqual(f.calls, [])
+
+    def test_later_parts_get_the_range_and_the_page(self):
+        f = Fake()
+        self.go(f, limit=3)
+        self.assertEqual([(p["i"], p["a"], p["b"]) for p in f.parts if p], [(1, 1, 8), (2, 9, 13)])
+        self.assertEqual([p["page"] for p in f.parts if p], [None, self.BIG.replace("/", "-")])
+
+    def test_sha_change_starts_over(self):
+        self.go(Fake(), limit=3)
+        self.assertEqual(self.entry()["parts_done"], 2)
+        self.v.src(self.BIG, doc(4, 4))
+        f = Fake()
+        self.go(f, limit=1)
+        self.assertEqual(f.calls, [("part", self.BIG, 1, 4)])      # part 1 of the new split, with no page yet
+        self.assertEqual(f.parts[0]["page"], None)
+        self.assertEqual(self.entry()["parts_done"], 1)
+
+    def test_failed_part_counts_toward_its_attempts(self):
+        for _ in range(R.MAX_ATTEMPTS - 1):
+            self.go(Fake(fail={(self.BIG, 1)}))
+        e = self.entry()
+        self.assertEqual((e["status"], e["part_attempts"], e["parts_done"]), ("oversize", 2, 0))
+        self.go(Fake(fail={(self.BIG, 1)}))
+        e = self.entry()
+        self.assertEqual((e["status"], e["parts_done"]), ("failed", 0))
+        f = Fake()
+        rep, _ = self.go(f)
+        self.assertEqual(f.calls, [])
+        self.assertEqual(rep["failed"], [self.BIG])
+
+    def test_limit_stop_leaves_the_part(self):
+        self.go(Fake(), limit=2)
+        rep, rc = self.go(Fake(stop={(self.BIG, 2)}))
+        e = self.entry()
+        self.assertEqual((rc, e["status"], e["parts_done"], e["part_attempts"]), (75, "oversize", 1, 0))
+
+    def test_later_part_must_update_the_same_page(self):
+        self.go(Fake(), limit=2)
+        self.go(Fake(rename={(self.BIG, 2)}), limit=1)       # a second page instead of an update of the first
+        e = self.entry()
+        self.assertEqual((e["parts_done"], e["part_attempts"]), (1, 1))
+
+    def test_a_failed_part_moves_the_run_to_the_next_file(self):
+        big2 = "c/big/2026-02.md"
+        self.v.src(big2, doc(3, 4))
+        f = Fake(fail={(self.BIG, 1)})
+        self.go(f)
+        self.assertEqual(f.calls, [("batch", [self.SMALL]), ("part", self.BIG, 1, 3)] +
+                         [("part", big2, i, 3) for i in (1, 2, 3)])
+
+    def test_old_state_entries_still_load(self):
+        sha = hashlib.sha256((self.v.root / "raw" / "sources" / self.BIG).read_bytes()).hexdigest()
+        old = {"v": 1, "files": {self.BIG: {"sha256": sha, "status": "oversize", "attempts": 0, "at": None},
+                                 "c/other.md": {"sha256": "1" * 64, "status": "done", "attempts": 1, "at": "x"},
+                                 "c/gone.md": {"sha256": "2" * 64, "status": "failed", "attempts": 3, "at": "x"}}}
+        (self.state_dir / "state.json").write_text(json.dumps(old), encoding="utf-8")
+        rep, _ = self.go(Fake(), limit=0, dry=True)
+        self.assertEqual(rep["oversize"], {"files": 1, "parts": 3, "parts_done": 0, "files_done": 0})
+        f = Fake()
+        self.go(f, limit=4)
+        self.assertEqual(f.calls, [("batch", [self.SMALL])] + [("part", self.BIG, i, 3) for i in (1, 2, 3)])
+        self.assertEqual(self.entry("c/other.md")["status"], "done")
+        self.assertEqual(self.entry("c/gone.md")["status"], "failed")
+
+    def test_dry_run_counts_without_paths_and_writes_nothing(self):
+        f = Fake()
+        rep, rc = self.go(f, limit=5, dry=True)
+        self.assertEqual(f.calls, [])
+        self.assertFalse((self.state_dir / "state.json").exists())
+        self.assertEqual(rep["oversize"], {"files": 1, "parts": 3, "parts_done": 0, "files_done": 0})
+        self.assertEqual((rep["would_run"], rep["would_run_parts"]), ([[self.SMALL]], 3))
+        self.assertNotIn("big", json.dumps(rep))
+
+    def test_skip_oversize_runs_no_part_and_keeps_progress(self):
+        self.go(Fake(), limit=2)                                  # the small file and part 1
+        before = self.entry()
+        self.v.src("c/small/2026-02.md", "new")
+        f = Fake()
+        R.run(self.v.root, self.state_dir, set(), 10, 100, False, f, skip_oversize=True)
+        self.assertEqual(f.calls, [("batch", ["c/small/2026-02.md"])])
+        self.assertEqual(self.entry(), before)                    # status, parts_done, part_attempts as they were
+        rep, _ = R.run(self.v.root, self.state_dir, set(), 10, 100, True, f, skip_oversize=True)
+        self.assertEqual((rep["would_run_parts"], rep["oversize"]["parts_done"]), (0, 1))
+        f = Fake()
+        self.go(f, limit=1)                                       # without the flag the parts go on
+        self.assertEqual(f.calls, [("part", self.BIG, 2, 3)])
+
+    def test_main_takes_vault_and_state_and_the_lock_lives_in_state(self):
+        args = ["--vault", str(self.v.root), "--state", str(self.state_dir)]
+        with mock.patch.object(R, "OVERSIZE", 100):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(R.main(args + ["--dry-run", "--skip-oversize", "--limit", "5"]), 0)
+            rep = json.loads(out.getvalue())
+            self.assertEqual((rep["would_run"], rep["would_run_parts"], rep["oversize"]["parts"]),
+                             ([[self.SMALL]], 0, 3))
+            with R.locked(self.state_dir / "ingest.lock"), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(R.main(args + ["--dry-run"]), 0)     # a dry run takes no lock: it works beside a run
+                with mock.patch.object(R, "run", side_effect=AssertionError("must not run")):
+                    self.assertEqual(R.main(args), 75)                # the lock lives in --state
+
+    def test_a_dev_brain_run_then_moves_pages_to_the_project_vaults(self):
+        args = ["--vault", str(self.v.root), "--state", str(self.state_dir)]
+        reg = self.v.root / "registry.json"
+        pv = mock.Mock(return_value={"apply": {"rc": 0}, "mirror": {"rc": 0}})
+        run = mock.Mock(return_value=({"kind": "run"}, 0))
+        with mock.patch.object(R, "DEV", self.v.root), mock.patch.object(R, "REGISTRY", reg), \
+                mock.patch.object(R, "project_vaults", pv), mock.patch.object(R, "run", run), \
+                contextlib.redirect_stdout(io.StringIO()):
+            R.main(args)
+            self.assertEqual(pv.call_count, 0)                        # no registry yet: plan D is off
+            reg.write_text("{}", encoding="utf-8")
+            R.main(args + ["--dry-run"])
+            self.assertEqual(pv.call_count, 0)                        # a dry run moves nothing
+            with mock.patch.object(R, "DEV", self.v.root / "other"):
+                R.main(args)
+            self.assertEqual(pv.call_count, 0)                        # another vault
+            with R.locked(self.state_dir / "ingest.lock"):
+                R.main(args)
+            self.assertEqual(pv.call_count, 0)                        # busy: another run will do it
+            self.assertEqual(R.main(args), 0)
+            self.assertEqual(pv.call_count, 1)
+        self.assertIn('"kind": "project_vaults"', (self.state_dir / "run.log").read_text("utf-8"))
+
+    def test_the_project_vaults_hook_keeps_the_return_code_of_a_crash(self):
+        crash = subprocess.CompletedProcess([], 1, b"", b"Traceback\nRuntimeError: boom\n")
+        with mock.patch.object(R.subprocess, "run", return_value=crash):
+            out = R.project_vaults()
+        self.assertEqual(out["apply"], {"rc": 1, "error": "JSONDecodeError", "stderr_tail": "RuntimeError: boom"})
+
+    def test_command_scopes_read_and_prompt_names_the_part(self):
+        cmd = R.argv("x")
+        allowed = cmd[cmd.index("--allowedTools") + 1:cmd.index("--permission-mode")]
+        self.assertIn("Read(./**)", allowed)
+        self.assertNotIn("Read", allowed)
+        p = R.prompt([self.BIG], "2026-11-05", {"i": 2, "n": 5, "a": 10, "b": 20, "page": "p.md"})
+        for s in ("part 2 of 5", self.BIG, "lines 10-20", "wiki/sources/p.md"):
+            self.assertIn(s, p)
+        self.assertIn("part 1: create the summary page",
+                      R.prompt([self.BIG], "d", {"i": 1, "n": 5, "a": 1, "b": 20, "page": None}))
+
+
+class BatchTest(unittest.TestCase):
+    def setUp(self):
+        self.v = Vault()
+        self.addCleanup(self.v.tmp.cleanup)
+        self.batch = ["m/c/2026-07.md", "m/c/2026-08.md"]
+        self.state = {"v": 1, "files": {r: {"sha256": "x", "status": "pending", "attempts": 0} for r in self.batch}}
+
+    def fake(self, result="ok", write=(), index=None):
+        def runner(vault, batch, today, part=None):
+            for rel in write:
+                (vault / "wiki" / "sources" / f"{rel.replace('/', '-')}").write_text(page(rel), encoding="utf-8")
+            if index is not None:
+                (vault / "wiki" / "index.md").write_text(index, encoding="utf-8")
+            j = {"is_error": result != "ok", "result": "done" if result == "ok" else result}
+            return {"rc": 0 if result == "ok" else 1, "json": j, "stderr": "", "timeout": False}
+        return runner
+
+    def test_ok_marks_only_named_files(self):
+        old = (self.v.root / "wiki" / "index.md").read_text(encoding="utf-8")
+        rec = R.run_batch(self.v.root, self.state, self.batch, "2026-11-05",
+                          self.fake(write=[self.batch[0]], index=old + "- [[new]] — new\n"))
+        self.assertEqual((rec["outcome"], rec["done"]), ("ok", 1))
+        self.assertEqual(self.state["files"][self.batch[0]]["status"], "done")
+        self.assertEqual(self.state["files"][self.batch[1]], {"sha256": "x", "status": "pending", "attempts": 1,
+                                                             "at": rec["time"]})
+
+    def test_rewritten_index_is_restored(self):
+        before = (self.v.root / "wiki" / "index.md").read_bytes()
+        rec = R.run_batch(self.v.root, self.state, self.batch, "2026-11-05",
+                          self.fake(write=self.batch, index="# Index\n- [[new]]\n"))
+        self.assertEqual((rec["outcome"], rec["done"], rec["restored"]), ("error", 0, ["index.md"]))
+        self.assertEqual((self.v.root / "wiki" / "index.md").read_bytes(), before)
+
+    def test_limit_stops_without_counting(self):
+        # the second is the subscription's wording, seen live on 2026-11-05
+        for msg in ("Claude AI usage limit reached|1793", "You've hit your 5-hour limit · resets 10:30am (Asia/Seoul)"):
+            with self.subTest(msg=msg):
+                rec = R.run_batch(self.v.root, self.state, self.batch, "2026-11-05", self.fake(msg))
+                self.assertEqual(rec["outcome"], "stop")
+                self.assertTrue(all(e["attempts"] == 0 for e in self.state["files"].values()))
+
+    def test_failed_after_max_attempts(self):
+        for _ in range(R.MAX_ATTEMPTS):
+            R.run_batch(self.v.root, self.state, self.batch, "2026-11-05", self.fake("boom"))
+        self.assertEqual({e["status"] for e in self.state["files"].values()}, {"failed"})
+
+    def test_timeout_is_an_error(self):
+        self.assertEqual(R.outcome({"rc": None, "json": None, "stderr": "", "timeout": True}), "error")
+        self.assertEqual(R.outcome({"rc": 1, "json": None, "stderr": "Please run /login", "timeout": False}), "stop")
+
+
+class HubSyncTest(unittest.TestCase):
+    def setUp(self):
+        self.v = Vault()
+        self.addCleanup(self.v.tmp.cleanup)
+        self.state_dir = self.v.root / "jobs"
+        self.state_dir.mkdir()
+        self.v.src("c/small/2026-01.md", "tiny")
+        p = mock.patch.object(R, "touched_lint", return_value={})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def go(self):
+        with mock.patch.object(R, "hub_sync", return_value={"rc": 0}) as hs:
+            rep, _ = R.run(self.v.root, self.state_dir, set(), 1, 100, False, Fake())
+        return rep, hs
+
+    def test_a_vault_without_hub_pages_skips_hub_sync(self):
+        rep, hs = self.go()
+        hs.assert_not_called()
+        self.assertEqual(rep["hub_sync"], {"skipped": "no hub pages"})
+
+    def test_hub_sync_gets_the_vault_and_its_own_state(self):
+        (self.v.root / "wiki" / "synthesis").mkdir()
+        (self.v.root / "wiki" / "synthesis" / "a-허브.md").write_text("# hub\n", encoding="utf-8")
+        _, hs = self.go()
+        hs.assert_called_once_with(self.v.root, self.state_dir / "hub-sync")
+        self.assertEqual(R.hub_state(R.STATE), R.HUB_STATE)       # the scheduled hub-sync's state for second-brain
+
+    def test_hub_sync_command(self):
+        out = mock.Mock(returncode=0, stdout=json.dumps({"added": [], "pending": []}).encode())
+        with mock.patch.object(R.subprocess, "run", return_value=out) as run:
+            self.assertEqual(R.hub_sync(pathlib.Path("V"), pathlib.Path("S"))["rc"], 0)
+        cmd = run.call_args[0][0]
+        self.assertEqual((cmd[cmd.index("--project") + 1], cmd[cmd.index("--state") + 1]), ("V", "S"))
+        self.assertIn("--force", cmd)
+
+
+class LockTest(unittest.TestCase):
+    def test_held(self):
+        with tempfile.TemporaryDirectory() as d:
+            lock = pathlib.Path(d) / "ingest.lock"
+            self.assertFalse(R.held(lock))
+            with R.locked(lock) as got:
+                self.assertTrue(got)
+                self.assertTrue(R.held(lock))
+                with R.locked(lock) as again:
+                    self.assertFalse(again)
+            self.assertFalse(R.held(lock))
+
+
+if __name__ == "__main__":
+    unittest.main()

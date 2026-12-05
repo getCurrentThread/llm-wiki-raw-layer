@@ -757,7 +757,9 @@ Never include the items listed in rule 3.
 
 `python -s -B tools/bootstrap.py agents ...` (`tools/agentkit.py`; `--help` and its docstring give the items, states,
 options and the manifest) renders `tools/agent_templates/` into Claude Code's global configuration, so that the ledgers can
-be searched and this runbook found from any folder. It needs no elevation and touches no data.
+be searched and this runbook found from any folder: the rules block of the global CLAUDE.md and the skills under
+`tools/agent_templates/skills/` (`llm-wiki-setup`, `llm-wiki-query`, `llm-wiki-ingest`, `llm-wiki-lint`; a `SKILL.md` is
+rendered, the scripts beside it are copied). It needs no elevation and touches no data.
 
 1. `agents status`. `project_mismatch` means the integration points at another checkout; `unreadable` (a global
    CLAUDE.md that is not UTF-8 or whose markers are broken) is for the owner to fix by hand.
@@ -777,7 +779,7 @@ Dense retrieval (`manage.py embed`, `search --hybrid`) was removed on 2026-12-05
 
 The wiki layer on top of the ledgers is the wiki vault `<DATA_PARENT>\second-brain`, an Obsidian vault: Markdown
 pages under `wiki\`, built from the sources under `raw\sources\`. No app watches the folder. The owner's Claude Code
-skill `llm-wiki-ingest` (outside this repository, in `<HOME>\.claude\skills\`) ingests new or changed sources with
+skill `llm-wiki-ingest` (installed by section 11 into `<HOME>\.claude\skills\`) ingests new or changed sources with
 headless `claude -p` calls, run by its `scripts\ingest_runner.py`.
 `python -s -B manage.py collect <app>` (the pipeline's third step: source, fetch, archive, capture, ledger and index,
 collect, the vault's `raw\sources\`, headless ingest, wiki pages) renders an app's index as Markdown sources under
@@ -789,7 +791,7 @@ messages leave the machine. That choice is the owner's. The command prints count
 owner asks. It refuses to run as LocalSystem (exit 2, nothing read or written), so it can never be a SYSTEM task.
 
 **13.1 Ingest tooling (owner).** Claude Code is installed and signed in under the owner's account, and the
-`llm-wiki-ingest` skill sits in `<HOME>\.claude\skills\` with its `scripts\ingest_runner.py` (its docstring and the
+`llm-wiki-ingest` skill sits in `<HOME>\.claude\skills\` (section 11) with its `scripts\ingest_runner.py` (its docstring and the
 skill's `SKILL.md` are the manual). Gate: `python -s -B '<HOME>\.claude\skills\llm-wiki-ingest\scripts\ingest_runner.py' --dry-run`
 exits 0. Look only at its counts (`pending_files`, `pending_by_app`, `batches`, `done`): the plan also lists source
 paths, which carry channel, room and session labels.

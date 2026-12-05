@@ -43,7 +43,7 @@ class InstallUninstall(Home):
                     self.put(".claude/CLAUDE.md", mine)
                 before = self.snapshot()
                 self.assertEqual(set(self.kit().status()[0].values()), {"absent"})
-                self.assertEqual(len(self.kit().install()), 2)                      # the block and the skill
+                self.assertEqual(len(self.kit().install()), 1 + len(K.GLOBAL_FILES) + len(K.COPIED_FILES))   # the block, the skills
                 rows, mismatch = self.kit().status()
                 self.assertEqual((set(rows.values()), mismatch), ({"current"}, False))
                 self.assertEqual(self.kit().install(), [])          # idempotent
@@ -112,7 +112,7 @@ class Frontmatter(Home):
             (self.home / case).mkdir()
             kit = K.Kit(home=self.home / case, state=self.state / case, found=APPS)
             if not full:            # what install would write (file I/O is most of an install's time)
-                return {rel: front(text) for rel, text in kit.files().items()}
+                return {rel: front(text) for rel, text in kit.files().items() if rel.endswith("/SKILL.md")}
             kit.install()
             return {rel: front((kit.home / rel).read_text(encoding="utf-8")) for _t, rel in K.GLOBAL_FILES}
         with mock.patch.object(K, "TEMPLATES", templates):

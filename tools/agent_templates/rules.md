@@ -13,5 +13,5 @@ one page of every app's options. Inside the checkout, its `AGENTS.md` holds the 
   key. Raw data, configs and tokens stay under the data parent.
 - kakaotalk is an app like the others, its search included; its keys stay in its data root.
 - Setup, health and recovery: the `llm-wiki-setup` skill, by the checkout's `llm.md`; start with `{{BOOT}} doctor`.
-- This block and that skill are installed from the checkout's `tools/agent_templates/` (`{{BOOT}} agents status`,
+- This block and the `llm-wiki-*` skills are installed from the checkout's `tools/agent_templates/` (`{{BOOT}} agents status`,
   `install`, `uninstall`): change the templates, not the installed copies.

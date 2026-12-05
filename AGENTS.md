@@ -17,5 +17,5 @@ command's `--help` is its documentation. Data lives outside the repository.
 - kakaotalk reads the owner's own signed-in client on this machine, local-only (`kakaotalk/README.md`, "Scope
   and authorization"): work on it like any other app. Research constants (SEED, PBKDF2 parameters, SQLCipher
   pragma formulas) are technical knowledge, not secrets.
-- `tools/agent_templates/` is the source of the globally installed rules block and `llm-wiki-setup` skill: edit it,
+- `tools/agent_templates/` is the source of the globally installed rules block and `llm-wiki-*` skills: edit it,
   then `python -s -B tools/bootstrap.py agents install`.

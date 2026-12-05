@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """python -s -B <PROJECT>/tools/bootstrap.py agents <command> ... -- this checkout's agent integration (llm.md 11):
 tools/agent_templates/ rendered into Claude Code's global configuration, i.e. a marked block in .claude/CLAUDE.md (the
-rest of the file kept byte for byte) and the llm-wiki-setup skill.
+rest of the file kept byte for byte) and the skills under tools/agent_templates/skills/ (llm-wiki-setup, -query,
+-ingest, -lint), each SKILL.md rendered and the files beside it copied.
 Standard library only.
 
   status                              each item absent, current, stale (an older version this tool wrote), modified
@@ -33,8 +34,18 @@ _BEGIN = re.compile(r"^<!-- llm-wiki-raw-layer:begin\b[^\n]*-->[ \t]*\r?$", re.M
 _END = re.compile(r"^<!-- llm-wiki-raw-layer:end -->[ \t]*(?:\r?\n|\Z)", re.M)
 BOM = b"\xef\xbb\xbf"
 CLAUDE_MD = ".claude/CLAUDE.md"
+
+
+def _skills(rendered):
+    """(template, path) of the files under skills/: the SKILL.md files (rendered) or the files beside them (copied)."""
+    found = sorted(p for p in (TEMPLATES / "skills").rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    rels = [p.relative_to(TEMPLATES).as_posix() for p in found if (p.name == "SKILL.md") == rendered]
+    return tuple((rel, f".claude/{rel}") for rel in rels)
+
+
 # (template, path): each file is its template rendered, frontmatter included as written
-GLOBAL_FILES = (("llm-wiki-setup.md", ".claude/skills/llm-wiki-setup/SKILL.md"),)
+GLOBAL_FILES = _skills(True)
+COPIED_FILES = _skills(False)     # a skill's scripts: written as they are, no variables
 _VAR = re.compile(r"\{\{(include:)?([A-Za-z0-9_.-]+)\}\}")
 
 
@@ -54,12 +65,14 @@ def apps():
     return list(registry.discover())
 
 
-def values(found):
+def values(found, home=None):
     """The template variables: absolute paths, so the files work from any folder."""
+    from config import settings  # noqa: PLC0415
     posix = PROJECT.as_posix()
     run = f'python -s -B "{posix}/manage.py"'
     return {"PROJECT": str(PROJECT), "APPS": ", ".join(found), "RUN": run,
-            "BOOT": f'python -s -B "{posix}/tools/bootstrap.py"', "DOC": f"{posix}/", "WHERE": "from any folder"}
+            "BOOT": f'python -s -B "{posix}/tools/bootstrap.py"', "DOC": f"{posix}/", "WHERE": "from any folder",
+            "DATA": str(settings.DATA_PARENT), "SKILLS": str(Path(home or Path.home()) / ".claude" / "skills")}
 
 
 def render(name, vals, _depth=0):
@@ -143,7 +156,7 @@ class Kit:
         self.home = Path(home) if home else Path.home()
         self.state = Path(state) if state else state_dir()
         self.found = list(found if found is not None else apps())
-        self.vals = values(self.found)
+        self.vals = values(self.found, self.home)
         self.manifest = self._load()
         self.problems = []              # status: why an item is unreadable
 
@@ -172,7 +185,8 @@ class Kit:
 
     # ---- the wanted state
     def files(self):
-        return {rel: render(t, self.vals) for t, rel in GLOBAL_FILES}
+        copied = {rel: (TEMPLATES / t).read_text(encoding="utf-8").replace("\r\n", "\n") for t, rel in COPIED_FILES}
+        return {**{rel: render(t, self.vals) for t, rel in GLOBAL_FILES}, **copied}
 
     # ---- states
     def file_state(self, rel, want):
