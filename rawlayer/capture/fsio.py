@@ -10,7 +10,6 @@ import shutil
 import sqlite3
 import stat
 import sys
-import tempfile
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -247,6 +246,7 @@ def token_user_sid():
 def setup_process(work_dir):
     """TMP/TEMP -> raw/.work/<run>, no heap in crash dumps (SPEC 11)."""
     Path(work_dir).mkdir(parents=True, exist_ok=True)
+    import tempfile  # noqa: PLC0415 -- only capture sets up its process
     text = os.fspath(work_dir)      # environment and tempfile.tempdir hold text
     os.environ["TMP"] = text
     os.environ["TEMP"] = text

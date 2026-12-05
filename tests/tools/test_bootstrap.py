@@ -13,9 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from rawlayer.registry import Option
+from rawlayer.registry import Option, boolean, text
 from tools import bootstrap as B
-from appkit.archive import boolean, text
 
 SECRET = "s3cr3t-Value-That-Must-Not-Print"
 OK_INDEX = {"state": "ok", "total": 10}

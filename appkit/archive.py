@@ -6,13 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
-import uuid
 
 from rawlayer.capture.fsio import lock_fd, unlock_fd
 from rawlayer.capture import fsio
-from rawlayer.registry import identifiers, text  # noqa: F401 -- the apps import them from here
 
 
 class FetchError(ValueError):
@@ -61,6 +58,7 @@ def atomic(root, path, value, immutable=False, skip_same=False):
     """Write value (JSON, sorted and ASCII; or bytes as they are) to a private temporary file, fsync, then replace,
     retried as capture retries its own replaces (a reader or a scanner may hold the old file). skip_same: leave a
     file that already holds exactly these bytes alone (only for a file whose mtime no record carries)."""
+    import uuid
     from rawlayer.capture.fsio import fsync_write, replace_retry
     path = inside(root, path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -185,22 +183,11 @@ def bind(root, ident):
     atomic(root, path, {"sha256": digest})
 
 
-def boolean(value):
-    if not isinstance(value, bool):
-        raise ValueError("boolean")
-    return value
-
-
-def nonnegative(value):
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100000:
-        raise ValueError("nonnegative integer")
-    return value
-
-
 def main(app, sync_config, argv=None, extra=None):
     """The fetch step's command line. `extra` = (flag, help, action): `flag` (with --config only) runs action(cfg) ->
     report instead of a fetch -- a one-time sign-in; exit 0, or 2 for every failure."""
     import argparse
+    import subprocess
     from rawlayer import registry
     from rawlayer.capture.config import Config
     from rawlayer.capture.precheck import prechecked

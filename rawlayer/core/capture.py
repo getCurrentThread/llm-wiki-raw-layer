@@ -62,7 +62,6 @@ import os
 import re
 import shutil
 import sqlite3
-import subprocess
 import sys
 import time
 import types
@@ -72,7 +71,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 
 from .. import registry
-from ..capture import canon, fsio, paths, precheck, publicout
+from ..capture import canon, fsio, paths, publicout
 from ..capture.config import Config, ConfigError, InputSet
 from ..capture.publicout import lit
 from . import ledger
@@ -424,6 +423,7 @@ def repo_info():
     repo = paths.REPO
     top = work_tree(repo) or repo
     git = ["git", "--no-optional-locks", "-c", "safe.directory=" + str(top).replace("\\", "/"), "-C", str(repo)]
+    import subprocess  # noqa: PLC0415 -- a search imports this module (for ORIGINS), never runs git
     try:
         st = subprocess.run(git + ["status", "--porcelain=v2", "--branch", "--", *code_paths()],
                             capture_output=True, text=True, timeout=60)
@@ -516,6 +516,7 @@ def fetch(app, ctx):
     """The app's fetch step into its archive (while <p>_sync is on and the fetch step did not start this capture);
     a fetch that reports errors stops the read (ValueError), so nothing half-fetched is diffed."""
     if getattr(ctx.cfg, app.archive + "_sync") and os.environ.get("RAWLAYER_ARCHIVE_READY") != "1":
+        from ..capture import precheck  # noqa: PLC0415 -- a search imports this module, never prechecks
         precheck.prechecked(getattr(ctx.inputs, app.archive + "_archive"))
         if importlib.import_module(app.name + ".fetch").sync_config(ctx.cfg).get("errors"):
             raise ValueError("collection_incomplete")
@@ -577,6 +578,7 @@ def capture(cfg, origins, skip_precheck=False):
         return EXIT_BUSY
     try:
         if not skip_precheck:
+            from ..capture import precheck  # noqa: PLC0415 -- a search imports this module, never prechecks
             precheck.prechecked(cfg.data_root)
         run = ledger.new_run_id()
         t0 = time.time()

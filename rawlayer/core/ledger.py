@@ -35,7 +35,6 @@ import heapq
 import json
 import os
 import re
-import secrets
 import sqlite3
 import time
 from collections import Counter
@@ -84,6 +83,7 @@ def iso(ts=None):
 
 
 def new_run_id():
+    import secrets  # noqa: PLC0415 -- a search imports this module, never starts a run
     return f"{int(time.time() * 1000):013d}-{secrets.token_hex(2)}"
 
 

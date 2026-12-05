@@ -39,7 +39,6 @@ import json
 import os
 import re
 import time
-import uuid
 from pathlib import Path
 
 from .capture import paths
@@ -217,6 +216,7 @@ def write(root, path, data, dry_run=False):
     if dry_run:
         return True
     path.parent.mkdir(parents=True, exist_ok=True)
+    import uuid  # noqa: PLC0415 -- selecting an app imports this module (options()), a search never writes
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         with tmp.open("xb") as fh:

@@ -6,15 +6,14 @@ of check, of `search all` and of every list of apps.
 
 Never remove a row whose scheduled task is still registered (its runs would fail), nor one whose ledger already
 holds its origins (every manifest holding their segments or containers would stop validating)."""
-from appkit.archive import boolean, identifiers, nonnegative, text
 from appkit.setup import credential_file, defaults, existing_path
-from rawlayer.registry import App, Option
+from rawlayer.registry import App, Option, boolean, identifiers, nonnegative, text
 
 GMAIL_EXCLUDED = ["SPAM", "TRASH", "DRAFT", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_UPDATES"]
 
 
 def _body_bytes(value):
-    # archive.nonnegative caps integers at 100000; the body default is 128 KiB.
+    # nonnegative caps integers at 100000; the body default is 128 KiB.
     if type(value) is not int or not 0 <= value <= 16 * 1024 * 1024:
         raise ValueError("body byte limit")
     return value

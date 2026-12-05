@@ -53,6 +53,20 @@ def identifiers(value):
     return value
 
 
+def boolean(value):
+    """An Option check: true or false."""
+    if not isinstance(value, bool):
+        raise ValueError("boolean")
+    return value
+
+
+def nonnegative(value):
+    """An Option check: an integer from 0 to 100000."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100000:
+        raise ValueError("nonnegative integer")
+    return value
+
+
 def _nothing(*args, **kwargs):
     return []
 
