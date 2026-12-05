@@ -13,11 +13,10 @@ from pathlib import Path
 from unittest import mock
 
 from rawlayer import cli, registry
-from rawlayer.capture import ledger
 from rawlayer.commands import capture
 from rawlayer.commands import check as check_command
 from rawlayer.commands import search as search_command
-from rawlayer.capture import run as capture_run
+from rawlayer.core import capture as core, ledger
 from rawlayer.core import search as s
 from tests.core import toyfix as T
 from tests.core.projectfix import Project, app_files
@@ -39,7 +38,7 @@ class TestProject(unittest.TestCase):
                 registry.app_registry("broken")
 
     def test_one_app_per_process(self):
-        with Project({"one": app_files("(ToyA,)"), "two": app_files("(ToyB,)")}):
+        with Project({"one": app_files('{"toy_a": TOY["toy_a"]}'), "two": app_files('{"toy_b": TOY["toy_b"]}')}):
             with self.assertRaisesRegex(registry.RegistryError, "several apps"):
                 registry.get()
             reg = registry.select("one")
@@ -82,8 +81,8 @@ class TestProject(unittest.TestCase):
             every.assert_not_called()
 
     def test_app_contract_and_load_refusals(self):
-        named = ("from tests.core.toyapp.origins import ToyA\n\n\n"
-                 "class Named(ToyA):\n    name = 'Toy-a'\n\n\nORIGINS = (Named,)\n")       # an origin name of another shape
+        named = ("from tests.core.toyapp.origins import ORIGINS as TOY\n\n"
+                 "ORIGINS = {'Toy-a': TOY['toy_a']}\n")                  # an origin name of another shape
         files = {"named": app_files(extra={"origins.py": named}),
                  "bad": app_files(extra={"origins.py": "import not_a_module_anywhere\n"})}
         with Project(files):
@@ -130,7 +129,7 @@ class TestOwnership(T.ToyCase):
                 with self.subTest(command=command):
                     out = io.StringIO()
                     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-                        rc = capture_run.main(command, str(self.fx.config_path), check=True)
+                        rc = core.main(command, str(self.fx.config_path), check=True)
                     self.assertEqual(rc, 2)
                     self.assertIn("refused", out.getvalue())            # the public refusal; its reason is not printed
             with self.assertRaisesRegex(s.Fail, "belongs to another app"):

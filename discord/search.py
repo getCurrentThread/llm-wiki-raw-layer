@@ -8,8 +8,8 @@ are not deleted."""
 import json
 import re
 
-from rawlayer.capture.model import OPS
 from rawlayer.core import search as s
+from rawlayer.core.ledger import OPS
 from rawlayer.search import fts as tx
 
 from .origins import snowflake_ms

@@ -184,8 +184,8 @@ class Check:
         """The app's config: it loads, its data root's ledger is the app's, the folded state matches that ledger
         (replay --check), and whether the scheduled task would take it (a note only: a development config need
         not be fit for the task). True when the config and its ledger were accepted."""
-        from ..capture import ledger  # noqa: PLC0415
         from ..capture.config import Config, ConfigError  # noqa: PLC0415
+        from ..core import ledger  # noqa: PLC0415
         if not given and not Path(path).is_file():
             print(f"config: none at <DATA_PARENT>\\raw\\{app}\\config.json (not checked)")
             return
@@ -221,12 +221,9 @@ class Check:
         """The folded state against the ledger: replay --check folded in (the old replay command), a full replay
         with rebuild=True. A busy
         ledger (a capture is running) is a note, not a problem: there is nothing to verify against yet."""
-        if registry.on_core():          # coexistence: the old engine's branch goes when the last app moves
-            from ..core import capture as run  # noqa: PLC0415
-        else:
-            from ..capture import run  # noqa: PLC0415
-        rc = run.main("replay", str(path), check=not rebuild)
-        if rc == run.EXIT_BUSY:
+        from ..core import capture  # noqa: PLC0415
+        rc = capture.main("replay", str(path), check=not rebuild)
+        if rc == capture.EXIT_BUSY:
             self.note("ledger busy (a capture holds it); the folded state was not verified")
         elif rc != 0:
             self.errors += 1

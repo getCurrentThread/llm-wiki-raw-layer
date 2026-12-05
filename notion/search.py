@@ -9,8 +9,8 @@ its page's order); pages: per page its count and senders of the rows not deleted
 import re
 
 from rawlayer.capture.canon import iso_ms
-from rawlayer.capture.model import OPS
 from rawlayer.core import search as s
+from rawlayer.core.ledger import OPS
 from rawlayer.search import fts as tx
 
 from .origins import nt_id

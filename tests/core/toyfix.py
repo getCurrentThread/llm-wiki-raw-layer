@@ -13,11 +13,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from rawlayer import registry
-from rawlayer.capture import paths, run
+from rawlayer.capture import paths
 from rawlayer.capture.config import Config
-from rawlayer.capture.ledger import Ledger
+from rawlayer.core import capture as core, ledger
 from tests.core.appfix import (by_key, capture, export, force_rmtree, invariants, manifests,  # noqa: F401
                               no_git, preserved_env, records, replay_diff, run_rawsearch)
 
@@ -146,15 +147,21 @@ class ToyFixture:
 
 
 def cli_main(fx, command, origins=None, check=False):
-    """run.main in-process (its replay action included) on the fixture's config, passed as its text, as a command
+    """capture.main in-process (its replay action included) on the fixture's config, passed as its text, as a command
     line passes it; returns the exit code."""
     with preserved_env(), no_git(), contextlib.redirect_stdout(io.StringIO()), \
             contextlib.redirect_stderr(io.StringIO()):
-        return run.main(command, os.fspath(fx.config_path), origins, check)
+        return core.main(command, os.fspath(fx.config_path), origins, check)
 
 
-def ledger(fx):
-    return Ledger(fx.cfg().raw)
+def raw(fx):
+    """The raw folder of the fixture's config (a Path)."""
+    return fx.cfg().raw
+
+
+def policy(origin, **changes):
+    """A block in which the installed origin's Policy has these changes (a context manager)."""
+    return mock.patch.dict(registry.get().by_name, {origin: registry.origin(origin)._replace(**changes)})
 
 
 class Crash(Exception):
@@ -162,11 +169,11 @@ class Crash(Exception):
 
 
 def crash_at(fx, step):
-    """A capture that raises Crash at a commit step (run.CRASH_HOOK)."""
+    """A capture that raises Crash at a commit step (ledger.CRASH)."""
     def hook(name):
         if name == step:
             raise Crash(step)
-    run.CRASH_HOOK = hook
+    ledger.CRASH = hook
     try:
         try:
             capture(fx)
@@ -174,7 +181,7 @@ def crash_at(fx, step):
             return
         raise AssertionError("no crash at " + step)
     finally:
-        run.CRASH_HOOK = None
+        ledger.CRASH = None
 
 
 def child(body, timeout=300):
@@ -186,10 +193,11 @@ def child(body, timeout=300):
 def child_capture(fx, before="", wait=True):
     """A capture in a child process (`before` runs first, e.g. to install a crash hook) -> exit code (wait=False: the
     running Popen, so several children can run at once)."""
-    body = ("from rawlayer.capture import fsio, run\n"
+    body = ("from rawlayer.capture import fsio\n"
             "from rawlayer.capture.config import Config\n"
+            "from rawlayer.core import capture, ledger\n"
             + before +
-            f"sys.exit(run.capture(Config({str(fx.config_path)!r}), {list(ORIGINS)!r}, skip_precheck=True))\n")
+            f"sys.exit(capture.capture(Config({str(fx.config_path)!r}), {list(ORIGINS)!r}, skip_precheck=True))\n")
     if not wait:
         return subprocess.Popen([sys.executable, "-s", "-B", "-c", CHILD_SETUP + body], cwd=REPO,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

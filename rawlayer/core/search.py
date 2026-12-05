@@ -86,9 +86,10 @@ from collections import Counter
 from pathlib import Path
 
 from .. import registry
-from ..capture import fsio, ledger, paths
+from ..capture import fsio, paths
 from ..cli import wants_json
 from ..search import fts as tx, normalize
+from . import ledger
 
 FULL_REBUILD_RECORDS = 200_000                  # a catch-up larger than this rebuilds instead (bulk FTS build)
 MAN_RE = re.compile(r"^([0-9]{8})-([0-9]{13}-[0-9a-f]{4})\.json$")
@@ -180,7 +181,7 @@ def load_data_root(config):
         raise usage("data_root\\index leads outside the protected data parent")
     try:                        # one app, one ledger: never index or search another app's data root
         foreign = ledger.foreign_origins(root / "raw")
-    except (OSError, ledger.LedgerCorrupt):
+    except (OSError, ledger.Corrupt):
         foreign = []            # what cannot be read is the index's to report (a defect)
     if foreign:
         raise usage("config: the data root's ledger belongs to another app")

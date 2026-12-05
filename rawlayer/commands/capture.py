@@ -41,15 +41,11 @@ def _lines(name, out, err):
 
 
 def one(name, argv):
-    """A single step of the pipeline, in this process: capture (rawlayer.core.capture; rawlayer.capture.run for an app
-    still on the old engine) or index (rawlayer.core.search)."""
+    """A single step of the pipeline, in this process: capture (rawlayer.core.capture) or index
+    (rawlayer.core.search)."""
     if name == "capture":
-        from .. import registry  # noqa: PLC0415
-        if registry.on_core():          # coexistence: the old engine's branch goes when the last app moves
-            from ..core import capture  # noqa: PLC0415
-            return capture.main("capture", *argv)
-        from ..capture import run  # noqa: PLC0415
-        return run.main("capture", *argv)
+        from ..core import capture  # noqa: PLC0415
+        return capture.main("capture", *argv)
     from ..core import search  # noqa: PLC0415
     return search.main(["index"] + argv)
 

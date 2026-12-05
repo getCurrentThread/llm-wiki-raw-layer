@@ -3,7 +3,8 @@
 entries all inherit (OI)(CI), and excluded from Windows Search while the indexer runs.
 
 Paths are taken as str or os.PathLike and handed to git, PowerShell and the comparison with the Search rules as
-their text (os.fspath). The ACL and Search checks are Windows-only: off Windows check() refuses."""
+their text (os.fspath). The ACL and Search checks are Windows-only: off Windows check() refuses. prechecked() is
+check() once per path and process: capture's data root is the folder of the fetch step's credentials too."""
 import json
 import os
 import re
@@ -113,6 +114,17 @@ def search_rules():
             path = (m.group(1).upper() + ":\\" + m.group(2)).rstrip("*").rstrip("\\").lower()
             rules.append((sub, path, int(inc)))
     return rules
+
+
+_PASSED = set()     # normalized paths whose precheck passed in this process (a refusal is never remembered)
+
+
+def prechecked(path):
+    """check(path), skipped for a path (os.path.normcase of its abspath) that already passed in this process."""
+    key = os.path.normcase(os.path.abspath(path))
+    if key not in _PASSED:
+        check(path)
+        _PASSED.add(key)
 
 
 def check(data_root):

@@ -17,8 +17,10 @@ PUBLICOUT = Path("rawlayer", "capture", "publicout.py")     # the one module all
 
 
 def capture_sources(apps=None):
-    """The core's capture side and that of every discovered app (or of apps), without tests/, management/, search.py."""
-    out = T.py_files(T.REPO / "rawlayer" / "capture", "*.py")
+    """The core's capture side (rawlayer/capture, rawlayer/core/capture.py and ledger.py) and that of every discovered
+    app (or of apps), without tests/, management/, search.py."""
+    out = T.py_files(T.REPO / "rawlayer" / "capture", "*.py") + [T.REPO / "rawlayer" / "core" / f
+                                                                 for f in ("capture.py", "ledger.py")]
     for app in registry.discover() if apps is None else apps:
         out += [f for f in T.py_files(T.REPO / app)
                 if not f.relative_to(T.REPO / app).as_posix().startswith(("tests/", "management/", "search.py"))]
@@ -118,7 +120,7 @@ class TestLiteralContract(unittest.TestCase):
         self.assertEqual(literal_contract_violations(sources), [])
 
     def test_note_and_status_literals_are_registered(self):
-        """Every Failed(status, note) or ContainerError literal and notes['...'] key of the capture pipeline is a public
+        """Every Failed(status, note) literal and notes['...'] key of the capture pipeline is a public
         word, so a note can never stop a commit with LeakError: the core's and each app's, judged with that app
         installed (with the toy app in a project that has none)."""
         for app in registry.discover() or [None]:
@@ -126,7 +128,7 @@ class TestLiteralContract(unittest.TestCase):
                 lits = set()
                 for f in capture_sources([app] if app else []):
                     for node in ast.walk(ast.parse(Path(f).read_text(encoding="utf-8"))):
-                        if isinstance(node, ast.Call) and getattr(node.func, "id", None) in ("Failed", "ContainerError"):
+                        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "Failed":
                             lits.update(a.value for a in node.args if isinstance(a, ast.Constant))
                         elif isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) \
                                 and getattr(node.value, "attr", getattr(node.value, "id", None)) == "notes":

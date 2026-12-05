@@ -17,8 +17,9 @@ from unittest import mock
 
 from appkit import archive
 from rawlayer import conf
-from rawlayer.capture import fsio, paths, precheck, run
+from rawlayer.capture import fsio, paths, precheck
 from rawlayer.capture.config import Config, ConfigError
+from rawlayer.core import capture
 from tests.core import appfix as h
 from tests.core import toyfix as T
 from tests.core.toyfix import cli_main
@@ -110,7 +111,7 @@ class TestConfig(T.ToyCase):
         if subprocess.run(["cmd", "/c", "mklink", "/J", link, elsewhere], capture_output=True).returncode != 0:
             self.skipTest("cannot create a junction here")
         self.addCleanup(lambda: link.exists(follow_symlinks=False) and link.rmdir())
-        with mock.patch.object(run.paths, "DATA_PARENT", self.fx.base):
+        with mock.patch.object(paths, "DATA_PARENT", self.fx.base):
             with self.assertRaises(ConfigError):
                 Config(self.fx.config_path)
             link.rmdir()                        # removes the junction, not its target
@@ -137,11 +138,11 @@ class TestPrechecked(T.ToyCase):
 
         def check(rng):
             passed, checker = set(), mock.Mock(side_effect=refuse_bad)
-            with mock.patch.object(run, "_PASSED", set()), mock.patch.object(precheck, "check", checker):
+            with mock.patch.object(precheck, "_PASSED", set()), mock.patch.object(precheck, "check", checker):
                 for p in (rng.choice(pool) for _ in range(6)):
                     calls, refused = checker.call_count, Path(p).name.lower() == "bad"
                     with contextlib.nullcontext() if not refused else self.assertRaises(ConfigError):
-                        run.prechecked(p)
+                        precheck.prechecked(p)
                     self.assertEqual(checker.call_count - calls, key(p) not in passed, p)
                     if not refused:
                         passed.add(key(p))
@@ -150,10 +151,10 @@ class TestPrechecked(T.ToyCase):
         for warm in (False, True):
             fx = self.fx if not warm else T.ToyFixture().standard()
             self.addCleanup(T.force_rmtree, fx.base)
-            with mock.patch.object(run, "_PASSED", {key(fx.data_root)} if warm else set()), \
+            with mock.patch.object(precheck, "_PASSED", {key(fx.data_root)} if warm else set()), \
                     mock.patch.object(precheck, "check") as checker, T.preserved_env(), T.no_git(), \
                     contextlib.redirect_stdout(io.StringIO()):
-                rc = run.capture(fx.cfg(), list(T.ORIGINS))
+                rc = capture.capture(fx.cfg(), list(T.ORIGINS))
             results.append((rc, len(T.names(fx.data_root / "raw" / "manifests")), checker.call_count))
         self.assertEqual(results, [(0, 1, 1), (0, 1, 0)])
 
@@ -196,7 +197,7 @@ class TestArchive(unittest.TestCase):
             seen[want] += 1
             self.assertEqual(accepted(os.path.join(parent, *parts)), want, parts)
 
-        with mock.patch.object(paths, "DATA_PARENT", parent), mock.patch.object(run, "prechecked"):
+        with mock.patch.object(paths, "DATA_PARENT", parent), mock.patch.object(precheck, "prechecked"):
             for n in (1, 2):
                 for parts in itertools.product(self.POOL, repeat=n):
                     one(parts)
@@ -293,12 +294,12 @@ class TestPrecheck(unittest.TestCase):
 class TestGit(unittest.TestCase):
     def test_a_git_failure_is_never_clean(self):
         """The work-tree check fails closed, and the run's provenance says dirty when git fails or refuses."""
-        head = run._head_from_files(paths.REPO)
+        head = capture._head_from_files(paths.REPO)
         for effect in ({"side_effect": OSError(2, "no git")},
                        {"return_value": subprocess.CompletedProcess([], 128, "", "fatal: detected dubious ownership\n")}):
             with mock.patch.object(subprocess, "run", **effect):
                 self.assertTrue(precheck.in_work_tree(tempfile.gettempdir()))
-                self.assertEqual(run.repo_info(), (head, True))
+                self.assertEqual(capture.repo_info(), (head, True))
 
 
 class TestUserHome(unittest.TestCase):

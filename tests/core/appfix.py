@@ -16,9 +16,8 @@ from pathlib import Path
 from unittest import mock
 
 from rawlayer import registry
-from rawlayer.capture import run, state
 from rawlayer.capture.config import Config
-from rawlayer.capture.ledger import Ledger
+from rawlayer.core import capture as core, ledger
 from tests.core import ledgercheck
 
 KST = _dt.timezone(_dt.timedelta(hours=9))
@@ -40,7 +39,7 @@ def forall(check, n=200):
 
 @contextlib.contextmanager
 def preserved_env():
-    """capture.run points TMP/TEMP and tempfile.tempdir at raw/.work/<run>; put them back afterwards."""
+    """capture points TMP/TEMP and tempfile.tempdir at raw/.work/<run>; put them back afterwards."""
     env = dict(os.environ)
     td = tempfile.tempdir
     try:
@@ -52,24 +51,17 @@ def preserved_env():
 
 
 def no_git():
-    """run.repo_info answered without starting git: a fixture capture's manifest names a fixed, clean head. The
+    """capture.repo_info answered without starting git: a fixture capture's manifest names a fixed, clean head. The
     real one is tested in tests/core/test_config.py and runs in every child-process capture."""
-    return mock.patch.object(run, "repo_info", return_value=("0" * 40, False))
-
-
-def engine():
-    """The capture module of the selected app: the capture core, or the old engine for an app still on it
-    (coexistence: goes when the last app moves)."""
-    from rawlayer.core import capture as core  # noqa: PLC0415
-    return core if registry.on_core() else run
+    return mock.patch.object(core, "repo_info", return_value=("0" * 40, False))
 
 
 def capture(fx, origins=None):
     """One capture run (input set live, precheck skipped as in the capture tests) of `origins`, by default every
     origin of the selected app. Returns its exit code."""
     with preserved_env(), no_git(), contextlib.redirect_stdout(io.StringIO()):
-        return engine().capture(Config(fx.config_path),
-                                list(registry.origin_order() if origins is None else origins), skip_precheck=True)
+        return core.capture(Config(fx.config_path),
+                            list(registry.origin_order() if origins is None else origins), skip_precheck=True)
 
 
 def rounds(fx, writes):
@@ -80,11 +72,8 @@ def rounds(fx, writes):
 
 
 def records(fx):
-    lg = Ledger(Config(fx.config_path).raw)
-    out = []
-    for _s, _r, p in lg.manifests():
-        out.extend(lg.iter_records(lg.read_manifest(p)))
-    return out
+    raw = Config(fx.config_path).raw
+    return [r for _s, _r, p in ledger.manifests(raw) for r in ledger.records(raw, ledger.read_manifest(p))]
 
 
 def by_key(recs):
@@ -95,18 +84,17 @@ def by_key(recs):
 
 
 def manifests(fx):
-    lg = Ledger(Config(fx.config_path).raw)
-    return [lg.read_manifest(p) for _s, _r, p in lg.manifests()]
+    return [ledger.read_manifest(p) for _s, _r, p in ledger.manifests(Config(fx.config_path).raw)]
 
 
 def export(fx):
     """(origin, key, rev, op, h) of every record, sorted (origin, key, rev): two ledgers compare record by record."""
-    lg = Ledger(Config(fx.config_path).raw)
+    raw = Config(fx.config_path).raw
     out = []
-    for _seq, _run, path in lg.manifests():
-        for seg in lg.read_manifest(path).get("segments", []):
+    for _seq, _run, path in ledger.manifests(raw):
+        for seg in ledger.read_manifest(path).get("segments", []):
             out += [(seg["origin"], r["key"], r["rev"], r["op"], r["h"])
-                    for r in Ledger.iter_segment(Path(lg.raw, *seg["path"].split("/")))]
+                    for r in ledger.records(raw, {"segments": [seg]})]
     return sorted(out, key=lambda t: (t[0], t[1], t[2]))
 
 
@@ -116,23 +104,12 @@ def invariants(fx):
 
 
 def replay_diff(fx):
-    cfg = Config(fx.config_path)
-    if registry.on_core():      # coexistence: the old engine's fold goes when the last app moves
-        from rawlayer.core import ledger  # noqa: PLC0415
-        tmp = Path(fx.base) / "replay.sqlite"
-        ledger.rebuild(cfg.raw, tmp).close()
-        con = ledger.open_state(Path(cfg.raw, ".state", "state.sqlite"))
-        try:
-            return sum(ledger.compare(con, tmp).values())
-        finally:
-            con.close()
-            tmp.unlink()
-    lg = Ledger(cfg.raw)
+    raw = Config(fx.config_path).raw
     tmp = Path(fx.base) / "replay.sqlite"
-    state.rebuild(lg, tmp).close()
-    con = state.open_state(Path(lg.state_dir) / "state.sqlite")
+    ledger.rebuild(raw, tmp).close()
+    con = ledger.open_state(Path(raw, ".state", "state.sqlite"))
     try:
-        return sum(state.compare(con, tmp).values())
+        return sum(ledger.compare(con, tmp).values())
     finally:
         con.close()
         tmp.unlink()

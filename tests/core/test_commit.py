@@ -18,12 +18,13 @@ from pathlib import Path
 from unittest import mock
 from urllib.request import pathname2url
 
-from rawlayer.capture import fsio, ledger as ledger_mod, state
+from rawlayer.capture import fsio
 from rawlayer.capture.config import Config
+from rawlayer.core import ledger as ledger_mod
 from tests.core import appfix as h
 from tests.core import ledgercheck
 from tests.core import toyfix as T
-from tests.core.toyfix import capture, cli_main, crash_at, export, invariants, item, ledger, manifests, replay_diff
+from tests.core.toyfix import capture, cli_main, crash_at, export, invariants, item, manifests, replay_diff
 
 
 def more(fx):  # a new container, so the next capture has segments to write
@@ -66,27 +67,27 @@ class TestCrash(Fresh):
             fx, (name, _, nth) = self.fresh(), step.partition("#")
             children.append((step, fx, T.child_capture(fx, wait=False, before=(
                 f"seen = []\ndef hook(step):\n    if step == {name!r} and len(seen.append(1) or seen) == "
-                f"{int(nth or 1)}:\n        os._exit(9)\nrun.CRASH_HOOK = hook\n"))))
+                f"{int(nth or 1)}:\n        os._exit(9)\nledger.CRASH = hook\n"))))
         for step, fx, child in children:
             with self.subTest(step=step):
                 self.assertEqual(child.wait(timeout=300), 9)
                 self.assertEqual(capture(fx), 0)
                 self.assertEqual(export(fx), self.ref)
-                self.assertEqual((ledgercheck.leftovers(ledger(fx)), replay_diff(fx), invariants(fx)[0]), (0, 0, {}))
+                self.assertEqual((ledgercheck.leftovers(T.raw(fx)), replay_diff(fx), invariants(fx)[0]), (0, 0, {}))
                 self.assertEqual(len(manifests(fx)), 1 if step in ("inflight", "segment", "manifest_part") else 2)
 
     def test_recovery_touches_only_what_inflight_names(self):
         self.assertEqual([capture(self.fx), more(self.fx)], [0, None])
-        stray = ledger(self.fx).raw / "ledger" / "toy_b" / "2026" / "seg-00000002-toy_b-009.jsonl.gz.part"
+        raw = T.raw(self.fx)
+        stray = raw / "ledger" / "toy_b" / "2026" / "seg-00000002-toy_b-009.jsonl.gz.part"
         stray.parent.mkdir(parents=True, exist_ok=True)
         stray.write_bytes(b"damage evidence")
         crash_at(self.fx, "manifest_part")
-        lg = ledger(self.fx)
-        inf = json.loads(lg.inflight.read_bytes())
+        inf = json.loads((raw / ".state" / "inflight.json").read_bytes())
         self.assertEqual(set(inf), {"run", "seq", "parts", "manifest_part"})    # SPEC 9.1 step 5
         self.assertEqual(capture(self.fx), 0)
-        self.assertEqual((ledgercheck.part_files(lg), invariants(self.fx)[0]), ([stray], {"leftover": 1}))   # the stray stays
-        self.assertFalse(any(lg.raw.joinpath(*rel.split("/")).exists() for rel in inf["parts"]))
+        self.assertEqual((ledgercheck.part_files(raw), invariants(self.fx)[0]), ([stray], {"leftover": 1}))   # the stray stays
+        self.assertFalse(any(raw.joinpath(*rel.split("/")).exists() for rel in inf["parts"]))
 
     def test_inflight_path_spellings(self):
         """Absolute and data_root-relative paths recover like the raw-relative ones: the finish and discard branches."""
@@ -96,41 +97,43 @@ class TestCrash(Fresh):
                 self.assertEqual(capture(fx), 0)
                 more(fx)
                 crash_at(fx, step)
-                lg = ledger(fx)
-                inf = json.loads(lg.inflight.read_bytes())
-                fix = (lambda p: str(lg.raw.joinpath(*p.split("/")))) if spelling == "absolute" else \
+                raw = T.raw(fx)
+                inflight = raw / ".state" / "inflight.json"
+                inf = json.loads(inflight.read_bytes())
+                fix = (lambda p: str(raw.joinpath(*p.split("/")))) if spelling == "absolute" else \
                     (lambda p: str(Path("raw", *p.split("/"))))
                 inf["parts"], inf["manifest_part"] = [fix(p) for p in inf["parts"]], fix(inf["manifest_part"])
-                T.write_json(lg.inflight, inf)
+                T.write_json(inflight, inf)
                 self.assertEqual(capture(fx), 0)
-                self.assertEqual((ledgercheck.leftovers(lg), replay_diff(fx), len(manifests(fx))), (0, 0, n_manifests))
+                self.assertEqual((ledgercheck.leftovers(raw), replay_diff(fx), len(manifests(fx))), (0, 0, n_manifests))
 
     def test_inflight_outside_ledger_refused(self):
         """A named file outside ledger/ or manifests/ is a ledger defect: exit 1, nothing deleted, inflight stays."""
         self.assertEqual(capture(self.fx), 0)
         victim = self.fx.base / "victim.part"
         victim.write_bytes(b"x")
-        T.write_json(ledger(self.fx).inflight, {"run": "1700000000000-abcd", "seq": 2, "parts": ["../../victim.part"],
-                                                "manifest_part": "manifests/00000002-1700000000000-abcd.json.part"})
+        T.write_json(T.raw(self.fx) / ".state" / "inflight.json",
+                     {"run": "1700000000000-abcd", "seq": 2, "parts": ["../../victim.part"],
+                      "manifest_part": "manifests/00000002-1700000000000-abcd.json.part"})
         self.assertEqual((cli_main(self.fx, "capture", "toy_a"), victim.exists(), invariants(self.fx)[0]), (1, True, {"leftover": 1}))
 
     def test_killed_during_recovery(self):
         """Killed inside recovery (parts finalised, inflight.json not yet removed): recovery is re-entrant, and a torn
         inflight.json.tmp that an earlier kill left is removed."""
-        lg = ledger(self.fx)
-        lg.ensure_dirs()
-        tmp = T.suffixed(lg.inflight, ".tmp")
+        raw = T.raw(self.fx)
+        inflight = raw / ".state" / "inflight.json"
+        inflight.parent.mkdir(parents=True)
+        tmp = T.suffixed(inflight, ".tmp")
         tmp.write_bytes(b'{"run": "17')
-        self.assertEqual(T.child_capture(self.fx, "run.CRASH_HOOK = lambda s: os._exit(9) if s == 'commit' else None\n"),
+        self.assertEqual(T.child_capture(self.fx, "ledger.CRASH = lambda s: os._exit(9) if s == 'commit' else None\n"),
                          9)
-        inflight = ledger(self.fx).inflight
         self.assertEqual(T.child_capture(self.fx, (
             "real = fsio.remove_file\n"
             f"fsio.remove_file = lambda p: os._exit(9) if os.path.normcase(p) == {str(inflight).lower()!r} "
             "else real(p)\n")), 9)
         self.assertTrue(inflight.exists())
         self.assertEqual(capture(self.fx), 0)
-        self.assertEqual((ledgercheck.leftovers(lg), invariants(self.fx)[0], tmp.exists(), export(self.fx)),
+        self.assertEqual((ledgercheck.leftovers(raw), invariants(self.fx)[0], tmp.exists(), export(self.fx)),
                          (0, {}, False, self.ref))
 
 
@@ -143,7 +146,7 @@ class TestDefects(Fresh):
                 fx = self.fresh()
                 self.assertEqual(capture(fx), 0)
                 ref = export(fx)
-                p = ledger(fx).state_dir / "state.sqlite"
+                p = T.raw(fx) / ".state" / "state.sqlite"
                 with p.open("r+b") as fh:
                     fh.seek(offset)
                     fh.write(data)
@@ -152,16 +155,16 @@ class TestDefects(Fresh):
                                  (1, ref, 0, 2 if command == "capture" else 1))
 
     def test_a_record_sqlite_cannot_store_is_a_ledger_defect(self):
-        """op null is LedgerCorrupt, not state damage: nothing is set aside and capture keeps stopping."""
+        """op null is Corrupt, not state damage: nothing is set aside and capture keeps stopping."""
         self.assertEqual([capture(self.fx), more(self.fx), capture(self.fx)], [0, None, 0])
-        lg = ledger(self.fx)
-        seg = lg.raw.joinpath(*manifests(self.fx)[1]["segments"][0]["path"].split("/"))
+        raw = T.raw(self.fx)
+        seg = raw.joinpath(*manifests(self.fx)[1]["segments"][0]["path"].split("/"))
         lines = gzip.decompress(seg.read_bytes()).splitlines()
         lines[0] = json.dumps({**json.loads(lines[0]), "op": None}, sort_keys=True).encode("ascii")
         rewrite(seg, gzip.compress(b"\n".join(lines) + b"\n", mtime=0))
-        p = lg.state_dir / "state.sqlite"
+        p = raw / ".state" / "state.sqlite"
         p.unlink()
-        with self.assertRaises(ledger_mod.LedgerCorrupt):
+        with self.assertRaises(ledger_mod.Corrupt):
             capture(self.fx)
         self.assertEqual((list(p.parent.glob(p.name + ".bad-*")), invariants(self.fx)[0].get("op_bad"),
                           cli_main(self.fx, "capture", "toy_a"), len(manifests(self.fx))), ([], 1, 1, 2))
@@ -179,10 +182,10 @@ class TestDefects(Fresh):
         self.assertEqual(T.names(fake / "AppData"), ["Local"])
 
     def test_lock_busy_exit_75(self):
-        lg = ledger(self.fx)
-        lg.ensure_dirs()
-        code = ("import sys; from rawlayer.capture.run import RunLock; from rawlayer.capture.ledger import Ledger; "
-                f"l = RunLock(Ledger({str(lg.raw)!r})); print('locked', flush=True); sys.stdin.read()")
+        raw = T.raw(self.fx)
+        (raw / ".state").mkdir(parents=True)
+        code = ("import sys; from rawlayer.core import capture; "
+                f"fd = capture.lock({str(raw)!r}); print('locked', flush=True); sys.stdin.read()")
         with subprocess.Popen([sys.executable, "-s", "-B", "-c", code], cwd=T.REPO, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True) as holder:
             self.assertEqual(holder.stdout.readline().strip(), "locked")
@@ -198,7 +201,7 @@ class Crash(BaseException):
 
 
 BOUNDARIES = ((fsio, "fsync_write"), (fsio, "atomic_write"), (fsio, "replace_retry"), (fsio, "make_readonly"),
-              (fsio, "remove_file"), (os, "fsync"), (state, "apply_manifest"))
+              (fsio, "remove_file"), (os, "fsync"), (ledger_mod, "fold"))
 
 
 def bounded_capture(fx, at=0):
@@ -324,7 +327,7 @@ def crash_shard(shard):
 class TestCrashModel(unittest.TestCase):
     def test_a_crash_at_any_boundary_is_recovered(self):
         """for every file-system boundary of every run of a two-round scenario (fsync_write, atomic_write,
-        replace_retry, make_readonly, remove_file, os.fsync, apply_manifest): a crash there is recovered by the next
+        replace_retry, make_readonly, remove_file, os.fsync, the fold): a crash there is recovered by the next
         run: its ledger equals that of the same runs uninterrupted, record for record, it is sound, equal to its
         replay, and nothing is left over; and so for a second crash during the recovering run (a seeded sample)
         (invariant).
@@ -380,9 +383,9 @@ class TestChain(T.ToyCase):
         recompressed): replay and replay --check exit 1, with no traceback, and state.sqlite stays byte-identical; the
         untouched ledger gives 0. Not the newest run's manifest deleted or flipped (see the next test)
         (9611026, 7b44994)."""
-        lg = ledger(self.src)
-        mans = [p for _s, _r, p in lg.manifests()]
-        segs = sorted(lg.ledger_dir.glob("*/*/*.jsonl.gz"), key=str)
+        raw = T.raw(self.src)
+        mans = [p for _s, _r, p in ledger_mod.manifests(raw)]
+        segs = sorted((raw / "ledger").glob("*/*/*.jsonl.gz"), key=str)
         kinds = {p: ("truncate", "not_json", "wrong_type") if p == mans[-1] else
                  ("flip", "truncate", "delete", "not_json", "wrong_type", "reformat") for p in mans}
         kinds.update({p: ("flip", "truncate", "delete", "recompress") for p in segs})
@@ -414,7 +417,7 @@ class TestChain(T.ToyCase):
                             rng.choice(WRONG_TYPE)(m)
                         data = json.dumps(m, indent=None if kind == "wrong_type" else 4).encode("ascii")
                     rewrite(p, data)
-                state_p = ledger(fx).state_dir / "state.sqlite"
+                state_p = T.raw(fx) / ".state" / "state.sqlite"
                 before = state_p.read_bytes()
                 self.assertEqual((cli_main(fx, "replay", check=True), cli_main(fx, "replay")), (1, 1))
                 self.assertEqual(state_p.read_bytes(), before)
@@ -424,19 +427,19 @@ class TestChain(T.ToyCase):
         is ahead, notices (capture and replay --check exit 1); once state.sqlite is gone too, nothing does. So is a
         newest manifest edited where the fold does not read: nothing anchors the head (invariant)."""
         fx = self.copy()
-        lg = ledger(fx)
-        newest = lg.manifests()[-1][2]
-        for s in lg.read_manifest(newest)["segments"]:
-            fsio.remove_file(lg.raw.joinpath(*s["path"].split("/")))
+        raw = T.raw(fx)
+        newest = ledger_mod.manifests(raw)[-1][2]
+        for s in ledger_mod.read_manifest(newest)["segments"]:
+            fsio.remove_file(raw.joinpath(*s["path"].split("/")))
         fsio.remove_file(newest)
-        self.assertEqual(lg.seal(), {})
-        with self.assertRaisesRegex(RuntimeError, "state behind ledger"):       # run.main: exit 1
+        self.assertEqual(ledger_mod.seal(raw), {})
+        with self.assertRaisesRegex(RuntimeError, "state behind ledger"):       # capture.main: exit 1
             capture(fx)
         self.assertEqual(cli_main(fx, "replay", check=True), 1)
-        (lg.state_dir / "state.sqlite").unlink()
+        (raw / ".state" / "state.sqlite").unlink()
         self.assertEqual((cli_main(fx, "replay", check=True), invariants(fx)[0]), (0, {}))
-        edit_json(lg.manifests()[-1][2], lambda m: m.update(started_at="2001-01-01T00:00:00Z"))
-        self.assertEqual((lg.seal(), cli_main(fx, "replay", check=True)), ({}, 0))
+        edit_json(ledger_mod.manifests(raw)[-1][2], lambda m: m.update(started_at="2001-01-01T00:00:00Z"))
+        self.assertEqual((ledger_mod.seal(raw), cli_main(fx, "replay", check=True)), ({}, 0))
 
     def test_input_sets(self):
         """for every input_set value: a manifest verifies iff it records live, T1 or T2 (the frozen input sets'
@@ -445,7 +448,7 @@ class TestChain(T.ToyCase):
         for v in ("live", "T1", "T2", "T3", "", "LIVE", "t1", None, 1, ["live"]):
             self.assertEqual(ledger_mod.manifest_ok(dict(good, input_set=v)), v in ("live", "T1", "T2"), v)
         fx = self.copy()
-        edit_json(ledger(fx).manifests()[-1][2], lambda m: m.update(input_set="T1"))
+        edit_json(ledger_mod.manifests(T.raw(fx))[-1][2], lambda m: m.update(input_set="T1"))
         self.assertEqual((json.loads(fx.config_path.read_bytes())["inputs_root"], cli_main(fx, "replay", check=True)),
                          (str(fx.frozen), 0))
         Config(fx.config_path)
@@ -488,12 +491,19 @@ class TestLedgerRules(T.ToyCase):
                              (ok, sorted(n for n, st in unknown.items() if st not in ("none", "entry"))), combo)
 
     def test_seq_gaps(self):
-        """for all lists of up to 5 seq numbers from 1..6: seq_gaps is 0 iff the list is 1..n (exhaustive)
-        (invariant)."""
+        """for all lists of up to 5 seq numbers from 1..6 as manifest names: manifests() lists them iff they are 1..n,
+        else it raises Corrupt (exhaustive) (invariant)."""
+        raw = self.fx.data_root / "raw"
+        (raw / "manifests").mkdir(parents=True)
         for n in range(6):
             for seqs in itertools.product(range(1, 7), repeat=n):
-                mans = sorted((s, "run", None) for s in seqs)
-                self.assertEqual(ledger_mod.seq_gaps(mans) == 0, sorted(seqs) == list(range(1, n + 1)), seqs)
+                names = [f"{s:08d}-1700000000000-{i:04x}.json" for i, s in enumerate(seqs)]
+                with mock.patch.object(os, "listdir", return_value=names):
+                    try:
+                        got = [s for s, _r, _p in ledger_mod.manifests(raw)]
+                    except ledger_mod.Corrupt:
+                        got = None
+                self.assertEqual(got, list(range(1, n + 1)) if sorted(seqs) == list(range(1, n + 1)) else None, seqs)
 
     def test_ro_uri(self):
         """for all generated paths (drive, UNC and long-path forms, relative, spaces, Korean, astral, combining marks,

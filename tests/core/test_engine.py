@@ -14,12 +14,12 @@ import sqlite3
 import unittest
 from unittest import mock
 
-from rawlayer.capture import canon, ledger as ledger_mod, run
-from rawlayer.capture.origins import Guard
+from rawlayer.capture import canon
+from rawlayer.core import capture as core, ledger as ledger_mod
+from rawlayer.core.capture import Guard
 from tests.core import appfix as h
 from tests.core import toyfix as T
 from tests.core.toyapp import origins as readers
-from tests.core.toyapp.origins import ToyB
 from tests.core.toyfix import by_key, capture, cli_main, invariants, item, manifests, records, replay_diff
 
 
@@ -44,7 +44,7 @@ class Case(T.ToyCase):
         self.assertEqual(replay_diff(self.fx), 0)
 
     def state_rows(self, sql, *params):
-        with contextlib.closing(sqlite3.connect(T.ledger(self.fx).state_dir / "state.sqlite")) as con:
+        with contextlib.closing(sqlite3.connect(T.raw(self.fx) / ".state" / "state.sqlite")) as con:
             return con.execute(sql, params).fetchall()
 
     def b_doc(self):
@@ -62,7 +62,7 @@ class TestPlainOrigin(Case):
                          ("item", 1, "put", sid("a/c1.jsonl"), 1, {"id": "1", "v": "회의는 10월에 합니다"}))
         self.assertEqual(self.state_rows("SELECT count(*) FROM toy_last"), [(3,)])
         self.fx.a_put("c1", [item(1, "회의는 10월에 합니다"), item(2, "changed")])
-        self.assertEqual(capture(self.fx), 0)                       # apply_put keeps the head's h and seq
+        self.assertEqual(capture(self.fx), 0)                       # toy_last's put keeps the head's h and seq
         new = by_key(records(self.fx))[key("toy_a", 2)][-1]["h"]
         self.assertEqual(self.state_rows("SELECT h, seq FROM toy_last WHERE key=?", key("toy_a", 2)), [(new, 2)])
         self.sound()
@@ -89,11 +89,12 @@ class TestPlainOrigin(Case):
 
     def test_denied_keys_are_never_recorded_nor_vanished(self):
         """A denied key is not recorded (privacy), and one that was held and is denied now is not counted vanished."""
-        lg = T.ledger(self.fx)
-        lg.ensure_dirs()
+        raw = T.raw(self.fx)
+        raw.mkdir(parents=True, exist_ok=True)
 
         def deny(*keys):
-            T.write_json(lg.denylist_path, {"keys": [{"origin": "toy_" + o, "key": key("toy_" + o, i)} for o, i in keys]})
+            T.write_json(raw / "denylist.json",
+                         {"keys": [{"origin": "toy_" + o, "key": key("toy_" + o, i)} for o, i in keys]})
         deny(("a", 2), ("m", 2))
         self.assertEqual(capture(self.fx), 0)
         keys = set(by_key(records(self.fx)))
@@ -107,12 +108,6 @@ class TestPlainOrigin(Case):
         self.assertEqual(capture(self.fx), 0)
         self.assertEqual((self.origin_doc("toy_a")["status"], self.origin_doc("toy_m")["status"]), ("ok", "ok"))
 
-    def test_disk_floor_skips_the_run(self):
-        usage = shutil.disk_usage(self.fx.data_root)._replace(free=run.HARD_FLOOR)
-        with mock.patch.object(run.shutil, "disk_usage", return_value=usage):
-            self.assertEqual(capture(self.fx), 75)
-        self.assertEqual(manifests(self.fx), [])
-
 
 class TestPendingAbsent(Case):
     def test_shrink_guard_boundaries(self):
@@ -122,7 +117,7 @@ class TestPendingAbsent(Case):
             with self.subTest(guard=guard):
                 self.setUp()
                 self.assertEqual(capture(self.fx), 0)
-                with mock.patch.object(ToyB, "guard", guard):
+                with T.policy("toy_b", guard=guard):
                     self.fx.b_put("r1", b_items(4, 20))                     # 3 new missing keys, 27 of 30: pass
                     self.assertEqual(capture(self.fx), 0)
                     self.fx.b_put("r1", r1)
@@ -147,6 +142,7 @@ class TestMultiVersion(Case):
         self.sound()
 
     def test_unstable_pass_is_repeated(self):
+        self.enterContext(mock.patch.object(core, "RETRY_SLEEP", 0))
         self.addCleanup(setattr, readers, "between", None)
         stamps, left = itertools.count(), [1]               # passes the source still moves under
 
@@ -354,7 +350,7 @@ LOOSE = Guard(0.0, 1000, 1.0)
 
 def model_input(rng, where, last, a_deletes):
     """One round of input: {o: {container: {id: value}}}, the failing containers and m's list. A key keeps the
-    container it first got (`where`): the engine's precondition (OriginRun's shortcut). The last round fails
+    container it first got (`where`): the core's precondition (per_container's shortcut). The last round fails
     nowhere."""
     st = {"fail": set(), "m_list": sorted(c for c in CONT if rng.random() < 0.75)}
     for o in "abm":
@@ -380,7 +376,7 @@ def model_write(fx, st):
 
 def live(fx):
     """{(origin, key): (h, src)} of the put heads in state.sqlite."""
-    with contextlib.closing(sqlite3.connect(T.ledger(fx).state_dir / "state.sqlite")) as con:
+    with contextlib.closing(sqlite3.connect(T.raw(fx) / ".state" / "state.sqlite")) as con:
         return {(o, k): (hh, s) for o, k, hh, s in con.execute("SELECT origin, key, h, src FROM heads WHERE op='put'")}
 
 
@@ -428,7 +424,7 @@ class TestModel(Case):
             fx = T.ToyFixture()
             self.addCleanup(T.force_rmtree, fx.base)
             where, a_deletes = {}, rng.random() < 0.3
-            with mock.patch.object(ToyB, "guard", ToyB.guard if rng.random() < 0.3 else LOOSE):
+            with T.policy("toy_b", guard=readers.ORIGINS["toy_b"].guard if rng.random() < 0.3 else LOOSE):
                 n = rng.randint(2, 4)
                 for r in range(n):
                     st = model_input(rng, where, r == n - 1, a_deletes)
@@ -493,8 +489,7 @@ class TestSpill(Case):
         def lines(fx):
             out = []
             for m in manifests(fx):
-                for r in (rec for s in m["segments"] for rec in ledger_mod.Ledger.iter_segment(
-                        T.ledger(fx).raw.joinpath(*s["path"].split("/")))):
+                for r in ledger_mod.records(T.raw(fx), m):
                     out.append({k: v for k, v in r.items() if k not in ("run", "observed_at_s")})
                 parts[0] += len(m["segments"])
             return out

@@ -91,7 +91,7 @@ def credential_path(value):
     it, below the data parent (judged on the resolved path), in a folder that passes capture's precheck. Raises
     FetchError("unsafe_token_path") or precheck's ConfigError."""
     from rawlayer.capture import paths
-    from rawlayer.capture.run import prechecked
+    from rawlayer.capture.precheck import prechecked
     path = Path(value)
     if not value or not path.is_absolute() or not path.resolve().is_relative_to(Path(paths.DATA_PARENT).resolve()):
         raise FetchError("unsafe_token_path")
@@ -203,7 +203,7 @@ def main(app, sync_config, argv=None, extra=None):
     import argparse
     from rawlayer import registry
     from rawlayer.capture.config import Config
-    from rawlayer.capture.run import prechecked
+    from rawlayer.capture.precheck import prechecked
     from rawlayer.registry import default_config
     p = argparse.ArgumentParser(description=f"Fetch {app} into its private archive; print aggregate status only")
     p.add_argument("--config")

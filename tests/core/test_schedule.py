@@ -19,10 +19,11 @@ from unittest import mock
 from xml.sax.saxutils import escape
 
 from rawlayer import cli, registry, schedule
-from rawlayer.capture import ledger, precheck
-from rawlayer.capture import run as capture_run
+from rawlayer.capture import precheck
 from rawlayer.capture.config import ConfigError
 from rawlayer.commands import check as check_command
+from rawlayer.commands import collect as collect_command
+from rawlayer.core import capture, ledger
 from tests.core import appfix as h
 from tests.core import toyfix as T
 
@@ -262,7 +263,7 @@ class TestManage(Case):
             with self.subTest(state=state, given=given, rebuild=rebuild):
                 path.write_bytes(good)
                 states[state]()
-                with mock.patch.object(capture_run, "main", return_value=0) as replay, \
+                with mock.patch.object(capture, "main", return_value=0) as replay, \
                         mock.patch.object(check_command, "default_config", lambda app: path), \
                         mock.patch.object(ledger, "foreign_origins", return_value=["toy_x"] if state == "foreign" else []):
                     rc, _out, _err = self.check("toy", *(["--config", path] if given else []),
@@ -280,7 +281,7 @@ class TestManage(Case):
         before = T.names(self.fx.data_root)
         for extra in ([], ["--config", self.fx.config_path], ["--config", self.fx.config_path, "--prune"], ["--dry-run"],
                       ["--project", self.fx.base, "--since", "2026-01"]):
-            with self.subTest(extra=extra), mock.patch.object(capture_run, "is_system", return_value=True), \
+            with self.subTest(extra=extra), mock.patch.object(collect_command, "is_system", return_value=True), \
                     mock.patch.object(builtins, "open", touched), mock.patch.object(io, "open", touched), \
                     mock.patch.object(sqlite3, "connect", touched):
                 rc, out, _err = run("collect", "toy", *extra, entry=cli.main)
@@ -288,8 +289,8 @@ class TestManage(Case):
             self.assertIn("running as LocalSystem", out)
         touched.assert_not_called()
         self.assertEqual(T.names(self.fx.data_root), before)
-        with mock.patch.object(capture_run.fsio, "token_user_sid", return_value="S-1-5-18"):
-            self.assertTrue(capture_run.is_system())
+        with mock.patch.object(collect_command.fsio, "token_user_sid", return_value="S-1-5-18"):
+            self.assertTrue(collect_command.is_system())
 
     def test_this_projects_schedules_are_well_formed(self):
         """Whatever this project's own apps say (no stand-ins here): no schedule, or a valid one."""

@@ -3,8 +3,8 @@
 the latest rev winning; a record that is not a put keeps the row, not held (a purge also drops its text). sessions:
 per session its label (the first user prompt), project, count and first/last dates."""
 from rawlayer.capture.canon import iso_ms, str_key
-from rawlayer.capture.model import OPS
 from rawlayer.core import search as s
+from rawlayer.core.ledger import OPS
 from rawlayer.search import fts as tx
 
 ORIGIN = "cc_archive"

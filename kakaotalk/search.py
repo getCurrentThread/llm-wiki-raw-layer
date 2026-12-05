@@ -55,8 +55,8 @@ import re
 import sqlite3
 
 from rawlayer.capture.canon import as_int, as_str
-from rawlayer.capture.model import OPS
 from rawlayer.core import search as s
+from rawlayer.core.ledger import OPS
 from rawlayer.search import fts as tx
 
 RANK = {"edb": 0, "backup_decrypted": 2}   # text, best first; bit 1 is retired, the index on disk uses these values

@@ -16,16 +16,20 @@ import sys
 from .. import collect as C
 from .. import registry
 from ..capture import fsio, paths, publicout
-from ..capture import run as capture_run
 from ..capture.publicout import lit
 from ..core import search as s
 from ..registry import default_config
 
 
+def is_system():
+    """True when this process runs as LocalSystem (token user SID S-1-5-18)."""
+    return fsio.token_user_sid() == "S-1-5-18"
+
+
 def main(argv=None):
     """argv: <app> [--config CFG] [--project DIR] [--include S ...] [--exclude S ...] [--since YYYY-MM] [--dry-run]
     [--prune] (the dispatcher has selected the app)."""
-    if capture_run.is_system():     # a task registered with the pre-capture arguments (`collect <app> --config ...`)
+    if is_system():     # a task registered with the pre-capture arguments (`collect <app> --config ...`)
         publicout.say(lit("collect refused: running as LocalSystem; run it as the owner's account (llm.md 13)"))
         return s.EXIT_USAGE
     ap = argparse.ArgumentParser(prog="manage.py collect", description=C.__doc__.split("\n\n")[0],

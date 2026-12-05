@@ -1,16 +1,15 @@
 # -*- coding: utf-8 -*-
-"""The capture core (rawlayer/core) against the old engine (rawlayer/capture) on the toy sources.
-
-One scenario runs through toyapp (old engine) and toycore (the core, same sources and rules) on separate data roots,
-and through two more roots that switch engines halfway (each continues the other's ledger): after every step the
-exit codes, the new manifest (but run ids, times and segment hashes), its records (but run ids, times and source
-mtimes) and the folded state are the same, and each ledger passes both engines' replay and the ledger checks. Then
-the core alone: the segment writers' bytes, recovery, the disk floor, the guard's boundary and the policy contract."""
+"""The capture core (rawlayer/core) on the toy app: a scenario whose every step gives the exit code and the snapshot the
+old engine and the core both gave when they ran it side by side (eab5636), and reaches every outcome it is meant to;
+then the segment writer, the shrink guard, the disk floor, recovery and the policy contract."""
 import contextlib
+import gzip
+import hashlib
 import io
 import json
 import os
 import random
+import re
 import sqlite3
 import tempfile
 import unittest
@@ -19,16 +18,10 @@ from pathlib import Path
 from unittest import mock
 
 from rawlayer import registry
-from rawlayer.capture import canon, ledger as old_ledger, run
-from rawlayer.capture.ledger import Ledger, OriginSpill
+from rawlayer.capture import canon
 from rawlayer.core import capture as core, ledger
 from tests.core import toyfix as t
-from tests.core.toyapp import origins as toy_old
-from tests.core.toycore import origins as toy_new
-
-OLD, NEW = t.TOY, "tests.core.toycore"
-DROP_MAN = ("run", "started_at", "finished_at", "prev_sha256")
-DROP_REC = ("run", "observed_at_s", "src_asof_s")
+from tests.core.toyapp import origins as toy
 
 
 def item(i, v):
@@ -111,76 +104,95 @@ STEPS = (
     ("m refresh copies again", lambda fx: None),
     ("m first copy gone", lambda fx: fx.m_list(["c1", "c2", "c5", "c6"])),
 )
-UNSTABLE, ORIGINS_STEP, SWITCH = "m unstable", "origins toy_a", 14
+UNSTABLE, ORIGINS_STEP = "m unstable", "origins toy_a"
+# each step's exit code and digest() as the old engine and the core both gave them, each on its own data root (eab5636)
+AGREED = {
+    "standard": (0, "2813b2c229a8dd3a"),
+    "no change": (0, "ca0d4743b52158b4"),
+    "a edits and adds": (0, "2f942069644ee051"),
+    "a key twice in a container": (75, "ab8f7968bda3241e"),
+    "a key under two containers": (75, "9f849cfeec0cc42e"),
+    "a back": (0, "49ca1b47e25f827c"),
+    "a vanished": (3, "0f6d933a1a7913ac"),
+    "a restored": (0, "af91da2669dc19d8"),
+    "b pending": (0, "bd167eb0530fc5a2"),
+    "b absent": (0, "cc69ef5acfc9b23d"),
+    "b back": (0, "c45bf1486300e5da"),
+    "b pending again": (0, "fda802b4e38552ca"),
+    "b guard": (3, "8c3a3c61baf23bea"),
+    "b whole": (0, "54914654b68e56ab"),
+    "b unreadable": (0, "fadf2a000f17c104"),
+    "b key twice": (0, "3533dc69d61c6885"),
+    "b unprintable": (0, "3d196698df73e36d"),
+    "b unprintable gone": (3, "849727659b4c546e"),
+    "b unprintable back": (0, "fc126fe29c38bd54"),
+    "m versions": (0, "c1c5245e2d7d3833"),
+    "m same again": (0, "d46a7ebdf058c15f"),
+    "m back to an old version": (0, "0164c889da4723ec"),
+    "m missing container": (0, "65c69e5ffd8af419"),
+    "m container gone": (0, "d631714e7676c091"),
+    "m vanished": (3, "01c45f4cfce7c1f6"),
+    "m unreadable": (75, "8adf7434fd210a0a"),
+    "m unstable": (75, "9a6b37c1c242f1de"),
+    "m stable": (0, "2db7d3e172f1afe0"),
+    "denylist": (0, "3932fd303ffdb832"),
+    "denied keys gone": (0, "0b05a98d0d9ecc2e"),
+    "denylist lifted": (0, "53d0f6a2f61cdeb3"),
+    "bad values": (0, "14865335bc531215"),
+    "origins toy_a": (0, "d37458af3d34b406"),
+    "all again": (0, "af953fc7c9cf683e"),
+    "m refresh copies": (0, "8911a10d88eb9cfc"),
+    "m refresh copies again": (0, "9a9194753f355094"),
+    "m first copy gone": (0, "0003063785b4ba41"),
+}
 
 
-def engine_of(lane, i):
-    """The app each lane captures with at step i: old, new, old then new, new then old."""
-    return {"old": OLD, "new": NEW, "old>new": OLD if i < SWITCH else NEW, "new>old": NEW if i < SWITCH else OLD}[lane]
-
-
-def snapshot(fx):
-    """(newest manifest, its records, folded state), without what differs between two runs of the same input."""
+def digest(fx):
+    """16 hex digits of the sha256 of the newest manifest, its records and the folded state, without what differs
+    between two runs of the same input: run ids, times, prev_sha256, impl, a segment path's year, source mtimes."""
     raw = fx.data_root / "raw"
     _s, _r, path = ledger.manifests(raw)[-1]
     man = json.loads(path.read_bytes())
-    recs = [{k: v for k, v in r.items() if k not in DROP_REC} for r in ledger.records(raw, man)]
-    man = {k: v for k, v in man.items() if k not in DROP_MAN}
-    man["segments"] = [(s["path"], s["origin"], s["records"]) for s in man["segments"]]
-    con = sqlite3.connect(raw / ".state" / "state.sqlite")
-    try:
+    recs = [{k: v for k, v in r.items() if k not in ("run", "observed_at_s", "src_asof_s")}
+            for r in ledger.records(raw, man)]
+    man = {k: v for k, v in man.items() if k not in ("run", "started_at", "finished_at", "prev_sha256", "impl")}
+    man["segments"] = [(re.sub(r"/[0-9]{4}/", "/YYYY/", s["path"]), s["origin"], s["records"]) for s in man["segments"]]
+    with contextlib.closing(sqlite3.connect(raw / ".state" / "state.sqlite")) as con:
         st = {tb: sorted(con.execute(f"SELECT * FROM {tb}")) for tb in ("meta", "heads", "hist", "toy_last")}
-    finally:
-        con.close()
-    return man, recs, st
+    blob = json.dumps([man, recs, st], sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("ascii")).hexdigest()[:16]
 
 
-class Differential(unittest.TestCase):
-    def setUp(self):
-        self.lanes = {}
-        for lane in ("old", "new", "old>new", "new>old"):
-            fx = t.ToyFixture()
-            self.addCleanup(t.force_rmtree, fx.base)
-            self.lanes[lane] = fx
-        for patch in (mock.patch.object(core, "RETRY_SLEEP", 0), mock.patch.object(toy_old.ToyM, "retry_sleep", 0)):
-            patch.start()
-            self.addCleanup(patch.stop)
+class Scenario(unittest.TestCase):
+    """The steps, run once on one data root for the tests below."""
 
-    def capture(self, app, fx, origins=None):
-        with registry.use([app]):
-            return t.capture(fx, origins)
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.enterClassContext(registry.use([t.TOY]))
+        cls.enterClassContext(mock.patch.object(core, "RETRY_SLEEP", 0))
+        cls.fx = fx = t.ToyFixture()
+        cls.addClassCleanup(t.force_rmtree, fx.base)
+        cls.got = {}
+        for name, change in STEPS:
+            change(fx)
+            with mock.patch.object(toy, "between", _stamps(fx.m) if name == UNSTABLE else None):
+                rc = t.capture(fx, ["toy_a"] if name == ORIGINS_STEP else None)
+            cls.got[name] = (rc, digest(fx), json.loads(ledger.manifests(fx.data_root / "raw")[-1][2].read_bytes()))
 
-    def test_same_ledger_from_both_engines(self):
-        for i, (name, change) in enumerate(STEPS):
-            got = {}
-            for lane, fx in self.lanes.items():
-                change(fx)
-                hooks = [mock.patch.object(m, "between", _stamps(fx.m)) for m in (toy_old, toy_new)] \
-                    if name == UNSTABLE else []
-                with contextlib.ExitStack() as stack:
-                    for hk in hooks:
-                        stack.enter_context(hk)
-                    rc = self.capture(engine_of(lane, i), fx, ["toy_a"] if name == ORIGINS_STEP else None)
-                got[lane] = (rc, snapshot(fx))
+    def test_every_step_gives_what_both_engines_gave(self):
+        self.assertEqual(list(AGREED), [name for name, _c in STEPS])
+        for name, want in AGREED.items():
             with self.subTest(step=name):
-                for lane in ("new", "old>new", "new>old"):
-                    self.assertEqual(got[lane][0], got["old"][0], lane)
-                    for part, a, b in zip(("manifest", "records", "state"), got[lane][1], got["old"][1]):
-                        self.assertEqual(a, b, f"{lane} {part}")
-        for lane, fx in self.lanes.items():
-            for app in (OLD, NEW):
-                with self.subTest(lane=lane, app=app), registry.use([app]):
-                    self.assertEqual(t.replay_diff(fx), 0)
-                    self.assertEqual(t.invariants(fx)[0], {})
+                self.assertEqual(self.got[name][:2], want)
+        self.assertEqual((t.replay_diff(self.fx), t.invariants(self.fx)[0]), (0, {}))
 
     def test_the_scenario_reaches_every_outcome(self):
         """The steps above are not vacuous: they reach every status, note and exit code they are meant to."""
-        fx, seen, codes = self.lanes["new"], set(), set()
-        for i, (name, change) in enumerate(STEPS):
-            change(fx)
-            with mock.patch.object(toy_new, "between", _stamps(fx.m) if name == UNSTABLE else None):
-                codes.add(self.capture(NEW, fx, ["toy_a"] if name == ORIGINS_STEP else None))
-            for o, d in json.loads(ledger.manifests(fx.data_root / "raw")[-1][2].read_bytes())["origins"].items():
+        seen, codes = set(), set()
+        for rc, _d, man in self.got.values():
+            codes.add(rc)
+            for o, d in man["origins"].items():
                 seen |= {(o, d["status"])} | {(o, n) for n in d["notes"]} | {(o, f["status"]) for f in d["containers"].values()}
                 seen |= {(o, "absent")} if d["counts"]["absent"] else set()
                 seen |= {(o, "pending_add")} if d["pending"]["add"] else set()
@@ -197,10 +209,18 @@ class Differential(unittest.TestCase):
         self.assertEqual(want - seen, set())
 
 
-class CoreAlone(t.ToyCase):
-    APPS = (NEW,)
+# the parts both engines' writers wrote for the lines of test_the_segment_writer (eab5636): path, origin, records and
+# 16 hex digits of the sha256 of the part's lines
+PARTS = [("ledger/toy_a/2026/seg-00000003-toy_a-000.jsonl.gz", "toy_a", 103, "cb1953326174cd29"),
+         ("ledger/toy_a/2026/seg-00000003-toy_a-001.jsonl.gz", "toy_a", 101, "71a252cdfb6146aa"),
+         ("ledger/toy_a/2026/seg-00000003-toy_a-002.jsonl.gz", "toy_a", 104, "1637467017908e1f"),
+         ("ledger/toy_a/2026/seg-00000003-toy_a-003.jsonl.gz", "toy_a", 80, "78ba428b3c101650")]
 
-    def test_segment_writers_write_the_same_bytes(self):
+
+class CoreAlone(t.ToyCase):
+    def test_the_segment_writer(self):
+        """Spilled runs merged in (key, rev) order and cut into parts past PART_LIMIT: the parts PARTS names, each a
+        gzip member with no file name and mtime 0, of the size and sha256 write_segments returns."""
         rnd = random.Random(7)
         lines = []
         for k in range(400):
@@ -209,33 +229,24 @@ class CoreAlone(t.ToyCase):
                 lines.append((key, rev, canon.canon({"key": key, "rev": rev, "v": "x" * rnd.randrange(300)})))
         base = Path(tempfile.mkdtemp(dir=t.TEST_PARENT))
         self.addCleanup(t.force_rmtree, base)
-        with mock.patch.object(old_ledger, "PART_LIMIT", 20_000), mock.patch.object(ledger, "PART_LIMIT", 20_000), \
-                mock.patch.object(ledger, "SPILL_LIMIT", 30_000):
-            out = {}
-            for side in ("old", "new"):
-                raw, work = base / side / "raw", base / side / "work"
-                work.mkdir(parents=True)
-                if side == "old":
-                    sp = OriginSpill(work, "toy_a")
-                    for key, rev, line in lines:
-                        sp.add(key, rev, line)
-                        if rev == 1:
-                            sp.settle()
-                    infos = old_ledger.write_segments(Ledger(raw), sp, 3, 2026)
-                else:
-                    sp = ledger.spill(work, "toy_a")
-                    for j in range(0, len(lines), 50):
-                        ledger.spill_add(sp, lines[j:j + 50])
-                    self.assertGreater(len(sp["files"]), 1)          # the merge of spilled runs is exercised
-                    infos = ledger.write_segments(raw, sp, 3, 2026, lambda rel: None)
-                out[side] = [({k: i[k] for k in ("path", "origin", "records", "bytes", "sha256")},
-                              Path(raw, *(i["path"] + ".part").split("/")).read_bytes()) for i in infos]
-        self.assertGreater(len(out["new"]), 2)
-        self.assertEqual(out["new"], out["old"])
+        raw, work = base / "raw", base / "work"
+        work.mkdir(parents=True)
+        with mock.patch.object(ledger, "PART_LIMIT", 20_000), mock.patch.object(ledger, "SPILL_LIMIT", 30_000):
+            sp = ledger.spill(work, "toy_a")
+            for j in range(0, len(lines), 50):
+                ledger.spill_add(sp, lines[j:j + 50])
+            self.assertGreater(len(sp["files"]), 1)          # the merge of spilled runs is exercised
+            infos = ledger.write_segments(raw, sp, 3, 2026, lambda rel: None)
+        got = []
+        for i in infos:
+            data = Path(raw, *(i["path"] + ".part").split("/")).read_bytes()
+            self.assertEqual((len(data), hashlib.sha256(data).hexdigest(), data[:10].hex()),
+                             (i["bytes"], i["sha256"], "1f8b08000000000000ff"))
+            got.append((i["path"], i["origin"], i["records"], hashlib.sha256(gzip.decompress(data)).hexdigest()[:16]))
+        self.assertEqual(got, PARTS)
 
     def test_the_shrink_guard_commits_puts_and_drops(self):
-        """The old engine's rule (rawlayer/capture/origins.py, PendingAbsentMixin.finish): a tripped guard adds no
-        pending and no absent, but the run's puts and drops commit."""
+        """A tripped guard turns no key pending or absent, but the run's puts and drops commit."""
         self.assertEqual(t.capture(self.fx), 0)
         self.fx.b_put("r1", B[:19])
         self.assertEqual(t.capture(self.fx), 0)
@@ -260,7 +271,7 @@ class CoreAlone(t.ToyCase):
 
     def test_disk_floor_skips_the_run(self):
         out = io.StringIO()
-        free = namedtuple("usage", "total used free")(0, 0, run.HARD_FLOOR)
+        free = namedtuple("usage", "total used free")(0, 0, core.HARD_FLOOR)
         with mock.patch.object(core.shutil, "disk_usage", return_value=free), contextlib.redirect_stdout(out), \
                 t.preserved_env(), t.no_git():
             self.assertEqual(core.capture(self.fx.cfg(), list(t.ORIGINS), skip_precheck=True), 75)
@@ -291,7 +302,7 @@ class CoreAlone(t.ToyCase):
             ledger.recover(raw)
 
     def test_the_contract(self):
-        pol = toy_new.ORIGINS["toy_m"]
+        pol = toy.ORIGINS["toy_m"]
         self.assertIsNone(core.contract(pol))
         for bad, why in ((pol._replace(guard=core.Guard()), "a guard with versions"),
                          (pol._replace(day_kinds=("other",)), "day_kinds outside kinds"),
@@ -299,8 +310,8 @@ class CoreAlone(t.ToyCase):
                          (pol._replace(tables=(("t", "ddl"),)), "fail or tables")):
             with self.subTest(why=why):
                 self.assertEqual(core.contract(bad), why)
-                with mock.patch.dict(toy_new.ORIGINS, {"toy_m": bad}), self.assertRaisesRegex(registry.RegistryError, why):
-                    registry.load([NEW])
+                with mock.patch.dict(toy.ORIGINS, {"toy_m": bad}), self.assertRaisesRegex(registry.RegistryError, why):
+                    registry.load([t.TOY])
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import claudecode.origins as cc
-from rawlayer.capture import canon, paths, publicout, run
+from rawlayer.capture import canon, paths, precheck, publicout
 from rawlayer.core import capture, ledger
 from tests.core import appfix as h, ledgercheck
 from .fixtures import Fixture, row
@@ -42,7 +42,7 @@ class Case(unittest.TestCase):
 
     def run_capture(self):
         out = io.StringIO()
-        with h.preserved_env(), h.no_git(), mock.patch.object(run, "prechecked"), contextlib.redirect_stdout(out):
+        with h.preserved_env(), h.no_git(), mock.patch.object(precheck, "prechecked"), contextlib.redirect_stdout(out):
             rc = capture.main("capture", str(self.fx.config_path))
         self.out = out.getvalue()
         return rc
@@ -256,10 +256,10 @@ class TestCrash(Case):
 
     def child(self, step):
         code = (f"import os, sys\nsys.path.insert(0, {str(REPO)!r})\nfrom pathlib import Path\n"
-                "from rawlayer import registry\nfrom rawlayer.capture import paths, run\n"
+                "from rawlayer import registry\nfrom rawlayer.capture import paths, precheck\n"
                 f"paths.DATA_PARENT = Path({str(paths.DATA_PARENT)!r})\nregistry.select('claudecode')\n"
                 "from rawlayer.core import capture, ledger\n"
-                "run.prechecked = lambda p: None\nrun.repo_info = lambda: ('0' * 40, False)\n"
+                "precheck.prechecked = lambda p: None\ncapture.repo_info = lambda: ('0' * 40, False)\n"
                 f"ledger.CRASH = lambda s: os._exit(9) if s == {step!r} else None\n"
                 f"sys.exit(capture.main('capture', {str(self.fx.config_path)!r}))\n")
         return subprocess.run([sys.executable, "-s", "-B", "-c", code], cwd=REPO, capture_output=True,

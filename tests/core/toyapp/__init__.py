@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
-"""A synthetic app with one origin per core rule, for the framework's own tests.
+"""A synthetic app with one origin per rule of the capture core, for the framework's own tests.
 
-  toy_a  plain Origin: a key that disappears is 'vanished' (suspect); a state table of its own (toy_last);
-         an estimate_peak hook
-  toy_b  PendingAbsentMixin: two-phase absent behind a (small) shrink guard; containers 'clean'
-  toy_m  MultiVersionMixin: one stable pass, versions judged together
+  toy_a  plain: a key that disappears is 'vanished' (suspect); a state table of its own (toy_last); a peak
+  toy_b  pending and absent behind a (small) shrink guard; containers 'clean'
+  toy_m  with versions: one stable pass, versions judged together
 
 Sources live under config "sources" -> "toy_dir" (see origins.py for the file shapes)."""

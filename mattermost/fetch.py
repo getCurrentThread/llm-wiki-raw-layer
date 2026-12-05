@@ -542,7 +542,7 @@ def store_files(root, client, archived, patterns, cap, deadline, stats):
     """Keep every file of the `archived` (channel state, post) pairs of at most `cap` bytes not kept yet (or gone
     from disk), newest first, until the deadline or the disk floor. A failed or short download counts in
     files_failed, not errors: a file must not hold back the capture of posts."""
-    from rawlayer.capture.run import HARD_FLOOR
+    from rawlayer.core.capture import HARD_FLOOR
     stored = load(root / "files.json", {})
     if not isinstance(stored, dict):
         raise FetchError("bad_archive")

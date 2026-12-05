@@ -358,8 +358,9 @@ def _settings_or_refuse(app):
 def _ready(config):
     """Config, precheck and the selected app's task checks: the reasons capture would refuse, or None. A check that
     cannot be completed (say Get-Acl failing) is a reason too: install registers only what it could verify."""
-    from .capture import ledger, precheck  # noqa: PLC0415
+    from .capture import precheck  # noqa: PLC0415
     from .capture.config import Config, ConfigError  # noqa: PLC0415
+    from .core import ledger  # noqa: PLC0415
     try:
         cfg = Config(config)
         if ledger.foreign_origins(cfg.raw):

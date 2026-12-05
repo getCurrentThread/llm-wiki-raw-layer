@@ -8,16 +8,14 @@ manifests with the rules the removed checks used:
   seal    (old V5)  manifest names and seq run 1..n, prev_sha256 chain, every segment present, read-only, with the
                     manifest's size / sha256 / record count, no .part or inflight.json left, no unreferenced segment
   policy  (old C10) 15 fields, rev contiguous from 1, record seq = manifest seq, one kind per key and one of the
-                    origin's kinds, h right, consecutive puts differ (a
-                    multi-version origin: (h, src)), no flap, absent only in a two-phase origin (PendingAbsentMixin)
-                    from a completely read container of a non-suspect run for a key pending since an earlier run,
-                    pending add/drop consistent (Q10)
+                    origin's kinds, h right, consecutive puts differ (an origin with versions: (h, src)), no flap,
+                    absent only in an origin with a guard, from a completely read container of a non-suspect run for
+                    a key pending since an earlier run, pending add/drop consistent (Q10)
   facts   (old C2)  each origin's newest manifest: container kinds (n, digest) and days (the origin's day_kinds)
                     equal the fold's heads (pending.add keys of that run excluded; suspect origins and containers not
                     read completely skipped, Q2/Q5)
 
-The rules of each origin come from the installed origin (rawlayer.registry: a Policy of the capture core or an Origin
-of the old engine), so the same checks serve every app.
+The rules of each origin come from its installed Policy (rawlayer.registry), so the same checks serve every app.
 check(raw_dir) returns ({category: count} for every non-zero category, {"containers_checked": n,
 "containers_skipped": n}); a sound ledger gives ({}, ...). Everything is read into memory: test ledgers are small.
 """
@@ -34,7 +32,7 @@ from typing import NamedTuple
 
 from rawlayer import registry
 from rawlayer.capture import canon
-from rawlayer.capture.origins import MultiVersionMixin, Origin, PendingAbsentMixin
+from rawlayer.core import capture
 
 FIELDS = frozenset(("v", "kind", "origin", "key", "rev", "op", "run", "seq", "src", "observed_at_s",
                     "src_asof_s", "ts_ms", "native", "derived", "h"))
@@ -56,10 +54,6 @@ def _spec(origin):
     o = registry.origin(origin)
     if o is None:                       # an origin no installed app declares: no kinds, no absent
         return Rules(origin, frozenset(), frozenset(), "ok", False, False)
-    if isinstance(o, Origin):           # coexistence: the old engine's origins go when the last app moves
-        return Rules(origin, frozenset(o.kinds), frozenset(o.day_kinds), o.complete_status,
-                     isinstance(o, PendingAbsentMixin), isinstance(o, MultiVersionMixin))
-    from rawlayer.core import capture  # noqa: PLC0415
     return Rules(origin, frozenset(o.kinds), frozenset(o.day_kinds), capture.read_ok(o)[0], o.guard is not None,
                  o.versions)
 
@@ -133,25 +127,24 @@ def seal(raw, mans, bad, records_by_seg):
                 bad["unreferenced"] += 1
 
 
-def part_files(lg):
+def part_files(raw):
     out = []
     # os.walk, not Path.walk: Path.walk enters no junction and files a link to a directory as a file
-    for dp, _d, fs in os.walk(lg.ledger_dir):
+    for dp, _d, fs in os.walk(Path(raw, "ledger")):
         for f in fs:
             if f.endswith(".part"):
                 out.append(Path(dp, f))
     return sorted(out, key=str)         # text order (a Windows Path sorts case-blind)
 
 
-def manifest_parts(lg):
-    if not lg.man_dir.is_dir():
-        return []
-    return sorted((p for p in lg.man_dir.iterdir() if p.name.endswith(".part")), key=lambda p: p.name)
+def manifest_parts(raw):
+    d = Path(raw, "manifests")
+    return sorted((p for p in d.iterdir() if p.name.endswith(".part")), key=lambda p: p.name) if d.is_dir() else []
 
 
-def leftovers(lg):
+def leftovers(raw):
     """.part files and inflight.json still on disk (must be 0 after recovery)."""
-    return len(part_files(lg)) + len(manifest_parts(lg)) + (1 if lg.inflight.exists() else 0)
+    return len(part_files(raw)) + len(manifest_parts(raw)) + Path(raw, ".state", "inflight.json").exists()
 
 
 def pending_fold_violations(mans, absent_by_seq, origin):

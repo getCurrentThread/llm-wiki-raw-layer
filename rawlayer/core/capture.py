@@ -59,8 +59,10 @@ What an app declares per origin (ORIGINS = {name: Policy}: [a-z_]+, its ledger f
 import hashlib
 import importlib
 import os
+import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 import types
@@ -70,14 +72,13 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 
 from .. import registry
-from ..capture import canon, fsio, publicout
-# coexistence: HARD_FLOOR, prechecked, repo_info and pycryptodome_version move here when the last app moves
-from ..capture import run as old
+from ..capture import canon, fsio, paths, precheck, publicout
 from ..capture.config import Config, ConfigError, InputSet
 from ..capture.publicout import lit
 from . import ledger
 
 ATTEMPTS, RETRY_SLEEP = 3, 0.5
+HARD_FLOOR = 10 * 1024 ** 3                         # free bytes a run must leave on the data volume
 BLOCKING = ("error", "unstable", "skipped")        # origin statuses of an origin not read this run
 EXIT_OK, EXIT_ERR, EXIT_CFG, EXIT_SUSPECT, EXIT_BUSY = 0, 1, 2, 3, 75
 HEAD = "SELECT rev, op, h, src, kind, pending FROM heads WHERE origin=? AND key=?"
@@ -386,6 +387,96 @@ def per_container(con, origin, pol, found, notes, denied, base, sp):
     return "ok", out, put, len(absent), sorted(pending), drops
 
 
+# ---------------------------------------------------------------- the code that runs (the manifest's impl)
+
+_SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+def work_tree(project):
+    """The directory (a Path) holding .git at or above the project directory (None when there is none): a project
+    may be one folder of a larger repository, or the repository itself."""
+    here = Path(os.path.abspath(project))      # abspath: ".." folded without following links (resolve() would)
+    for d in (here, *here.parents):
+        if (d / ".git").exists():
+            return d
+    return None
+
+
+def code_paths():
+    """The project paths (git pathspecs) whose changes make the running code dirty: the framework, the apps' shared
+    appkit/archive.py (their origins sync through it), config/ (the settings) and the selected app's folder (another
+    app's change is not this ledger's code). With no app selected (the core tests' toy apps), the whole project
+    directory."""
+    app = registry.selected()
+    if app is None:
+        return ["."]
+    return ["manage.py", "rawlayer", "tests/__init__.py", "tests/core", "appkit/archive.py", "config", app]
+
+
+def repo_info():
+    """(git_head, dirty) of the code that runs; dirty looks at code_paths() of the project directory only (another
+    folder of the same repository, or another app, is not this code). Under SYSTEM git refuses a repo owned by
+    another user unless safe.directory names its work tree; if git still fails, HEAD is read from .git directly
+    and dirty is reported as true
+    (unknown is never reported as clean). --no-optional-locks: `status` must not refresh the index (a write
+    outside the data root, and as SYSTEM a SYSTEM-owned index.lock in the user's repo). One `status` gives both:
+    --branch adds the "# branch.oid <sha>" header, and every line that is not a "#" header is a change."""
+    repo = paths.REPO
+    top = work_tree(repo) or repo
+    git = ["git", "--no-optional-locks", "-c", "safe.directory=" + str(top).replace("\\", "/"), "-C", str(repo)]
+    try:
+        st = subprocess.run(git + ["status", "--porcelain=v2", "--branch", "--", *code_paths()],
+                            capture_output=True, text=True, timeout=60)
+        lines = st.stdout.splitlines()
+        head = next((ln[len("# branch.oid "):] for ln in lines if ln.startswith("# branch.oid ")), "")
+        if st.returncode == 0 and _SHA.fullmatch(head):
+            return head, any(not ln.startswith("#") for ln in lines)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return _head_from_files(repo), True
+
+
+def _head_from_files(repo):
+    """HEAD sha from the .git files of the work tree at or above `repo` (worktree-aware: .git may be a 'gitdir:'
+    file; refs may be packed)."""
+    try:
+        top = work_tree(repo)
+        if top is None:
+            return None
+        g = top / ".git"
+        # normpath, not resolve(): the ".." of a relative gitdir / commondir is folded without following links
+        if g.is_file():
+            g = Path(os.path.normpath(top / g.read_text(encoding="utf-8").strip()[len("gitdir:"):].strip()))
+        common = g
+        if (g / "commondir").exists():
+            common = Path(os.path.normpath(g / (g / "commondir").read_text(encoding="utf-8").strip()))
+        head = (g / "HEAD").read_text(encoding="utf-8").strip()
+        if head.startswith("ref: "):
+            ref = head[len("ref: "):]
+            for d in (g, common):
+                p = d.joinpath(*ref.split("/"))
+                if p.exists():
+                    head = p.read_text(encoding="utf-8").strip()
+                    break
+            else:
+                head = None
+                with (common / "packed-refs").open(encoding="utf-8") as fh:
+                    for ln in fh:
+                        if ln.rstrip("\n").endswith(" " + ref):
+                            head = ln.split(" ", 1)[0]
+        return head if head and _SHA.fullmatch(head) else None
+    except (OSError, ValueError):
+        return None
+
+
+def pycryptodome_version():
+    try:
+        import Crypto  # noqa: PLC0415
+        return Crypto.__version__
+    except Exception:  # noqa: BLE001
+        return None
+
+
 # ---------------------------------------------------------------- the run
 
 def lock(raw):
@@ -425,7 +516,7 @@ def fetch(app, ctx):
     """The app's fetch step into its archive (while <p>_sync is on and the fetch step did not start this capture);
     a fetch that reports errors stops the read (ValueError), so nothing half-fetched is diffed."""
     if getattr(ctx.cfg, app.archive + "_sync") and os.environ.get("RAWLAYER_ARCHIVE_READY") != "1":
-        old.prechecked(getattr(ctx.inputs, app.archive + "_archive"))
+        precheck.prechecked(getattr(ctx.inputs, app.archive + "_archive"))
         if importlib.import_module(app.name + ".fetch").sync_config(ctx.cfg).get("errors"):
             raise ValueError("collection_incomplete")
 
@@ -486,7 +577,7 @@ def capture(cfg, origins, skip_precheck=False):
         return EXIT_BUSY
     try:
         if not skip_precheck:
-            old.prechecked(cfg.data_root)
+            precheck.prechecked(cfg.data_root)
         run = ledger.new_run_id()
         t0 = time.time()
         work = Path(raw, ".work", run)
@@ -494,7 +585,7 @@ def capture(cfg, origins, skip_precheck=False):
         inputs = InputSet(cfg)
         pols = {o: registry.origin(o) for o in registry.origin_order() if o in origins}
         free = shutil.disk_usage(cfg.data_root).free
-        if free - (sum(p.peak(inputs) for p in pols.values() if p.peak) + 1024 ** 3) < old.HARD_FLOOR:
+        if free - (sum(p.peak(inputs) for p in pols.values() if p.peak) + 1024 ** 3) < HARD_FLOOR:
             publicout.say(lit("capture skipped"), disk_floor=True)
             return EXIT_BUSY
         mans = ledger.manifests(raw)
@@ -513,11 +604,11 @@ def capture(cfg, origins, skip_precheck=False):
         finally:
             con.execute("ROLLBACK")
         prev = hashlib.sha256(Path(mans[-1][2]).read_bytes()).hexdigest() if mans else None
-        head, dirty = old.repo_info()
+        head, dirty = repo_info()
         man = {"v": 1, "type": "capture", "seq": seq, "run": run, "prev_sha256": prev, "started_at": ledger.iso(t0),
                "finished_at": None, "input_set": "live",
                "impl": {"name": cfg.impl, "git_head": head, "dirty": dirty, "python": sys.version.split()[0],
-                        "pycryptodome": old.pycryptodome_version()},
+                        "pycryptodome": pycryptodome_version()},
                "segments": [], "origins": docs}
         ledger.commit(raw, con, man, spills)
         suspect = [o for o, d in docs.items() if d["status"] == "suspect"]

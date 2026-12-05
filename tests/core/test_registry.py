@@ -6,14 +6,18 @@ import unittest
 
 from rawlayer import registry
 from rawlayer.capture.config import InputSet
-from rawlayer.capture.origins import Origin
+from rawlayer.core.capture import Policy
 from rawlayer.registry import App, Option, RegistryError
 from tests.core.toyapp import search as toy
 
 
-def _origin(name, **attrs):
-    attrs.setdefault("kinds", frozenset({"item"}))
-    return type("O_" + name, (Origin,), dict(name=name, **attrs))
+def _origin(name, **fields):
+    """{name: a Policy} with these fields."""
+    return {name: Policy(**{"read": lambda ctx: [], "kinds": ("item",), **fields})}
+
+
+def _put(cur, rec):
+    """A state table's put that writes nothing."""
 
 
 class TestRefusals(unittest.TestCase):
@@ -23,7 +27,7 @@ class TestRefusals(unittest.TestCase):
         self.names = []
         self.addCleanup(lambda: [sys.modules.pop(k, None) for k in self.names])
 
-    def fake(self, name, label=None, origins=(), source_keys=(), options=(), words=(), search=None, config=True,
+    def fake(self, name, label=None, origins=None, source_keys=(), options=(), words=(), search=None, config=True,
              resolve=None, wiki=None, archive=None, inputs=True):
         """Apps as modules in sys.modules (no files) -> the package name to install."""
         pkg = "fakeapps_" + name
@@ -31,7 +35,7 @@ class TestRefusals(unittest.TestCase):
         if config:
             apps.APP = App(label or name, source_keys=tuple(source_keys), options=tuple(options), wiki=wiki,
                            archive=archive)
-        mod = types.SimpleNamespace(ORIGINS=tuple(origins), WORDS=tuple(words), PATTERNS=())
+        mod = types.SimpleNamespace(ORIGINS={} if origins is None else origins, WORDS=tuple(words), PATTERNS=())
         if inputs:
             mod.resolve = resolve or (lambda cfg: {})
         mods = {pkg: types.ModuleType(pkg), pkg + ".apps": apps, pkg + ".origins": mod}
@@ -43,16 +47,15 @@ class TestRefusals(unittest.TestCase):
 
     def test_refused(self):
         f, o = self.fake, _origin("toy_x")
-        state = (("t", "CREATE TABLE IF NOT EXISTS t(a);"),), (("t", "CREATE TABLE IF NOT EXISTS t(b);"),)
+        state = (("t", "CREATE TABLE IF NOT EXISTS t(a);", _put),), (("t", "CREATE TABLE IF NOT EXISTS t(b);", _put),)
         cases = {
             "no APP": lambda: [f("none", config=False)],
             "a label twice": lambda: [f("dup1", label="same"), f("dup2", label="same")],
-            "an origin twice": lambda: [f("o1", origins=[o]), f("o2", origins=[o])],
-            "an origin name's shape": lambda: [f("badname", origins=[_origin("Toy-x")])],
-            "not an Origin": lambda: [f("notorigin", origins=[type("NotOrigin", (), {"name": "toy_y"})])],
-            "day_kinds outside kinds": lambda: [f("days", origins=[_origin("toy_d", day_kinds=frozenset({"other"}))])],
-            "a core complete_status": lambda: [f("complete", origins=[_origin("toy_c", complete_status="clean")])],
-            "an own run()": lambda: [f("run", origins=[_origin("toy_r", run=lambda self, ctx: None)])],
+            "ORIGINS not a dict": lambda: [f("tuple", origins=tuple(o.values()))],
+            "an origin twice": lambda: [f("o1", origins=o), f("o2", origins=o)],
+            "an origin name's shape": lambda: [f("badname", origins=_origin("Toy-x"))],
+            "not a Policy": lambda: [f("notpolicy", origins={"toy_y": types.SimpleNamespace(kinds=("item",))})],
+            "day_kinds outside kinds": lambda: [f("days", origins=_origin("toy_d", day_kinds=("other",)))],
             "a source key twice": lambda: [f("sk1", source_keys=["k"]), f("sk2", source_keys=["k"])],
             "a core key as option": lambda: [f("opcore", options=[Option("data_root", None, str)])],
             "a wiki key taken": lambda: [f("wka", options=[Option("w_wiki_since", "", str)], wiki=("w", "chat"))],
@@ -68,9 +71,9 @@ class TestRefusals(unittest.TestCase):
             "a search hook not callable": lambda: [f("srhook", search=types.SimpleNamespace(
                 APP=dict(toy.APP, name="srhook", fold="fold")))],
             "a vocabulary word's shape": lambda: [f("words", words=["two words"])],
-            "one state table, two DDLs": lambda: [f("tab", origins=[_origin("toy_t", state_tables=state[0]),
-                                                                    _origin("toy_u", state_tables=state[1])])],
-            "a core state table": lambda: [f("core", origins=[_origin("toy_v", state_tables=(("heads", "x"),))])],
+            "one state table, two DDLs": lambda: [f("tab", origins={**_origin("toy_t", tables=state[0]),
+                                                                    **_origin("toy_u", tables=state[1])})],
+            "a core state table": lambda: [f("core", origins=_origin("toy_v", tables=(("heads", "x", _put),)))],
         }
         for why, names in cases.items():
             with self.subTest(why), self.assertRaises(RegistryError):

@@ -15,11 +15,12 @@ from rawlayer.capture import paths, publicout
 from tests.core import toyfix as T
 
 
-def app_files(origins="()", extra=None):
-    """The files of a minimal app (no input, no vocabulary, no reader): ORIGINS as Python source."""
+def app_files(origins="{}", extra=None):
+    """The files of a minimal app (no input, no vocabulary, no reader): ORIGINS as Python source, over the toy app's
+    (TOY)."""
     files = {
         "__init__.py": "",
-        "origins.py": ("from tests.core.toyapp.origins import ToyA, ToyB, ToyM  # noqa: F401\n\n"
+        "origins.py": ("from tests.core.toyapp.origins import ORIGINS as TOY  # noqa: F401\n\n"
                        f"ORIGINS = {origins}\n"),
     }
     files.update(extra or {})

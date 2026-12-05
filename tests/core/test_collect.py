@@ -16,7 +16,6 @@ from unittest import mock
 
 from rawlayer import collect as W
 from rawlayer import registry
-from rawlayer.capture import run as capture_run
 from rawlayer.commands import collect as command
 from rawlayer.core import search as s
 from tests.core import appfix as h
@@ -184,7 +183,7 @@ class Command(Project):
                 mock.patch.object(s, "open_search", return_value=(mock.Mock(), {}, {"stale": stale})), \
                 mock.patch.object(s, "stale_note", return_value=None), \
                 mock.patch.object(W, "export", lambda *a, **kw: export(*a, now=NOW, **kw)), \
-                mock.patch.object(capture_run, "is_system", return_value=False):
+                mock.patch.object(command, "is_system", return_value=False):
             rc = command.main(["toy", "--config", str(self.config), *argv])
         return rc, out.getvalue(), err.getvalue()
 

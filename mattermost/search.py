@@ -47,8 +47,8 @@ import json
 import re
 
 from rawlayer.capture.canon import as_int
-from rawlayer.capture.model import OPS
 from rawlayer.core import search as s
+from rawlayer.core.ledger import OPS
 from rawlayer.search import fts as tx
 
 ORIGIN = "mm_archive"
