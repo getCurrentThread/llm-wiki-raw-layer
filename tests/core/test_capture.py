@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from rawlayer.management.commands import capture
+from rawlayer.commands import capture
 from rawlayer.capture import paths
 from rawlayer.search import index
 from tests.core import toyfix as T

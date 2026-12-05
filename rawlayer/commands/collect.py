@@ -3,7 +3,7 @@
        [--since YYYY-MM] [--dry-run] [--prune]
 
 The third pipeline step, source --fetch--> archive --capture--> ledger + index --collect--> wiki sources: renders
-the app's index as Markdown sources of the wiki vault (the layout and the settings are the app's AppConfig.wiki;
+the app's index as Markdown sources of the wiki vault (the layout and the settings are the app's wiki in config/apps.py;
 rawlayer/collect.py holds the logic and the output spec, llm.md 13 the runbook). It is where private data leaves the
 raw layer (the vault's headless ingest sends the sources to its LLM): run it only when the owner asks, never from a
 scheduled task, and never as LocalSystem (refused, exit 2, nothing read or written). --prune deletes orphaned source
@@ -13,13 +13,13 @@ Exit codes: 0 ok | 2 refused (config, project, app, index, LocalSystem) | 75 bus
 import argparse
 import sys
 
-from ... import collect as C
-from ... import registry
-from ...capture import fsio, paths, publicout
-from ...capture import run as capture_run
-from ...capture.publicout import lit
-from ...search import index
-from ..base import BaseCommand, default_config
+from .. import collect as C
+from .. import registry
+from ..capture import fsio, paths, publicout
+from ..capture import run as capture_run
+from ..capture.publicout import lit
+from ..search import index
+from ..registry import default_config
 
 
 def main(argv=None):
@@ -43,9 +43,9 @@ def main(argv=None):
     a = ap.parse_args(argv)
     index.setup_stdio()
     try:
-        app = registry.get().app(a.app)
+        app = registry.app(a.app)
         if app is None or app.wiki is None:
-            raise C.Refused(f"{a.app} declares no wiki export (AppConfig.wiki in its apps.py)")
+            raise C.Refused(f"{a.app} declares no wiki export (its wiki in config/apps.py)")
         prefix, kind = app.wiki
         drv = getattr(registry.search_modules().get(a.app), "DRIVER", None)
         if not hasattr(drv, "chunk_units"):
@@ -74,12 +74,3 @@ def main(argv=None):
     print(f"collect: {a.app}{' dry-run' if a.dry_run else ''} " + " ".join(f"{k}={v}" for k, v in rep.items()))
     return index.EXIT_OK
 
-
-class Command(BaseCommand):
-    help = "export an app's index as Markdown sources of the wiki vault (owner only; --prune deletes source files)"
-    args = "[--config CFG] [--project DIR] [--include S ...] [--exclude S ...] [--since YYYY-MM] [--dry-run] [--prune]"
-    app = "required"
-    config = True
-
-    def run(self, app, argv):
-        return main([app] + argv)

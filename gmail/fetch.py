@@ -6,7 +6,7 @@ import sys
 import time
 import uuid
 from appkit.archive import FetchError, atomic, bind, inside, load, locked, now, partition_stamp, read_token
-from .apps import EXCLUDED
+from config.apps import GMAIL_EXCLUDED as EXCLUDED
 from .imap import ImapClient
 from .origins import MAX_BYTES, gm_id
 from .mime import extract

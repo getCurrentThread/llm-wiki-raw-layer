@@ -26,7 +26,6 @@ import time
 import traceback
 from pathlib import Path
 
-from ..base import BaseCommand
 
 LOG_MAX = 4 * 1024 * 1024
 _ERR = re.compile(r"^error [A-Za-z][A-Za-z0-9_]{0,60}( errno=-?[0-9]{1,10})?$")
@@ -44,9 +43,9 @@ def _lines(name, out, err):
 def one(name, argv):
     """A single step of the pipeline, in this process: capture (rawlayer.capture.run) or index (rawlayer.search.driver)."""
     if name == "capture":
-        from ...capture import run  # noqa: PLC0415
+        from ..capture import run  # noqa: PLC0415
         return run.main("capture", *argv)
-    from ...search import driver  # noqa: PLC0415
+    from ..search import driver  # noqa: PLC0415
     return driver.main(["index"] + argv)
 
 
@@ -75,7 +74,7 @@ def log_path(config):
     """<data_root>/reports/task.log when data_root is an existing directory inside the data parent; otherwise
     <data parent>/task-refused.log. capture never creates data_root: a typo must reach capture, which refuses
     it (exit 2), instead of becoming a new empty ledger."""
-    from ...capture import fsio, paths  # noqa: PLC0415
+    from ..capture import fsio, paths  # noqa: PLC0415
     try:
         data_root = fsio.read_json(config).get("data_root")
     except (OSError, ValueError, AttributeError):
@@ -114,12 +113,3 @@ def main(argv=None):
         step(log, "index", index_args)  # whatever rc is
     return rc
 
-
-class Command(BaseCommand):
-    help = "the capture+index pipeline: the scheduled task's body and a manual run (logged in task.log)"
-    args = "[--origins a,b] [--rebuild-index] [--config CFG]"
-    app = "required"
-    config = True
-
-    def run(self, app, argv):
-        return main([app] + argv)

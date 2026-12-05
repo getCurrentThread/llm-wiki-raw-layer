@@ -110,7 +110,7 @@ repeating them.
 | `tools/bootstrap.py` | 0 ok · 3 needs attention (`doctor`: an item under `need attention`; `config`: placeholders left or the config refused; `agents status`: an item not current; `agents uninstall`: an item kept) · 2 refused, nothing written (usage, kakaotalk, a key or value the app refuses, an edit that would make an accepted config refused) · 1 error |
 
 The exit codes of `search`, `embed`, `setup`, `schedule` and `mattermost.fetch --login` are in the docstrings of
-`rawlayer/search/driver.py`, `rawlayer/search/dense.py`, `rawlayer/management/commands/setup.py`, `rawlayer/schedule.py`
+`rawlayer/search/driver.py`, `rawlayer/search/dense.py`, `rawlayer/commands/setup.py`, `rawlayer/schedule.py`
 and `appkit/archive.py`.
 
 - **`check <app>` lines:**
@@ -132,7 +132,7 @@ and `appkit/archive.py`.
   code with no text is not ok.
 - **task.log:** `<DATA_ROOT>\reports\task.log`.
   - Every run (the scheduled task, `capture`, a fetch step with `--capture`) appends a block; its format is in the
-    docstring of `rawlayer/management/commands/capture.py`.
+    docstring of `rawlayer/commands/capture.py`.
   - A step line is written when its step ends, so while capture works the
     newest block is the single line `run`. A run (scheduled, or a manual `capture` or `--capture`) is in progress
     while the newest block has no `step=index` line yet; elevated status shows a scheduled one as `running now`.
@@ -210,7 +210,7 @@ and `--help` give the commands and what they print (never a config value). Run i
   `messages_written`, `posts_written`, `channels`, `pages`, `excluded`, `unavailable`, `differing_rows`.
 
 **5.1 Setup.** `python -s -B manage.py setup <app>` creates `<DATA_PARENT>` when it is missing and writes `<CFG>` (the
-docstring of `rawlayer/management/commands/setup.py` lists what it fills and checks).
+docstring of `rawlayer/commands/setup.py` lists what it fills and checks).
 The app card lists what stays for you to fill.
 Gates:
 - Read every line. Exit 0, or exit 3 with `fill in config.json: <keys>; then manage.py check <app>`. `<CFG>` is
@@ -219,7 +219,7 @@ Gates:
   and use its section 9 row.
 - After any `data parent:` line, verify with this read-only probe, never by rerunning `setup`. Once the config
   exists, `setup` exits 2 before it checks anything.
-  `python -s -B -c "from rawlayer.capture.paths import DATA_PARENT as d; from rawlayer.management.commands.setup import acl_problem, search_problem; print('acl:', acl_problem(d) or 'ok'); print('search:', search_problem(d) or 'ok')"`
+  `python -s -B -c "from rawlayer.capture.paths import DATA_PARENT as d; from rawlayer.commands.setup import acl_problem, search_problem; print('acl:', acl_problem(d) or 'ok'); print('search:', search_problem(d) or 'ok')"`
   Gate: `acl: ok` and `search: ok`.
 - Exit 2 because the config already exists: keep it. Use `--force` only when the owner asks, because it replaces
   the config.
@@ -337,7 +337,7 @@ If one app's install rc is not 0, gate the other apps normally. After the fix, r
 ## 6. App cards
 
 Every task is `\llm-wiki\<app>-capture`; its start times, intervals and run limit (one hour, except kakaotalk's 2 h) are in
-`AppConfig.schedule` of each `<app>/apps.py`.
+the `schedule` of each app's row in `config/apps.py`.
 
 ### 6.1 gmail (IMAP, app password)
 
@@ -542,7 +542,7 @@ refuse it, so check it with section 8 steps 2-5 directly.
 3. **Check.** `python -s -B manage.py check kakaotalk`: report its pass/fail lines.
 4. **Index.** `python -s -B manage.py capture kakaotalk` builds the index. Like every capture, run it only when the
    owner asks (AGENTS.md).
-5. **Schedule.** 5.7–5.10 with `kakaotalk` (`\llm-wiki\kakaotalk-capture`, 01:14 / 3 h / 2 h; `kakaotalk/apps.py`).
+5. **Schedule.** 5.7–5.10 with `kakaotalk` (`\llm-wiki\kakaotalk-capture`, 01:14 / 3 h / 2 h; `config/apps.py`).
 
 ### 6.6 claudecode
 
@@ -822,8 +822,8 @@ skill `llm-wiki-ingest` (outside this repository, in `<HOME>\.claude\skills\`) i
 headless `claude -p` calls, run by its `scripts\ingest_runner.py`.
 `python -s -B manage.py collect <app>` (the pipeline's third step: source, fetch, archive, capture, ledger and index,
 collect, the vault's `raw\sources\`, headless ingest, wiki pages) renders an app's index as Markdown sources under
-`<DATA_PARENT>\second-brain\raw\sources\<app>\`. Which apps export, with which prefix and layout: `AppConfig.wiki` in each
-`<app>/apps.py` (`rawlayer/registry.py`); the files: the docstring of `rawlayer/collect.py`. KakaoTalk only
+`<DATA_PARENT>\second-brain\raw\sources\<app>\`. Which apps export, with which prefix and layout: the `wiki` of each
+app's row in `config/apps.py` (`rawlayer/registry.py`); the files: the docstring of `rawlayer/collect.py`. KakaoTalk only
 when the owner asks for it (AGENTS.md). The sources hold plaintext like the index, so the project stays
 under `<DATA_PARENT>`. Ingest sends the sources' text to Claude, under the owner's Claude Code sign-in: private
 messages leave the machine. That choice is the owner's. The command prints counts only; run it only when the
@@ -848,7 +848,7 @@ the owner's account with limited rights, never as SYSTEM; it never runs `collect
 `state.json` marks the run's files `done`, and a page under `wiki\sources\` names each in its frontmatter `sources`.
 
 **13.4 Config.** Set `python -s -B tools/bootstrap.py config set <app> <p>_wiki_project '<DATA_PARENT>\second-brain'`, where
-`<p>` is `dc`, `gm`, `mm`, `nt` or `cc`, the prefix the app declares in `AppConfig.wiki`. The optional keys
+`<p>` is `dc`, `gm`, `mm`, `nt` or `cc`, the prefix of the app's `wiki` in `config/apps.py`. The optional keys
 `<p>_wiki_include`, `<p>_wiki_exclude` and `<p>_wiki_since` narrow what is written (`rawlayer/collect.py`, docstring); the two
 lists are JSON lists, and non-ASCII substrings go in as a JSON object on stdin: `config set <app> -`.
 

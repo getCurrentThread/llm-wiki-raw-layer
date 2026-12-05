@@ -144,7 +144,7 @@ def read_result(path, team_id=None):
 def open_client(a):
     from rawlayer import registry
     from rawlayer.capture.config import Config
-    from rawlayer.management.base import default_config
+    from rawlayer.registry import default_config
     registry.select("mattermost")
     cfg = Config(a.config or default_config("mattermost"))
     a.client = AdminClient(cfg.mm_url, token(cfg.mm_token_file))

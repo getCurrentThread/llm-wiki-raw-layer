@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 from rawlayer.capture.config import Config
 from rawlayer.search import index
-from gmail.apps import GmailConfig
+from config.apps import APPS
 from gmail.fetch import sync
 from gmail.search import SPEC
 from .fixtures import Fixture, Server, LABEL, MID, OTHER, raw_message
@@ -56,7 +56,7 @@ class IntegrationTests(unittest.TestCase):
         folder failing capture's precheck (ConfigError) or not allowed (FetchError): task_checks names the one problem
         that stops the task, and none when there is none (exhaustive; today's ConfigError fix)."""
         from rawlayer.capture.config import ConfigError
-        app, cfg = GmailConfig("gmail"), Config(self.fx.config_path)
+        app, cfg = APPS["gmail"], Config(self.fx.config_path)
         (self.fx.base / "ok").mkdir()
         (self.fx.base / "ok" / "app_password.txt").write_text("synthetic")
         paths = {"ok": self.fx.base / "ok" / "app_password.txt", "missing": self.fx.base / "missing" / "app_password.txt",

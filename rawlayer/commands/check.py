@@ -9,8 +9,8 @@ import traceback
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ... import conf, registry, schedule
-from ..base import BaseCommand, default_config
+from .. import conf, registry, schedule
+from ..registry import default_config
 
 
 def load_error(e):
@@ -130,7 +130,7 @@ class Check:
         source keys, options and state tables (one Registry of them all keeps them mergeable), and task names."""
         if len(apps) > 1:
             try:
-                registry.Registry([registry.app_registry(a).names[0] for a in apps])  # the packages, each checked
+                registry.load([registry.app_registry(a).names[0] for a in apps])  # the packages, each checked
                 print(f"apps: {len(apps)} apps, no collision")
             except registry.RegistryError as e:
                 self.error(f"apps collide: {e}")
@@ -179,17 +179,13 @@ class Check:
         if not isinstance(base, (str, os.PathLike)) or \
                 os.path.normcase(Path(base).resolve()) != os.path.normcase(Path(conf.PROJECT_DIR).resolve()):
             self.error("settings.BASE_DIR is not the project directory (the folder that holds manage.py)")
-        here = set(registry.discover())
-        for name in getattr(st, "EXCLUDE_APPS", ()) or ():
-            if name not in here and (Path(conf.PROJECT_DIR) / str(name) / "apps.py").is_file():
-                print(f"settings: {name} excluded")
 
     def config(self, app, path, given, verify=True):
         """The app's config: it loads, its data root's ledger is the app's, the folded state matches that ledger
         (replay --check), and whether the scheduled task would take it (a note only: a development config need
         not be fit for the task). True when the config and its ledger were accepted."""
-        from ...capture import ledger  # noqa: PLC0415
-        from ...capture.config import Config, ConfigError  # noqa: PLC0415
+        from ..capture import ledger  # noqa: PLC0415
+        from ..capture.config import Config, ConfigError  # noqa: PLC0415
         if not given and not Path(path).is_file():
             print(f"config: none at <DATA_PARENT>\\raw\\{app}\\config.json (not checked)")
             return
@@ -225,7 +221,7 @@ class Check:
         """The folded state against the ledger: replay --check folded in (the old replay command), a full replay
         with rebuild=True. A busy
         ledger (a capture is running) is a note, not a problem: there is nothing to verify against yet."""
-        from ...capture import run  # noqa: PLC0415
+        from ..capture import run  # noqa: PLC0415
         rc = run.main("replay", str(path), check=not rebuild)
         if rc == run.EXIT_BUSY:
             self.note("ledger busy (a capture holds it); the folded state was not verified")
@@ -236,55 +232,49 @@ class Check:
         return schedule.worst(1 if self.errors else 0, 2 if self.refused else 0)
 
 
-class Command(BaseCommand):
-    help = ("the apps keep the app contract and keep clear of each other (origins, source keys, options, state "
-            "tables, task names), and the repository tracks no data file, live config value or profile path; "
-            "with <app>: that app, its "
-            "config, and the ledger against the folded state")
-    args = "[<app>] [--config CFG] [--rebuild-state] [--traceback]"
-
-    def run(self, app, argv):
-        ap = argparse.ArgumentParser(prog="manage.py check")
-        ap.add_argument("app", nargs="?")
-        ap.add_argument("--config", help="the app's config (default: <DATA_PARENT>\\raw\\<app>\\config.json, if any)")
-        ap.add_argument("--rebuild-state", action="store_true",
-                        help="rebuild the folded state from the ledger instead of only comparing")
-        ap.add_argument("--traceback", action="store_true", help="the traceback of an app that does not load")
-        a = ap.parse_args(argv)
-        apps = registry.discover()
-        if a.app is not None and a.app not in apps:
-            print(f"manage.py check: no app {a.app!r} in this project (apps: {', '.join(apps) or 'none'})",
+def main(argv):
+    """manage.py check [<app>] [--config CFG] [--rebuild-state] [--traceback]."""
+    ap = argparse.ArgumentParser(prog="manage.py check")
+    ap.add_argument("app", nargs="?")
+    ap.add_argument("--config", help="the app's config (default: <DATA_PARENT>\\raw\\<app>\\config.json, if any)")
+    ap.add_argument("--rebuild-state", action="store_true",
+                    help="rebuild the folded state from the ledger instead of only comparing")
+    ap.add_argument("--traceback", action="store_true", help="the traceback of an app that does not load")
+    a = ap.parse_args(argv)
+    apps = registry.discover()
+    if a.app is not None and a.app not in apps:
+        print(f"manage.py check: no app {a.app!r} in this project (apps: {', '.join(apps) or 'none'})",
+              file=sys.stderr)
+        return 2
+    if a.app is None and a.config is not None:
+        if len(apps) != 1:
+            print("manage.py check: --config belongs to one app: manage.py check <app> --config CFG",
                   file=sys.stderr)
             return 2
-        if a.app is None and a.config is not None:
-            if len(apps) != 1:
-                print("manage.py check: --config belongs to one app: manage.py check <app> --config CFG",
-                      file=sys.stderr)
-                return 2
-            a.app = apps[0]
-        if a.rebuild_state and a.app is None:
-            print("manage.py check: --rebuild-state belongs to one app: manage.py check <app> ...",
-                  file=sys.stderr)
-            return 2
-        c = Check(a.traceback)
-        c.settings()
-        if a.app is not None:
-            if c.app(a.app):
-                ok = c.config(a.app, a.config or default_config(a.app), a.config is not None,
-                              verify=not a.rebuild_state)
-                if a.rebuild_state and ok:
-                    c.ledger(a.config or default_config(a.app), rebuild=True)
-                elif a.rebuild_state and not (c.errors or c.refused):
-                    c.error("rebuild-state: not run (no config)")
+        a.app = apps[0]
+    if a.rebuild_state and a.app is None:
+        print("manage.py check: --rebuild-state belongs to one app: manage.py check <app> ...",
+              file=sys.stderr)
+        return 2
+    c = Check(a.traceback)
+    c.settings()
+    if a.app is not None:
+        if c.app(a.app):
+            ok = c.config(a.app, a.config or default_config(a.app), a.config is not None,
+                          verify=not a.rebuild_state)
+            if a.rebuild_state and ok:
+                c.ledger(a.config or default_config(a.app), rebuild=True)
+            elif a.rebuild_state and not (c.errors or c.refused):
+                c.error("rebuild-state: not run (no config)")
+    else:
+        if not apps:
+            print("apps: none")
+        loaded = [x for x in apps if c.app(x)]
+        if len(loaded) == len(apps):
+            c.together(apps)
         else:
-            if not apps:
-                print("apps: none")
-            loaded = [x for x in apps if c.app(x)]
-            if len(loaded) == len(apps):
-                c.together(apps)
-            else:
-                print("apps: not checked together while one does not load")
-            c.repository(apps)
-        rc = c.rc()
-        print(f"check: {'ok' if rc == 0 else 'problems'} errors={c.errors} refused={c.refused}")
-        return rc
+            print("apps: not checked together while one does not load")
+        c.repository(apps)
+    rc = c.rc()
+    print(f"check: {'ok' if rc == 0 else 'problems'} errors={c.errors} refused={c.refused}")
+    return rc

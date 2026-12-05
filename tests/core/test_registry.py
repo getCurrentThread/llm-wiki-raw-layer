@@ -7,7 +7,7 @@ import unittest
 from rawlayer import registry
 from rawlayer.capture.config import InputSet
 from rawlayer.capture.origins import Origin
-from rawlayer.registry import AppConfig, Option, RegistryError
+from rawlayer.registry import App, Option, RegistryError
 
 
 def _origin(name, **attrs):
@@ -28,9 +28,8 @@ class TestRefusals(unittest.TestCase):
         pkg = "fakeapps_" + name
         apps = types.ModuleType(pkg + ".apps")
         if config:
-            apps.Cfg = type("Cfg", (AppConfig,), {"label": label or name, "source_keys": tuple(source_keys),
-                                                  "options": tuple(options), "wiki": wiki, "archive": archive,
-                                                  "__module__": pkg + ".apps"})
+            apps.APP = App(label or name, source_keys=tuple(source_keys), options=tuple(options), wiki=wiki,
+                           archive=archive)
         mod = types.SimpleNamespace(ORIGINS=tuple(origins), WORDS=tuple(words), PATTERNS=())
         if inputs:
             mod.resolve = resolve or (lambda cfg: {})
@@ -45,7 +44,7 @@ class TestRefusals(unittest.TestCase):
         f, o = self.fake, _origin("toy_x")
         state = (("t", "CREATE TABLE IF NOT EXISTS t(a);"),), (("t", "CREATE TABLE IF NOT EXISTS t(b);"),)
         cases = {
-            "no AppConfig": lambda: [f("none", config=False)],
+            "no APP": lambda: [f("none", config=False)],
             "a label twice": lambda: [f("dup1", label="same"), f("dup2", label="same")],
             "an origin twice": lambda: [f("o1", origins=[o]), f("o2", origins=[o])],
             "an origin name's shape": lambda: [f("badname", origins=[_origin("Toy-x")])],
@@ -68,7 +67,7 @@ class TestRefusals(unittest.TestCase):
         }
         for why, names in cases.items():
             with self.subTest(why), self.assertRaises(RegistryError):
-                registry.Registry(names())
+                registry.load(names())
         a, b = f("in1", resolve=lambda cfg: {"toy_root": "x"}), f("in2", resolve=lambda cfg: {"toy_root": "y"})
         with registry.use([a, b]), self.assertRaises(RegistryError):      # an input attribute claimed twice
             InputSet(None)

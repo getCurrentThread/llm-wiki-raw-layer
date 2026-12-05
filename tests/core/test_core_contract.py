@@ -58,7 +58,7 @@ class TestProjectApps(unittest.TestCase):
         from rawlayer import registry  # noqa: PLC0415
         for name in registry.discover():
             with self.subTest(app=name):
-                self.assertTrue(all((REPO / name / m).is_file() for m in ("__init__.py", "apps.py", "origins.py", "tests/__init__.py")))
+                self.assertTrue(all((REPO / name / m).is_file() for m in ("__init__.py", "origins.py", "tests/__init__.py")))
                 self.assertFalse([m for m in ("inputs", "vocab", "keys") if (REPO / name / (m + ".py")).exists()])   # in origins.py
                 app = registry.app_registry(name).apps[0]       # loaded on its own, never installed here
                 self.assertEqual((app.name, app.label, bool(app.origins), callable(app.inputs.resolve)), (name, name, True, True))

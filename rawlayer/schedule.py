@@ -50,7 +50,7 @@ _DECL = re.compile(r"^\s*<\?xml[^>]*\?>")
 # list2cmdline output for paths, which never hold '"': split where Windows' argv parser splits, on space and tab
 # only (a path may hold other white space, U+3000 or U+00A0, unquoted)
 _TOKEN = re.compile(r'"([^"]*)"|([^ \t]+)')
-# capture's task.log (rawlayer/management/commands/capture.py): "run" before every run, then one line per step it finished
+# capture's task.log (rawlayer/commands/capture.py): "run" before every run, then one line per step it finished
 _STEP = re.compile(r"^\S+ step=([a-z_-]+) rc=(-?[0-9]+) seconds=-?[0-9]+$")
 _LAST_STEP = "index"
 # schtasks /Query /FO CSV /V /NH: HostName, TaskName, Next Run Time, Status, Logon Mode, Last Run Time, Last Result, ...
@@ -388,7 +388,7 @@ def install(a, app):
     problem = python_problem(python)
     if problem:
         return _refuse(problem)
-    from .management.base import default_config  # noqa: PLC0415
+    from .registry import default_config  # noqa: PLC0415
     project, config = _project(), Path(a.config or default_config(app)).resolve()
     problem = _ready(config)
     if problem:

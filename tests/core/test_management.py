@@ -1,22 +1,22 @@
 # -*- coding: utf-8 -*-
-"""Discovery (nothing imported), one app per process, manage.py's refusals and its default --config, the ledger
+"""The apps' list (no app imported), one app per process, manage.py's refusals and its default --config, the ledger
 ownership guard, the capture command's log rollover."""
 import contextlib
 import io
 import itertools
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from rawlayer import management, registry
+from rawlayer import cli, registry
 from rawlayer.capture import ledger
-from rawlayer.management import BaseCommand
-from rawlayer.management.commands import capture
-from rawlayer.management.commands import check as check_command
-from rawlayer.management.commands import search as search_command
+from rawlayer.commands import capture
+from rawlayer.commands import check as check_command
+from rawlayer.commands import search as search_command
 from rawlayer.capture import run as capture_run
 from rawlayer.search import index
 from tests.core import toyfix as T
@@ -25,22 +25,21 @@ from tests.core.projectfix import Project, app_files
 
 def run(*argv):
     with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-        rc = management.main(list(argv))
+        rc = cli.main(list(argv))
     return rc, out.getvalue(), err.getvalue()
 
 
 class TestProject(unittest.TestCase):
-    def test_discover_lists_apps_and_imports_nothing(self):
-        apps = {"good": app_files("good"), "excluded": app_files("excluded"), "tests": app_files("tests"),
-                "config": app_files("config"), "Upper": app_files("upper"), "noapps": {"__init__.py": ""},
-                "_private": app_files("private"), "broken": app_files("broken", extra={"apps.py": "raise RuntimeError('x')\n"})}
-        with Project(apps, exclude=["excluded"]):
+    def test_the_list_of_apps_imports_none(self):
+        apps = {"good": app_files(), "broken": app_files(extra={"origins.py": "raise RuntimeError('x')\n"})}
+        with Project(apps):
             self.assertEqual(registry.discover(), ["broken", "good"])
+            self.assertFalse({"good", "broken"} & set(sys.modules))
             with self.assertRaises(RuntimeError):
                 registry.app_registry("broken")
 
     def test_one_app_per_process(self):
-        with Project({"one": app_files("one", "(ToyA,)"), "two": app_files("two", "(ToyB,)")}):
+        with Project({"one": app_files("(ToyA,)"), "two": app_files("(ToyB,)")}):
             with self.assertRaisesRegex(registry.RegistryError, "several apps"):
                 registry.get()
             reg = registry.select("one")
@@ -49,7 +48,7 @@ class TestProject(unittest.TestCase):
                 registry.select("two")
 
     def test_refusals_before_any_work(self):
-        with Project({"a1": app_files("a1"), "a2": app_files("a2")}):
+        with Project({"a1": app_files(), "a2": app_files()}):
             self.assertEqual((run("capture")[0], run("capture", "nope")[0]), (2, 2))    # a core command names its app
             self.assertIsNone(registry.selected())
             rc, out, _err = run("collect", "a1")            # collect sends data out: no wiki declaration, no work
@@ -59,7 +58,7 @@ class TestProject(unittest.TestCase):
         """`search --help` names no app: the answer is `search all`'s help (what every app takes), not a refusal, and
         the refusal of a search that names none says `all` -- agents that met the refusal asked two apps for their
         help, then searched the six apps one by one. A command without `all` is refused as before."""
-        with Project({"a1": app_files("a1"), "a2": app_files("a2")}):
+        with Project({"a1": app_files(), "a2": app_files()}):
             for flag in ("-h", "--help"):
                 with self.subTest(flag=flag), mock.patch.object(search_command, "search_all", return_value=0) as every:
                     self.assertEqual(run("search", flag)[0], 0)
@@ -73,7 +72,7 @@ class TestProject(unittest.TestCase):
         """`manage.py help`, `--help`, `-h` and `help search` end with `search all`'s help page (every app's options),
         so the first help an agent asks for is the last; a bare `manage.py`, an unknown command and the help of a
         command without `all` do not start it."""
-        with Project({"a1": app_files("a1"), "a2": app_files("a2")}), \
+        with Project({"a1": app_files(), "a2": app_files()}), \
                 mock.patch.object(search_command, "search_all", return_value=0) as every:
             for argv in (("help",), ("--help",), ("-h",), ("help", "search")):
                 self.assertEqual(run(*argv)[0], 0)
@@ -83,9 +82,12 @@ class TestProject(unittest.TestCase):
             every.assert_not_called()
 
     def test_app_contract_and_load_refusals(self):
-        files = {"named": app_files("other"), "bad": app_files("bad", extra={"origins.py": "import not_a_module_anywhere\n"})}
+        named = ("from tests.core.toyapp.origins import ToyA\n\n\n"
+                 "class Named(ToyA):\n    name = 'Toy-a'\n\n\nORIGINS = (Named,)\n")       # an origin name of another shape
+        files = {"named": app_files(extra={"origins.py": named}),
+                 "bad": app_files(extra={"origins.py": "import not_a_module_anywhere\n"})}
         with Project(files):
-            with self.assertRaisesRegex(registry.RegistryError, "label must be the folder name"):
+            with self.assertRaisesRegex(registry.RegistryError, "origin name"):
                 registry.select("named")
             rc, out, _err = run("check")
             self.assertTrue(rc == 1 and "named: app contract broken" in out and "bad: does not load" in out, (rc, out))
@@ -146,16 +148,13 @@ class TestDispatch(unittest.TestCase):
         (21fc945)."""
         got = []
 
-        class Fake(BaseCommand):
-            app, config = "required", True
-
-            def run(self, app, argv):
-                got.append(argv)
-                return 0
-        default = ["--config", str(management.default_config("toy"))]
+        def fake(app, argv):
+            got.append(argv)
+            return 0
+        default = ["--config", str(registry.default_config("toy"))]
         with mock.patch.object(registry, "discover", lambda: ["toy"]), \
                 mock.patch.object(registry, "select", lambda app: None), \
-                mock.patch.object(management, "load", lambda module: Fake()):
+                mock.patch.dict(cli.COMMANDS, capture=cli.Command(fake, "", app="required", config=True)):
             for n in range(self.MAX_LEN + 1):
                 for user in map(list, itertools.product(("--", "-x", "-q", "q", "--config", "v", "-회의"), repeat=n)):
                     with self.subTest(user=user):

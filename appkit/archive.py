@@ -256,7 +256,7 @@ def main(app, sync_config, argv=None, extra=None):
     from rawlayer import registry
     from rawlayer.capture.config import Config
     from rawlayer.capture.run import prechecked
-    from rawlayer.management.base import default_config
+    from rawlayer.registry import default_config
     p = argparse.ArgumentParser(description=f"Fetch {app} into its private archive; print aggregate status only")
     p.add_argument("--config")
     p.add_argument("--auth-check", action="store_true")

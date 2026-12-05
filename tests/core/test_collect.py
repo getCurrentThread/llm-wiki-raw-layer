@@ -18,7 +18,7 @@ from unittest import mock
 from rawlayer import collect as W
 from rawlayer import registry
 from rawlayer.capture import run as capture_run
-from rawlayer.management.commands import collect as command
+from rawlayer.commands import collect as command
 from rawlayer.search import index
 from tests.core import appfix as h
 from tests.core import toyfix as T

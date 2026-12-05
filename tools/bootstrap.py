@@ -305,7 +305,7 @@ def machine():
     dp = Path(paths.DATA_PARENT)
     d = {"exists": dp.is_dir()}
     if d["exists"]:
-        from rawlayer.management.commands.setup import acl_problem, search_problem  # noqa: PLC0415
+        from rawlayer.commands.setup import acl_problem, search_problem  # noqa: PLC0415
         try:
             d["acl"] = acl_problem(dp) or "ok"
         except Exception as e:  # noqa: BLE001
@@ -342,8 +342,8 @@ def probe(app):
     from rawlayer import registry, schedule  # noqa: PLC0415
     from rawlayer.capture import fsio, paths  # noqa: PLC0415
     from rawlayer.capture.config import Config, ConfigError  # noqa: PLC0415
-    from rawlayer.management.base import default_config  # noqa: PLC0415
-    from rawlayer.management.commands.setup import placeholders  # noqa: PLC0415
+    from rawlayer.registry import default_config  # noqa: PLC0415
+    from rawlayer.commands.setup import placeholders  # noqa: PLC0415
     reg = registry.select(app)
     a = reg.apps[0]
     out = {"app": app}
@@ -670,7 +670,7 @@ def _app_config(app):
     """(the selected app's AppConfig, config path, config dict)."""
     from rawlayer import registry  # noqa: PLC0415
     from rawlayer.capture import fsio  # noqa: PLC0415
-    from rawlayer.management.base import default_config  # noqa: PLC0415
+    from rawlayer.registry import default_config  # noqa: PLC0415
     _check_app(app)
     a = registry.select(app).apps[0]
     path = default_config(app)
@@ -731,7 +731,7 @@ def _validate(a, path, cfg):
     """Prints the placeholders left, Config refused or not, and what schedule install would refuse; returns rc."""
     from rawlayer import schedule  # noqa: PLC0415
     from rawlayer.capture.config import Config, ConfigError  # noqa: PLC0415
-    from rawlayer.management.commands.setup import placeholders  # noqa: PLC0415
+    from rawlayer.commands.setup import placeholders  # noqa: PLC0415
     lines, rc = [], 0
     left = placeholders(cfg)
     if left:
@@ -892,7 +892,7 @@ def config_get(a_):
 
 def _data_root(app):
     from rawlayer.capture import fsio, paths  # noqa: PLC0415
-    from rawlayer.management.base import default_config  # noqa: PLC0415
+    from rawlayer.registry import default_config  # noqa: PLC0415
     _check_app(app)
     try:
         d = fsio.read_json(default_config(app)).get("data_root")

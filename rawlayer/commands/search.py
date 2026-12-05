@@ -6,9 +6,8 @@ import os
 import sys
 from pathlib import Path
 
-from ... import conf, registry
-from ...search import driver, index
-from ..base import BaseCommand
+from .. import conf
+from ..search import driver, index
 
 _KEPT = ("mode", "total", "normalized_query", "relaxed", "hybrid", "index", "notes", "error", "message", "rc")
 
@@ -142,16 +141,3 @@ def search_all(apps, argv):
     rcs = [e.get("rc", 0) for e in envs.values()]
     return 0 if 0 in rcs else (rcs[0] if rcs else 2)
 
-
-class Command(BaseCommand):
-    help = "search the app's index, or every app's with `search all` (every app's options: the page below, also manage.py search --help)"
-    args = "[QUERY] [options] [--config CFG]"
-    app = "required"
-    config = True
-    all_apps = True                     # `manage.py search all ...` reaches run_all()
-
-    def run(self, app, argv):
-        return driver.main(["search", app] + argv)
-
-    def run_all(self, argv):
-        return search_all(registry.discover(), argv)

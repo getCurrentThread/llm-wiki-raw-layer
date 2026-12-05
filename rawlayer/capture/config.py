@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """Config loading and input resolution (SPEC 2, 16). Never derives a path from the environment.
 
-The "sources" entries and top-level options a config must carry are the installed apps' (AppConfig.source_keys,
-AppConfig.options); the input paths are resolved by each app's origins.py
-(resolve) or its AppConfig.archive."""
+The "sources" entries and top-level options a config must carry are the installed apps' (App.source_keys,
+App.options in rawlayer/registry.py); the input paths are resolved by each app's origins.py
+(resolve) or its App.archive."""
 import os
 from pathlib import Path
 

@@ -22,7 +22,7 @@ from pathlib import Path
 from unittest import mock
 
 from rawlayer.capture import fsio
-from rawlayer.management.commands import search as search_cmd
+from rawlayer.commands import search as search_cmd
 from rawlayer.search import dense, driver as drv, fts, index
 from tests.core import appfix as h
 from tests.core import toyfix as T

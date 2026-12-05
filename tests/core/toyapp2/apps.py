@@ -1,7 +1,4 @@
 # -*- coding: utf-8 -*-
-from rawlayer.registry import AppConfig
+from rawlayer.registry import App
 
-
-class Toy2Config(AppConfig):
-    label = "toy2"
-    wiki = ("toy2", "mail")
+APP = App("toy2", wiki=("toy2", "mail"))

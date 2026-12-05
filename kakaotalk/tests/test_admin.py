@@ -253,7 +253,7 @@ class TestRoomsAndPaths(unittest.TestCase):
                                   "INSERT INTO rooms VALUES ('16', '가족 채팅방'), ('17', 'Work Room'), ('18', ''), ('19', '100% Room')")
                 con.close()
             with mock.patch("rawlayer.search.index.load_data_root", lambda cfg: Path(folder)), \
-                    mock.patch("rawlayer.management.base.default_config", lambda app: "unused-cfg"):
+                    mock.patch("rawlayer.registry.default_config", lambda app: "unused-cfg"):
                 yield
 
     def test_a_fragment_resolves_to_one_room_or_refuses(self):

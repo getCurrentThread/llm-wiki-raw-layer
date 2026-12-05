@@ -33,7 +33,7 @@ that shrinks (deleted messages) can move the start of every later file of its st
 old names become orphans while the renamed files are ingested again. Output is counts only, never a label, a path or
 a text.
 
-The command, its exit codes and when it may run: rawlayer/management/commands/collect.py."""
+The command, its exit codes and when it may run: rawlayer/commands/collect.py."""
 import hashlib
 import json
 import os

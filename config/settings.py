@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Project settings (Django-style): the values every app's ledger records and the place every data root sits.
-The apps are not listed here: every folder next to manage.py that holds __init__.py and apps.py is one
-(rawlayer/registry.py). Machine-specific values (data_root, source paths, app options) live in each app's
+"""Project settings: the values every app's ledger records and the place every data root sits. The apps are
+listed in config/apps.py. Machine-specific values (data_root, source paths, app options) live in each app's
 config.json (<DATA_PARENT>/raw/<app>/config.json by default). A change here is a change of every app's code: the next
 manifest of every ledger records the work tree as dirty until it is committed."""
 from pathlib import Path
@@ -26,8 +25,3 @@ DATA_PARENT = HOME_DIR / "llm-wiki-data"
 # data parent on purpose: every process of the owner can write there, and only an administrator can change this
 # folder, so the DLL that dense.py checks against its pinned SHA-256 cannot be swapped before it is loaded.
 SQLITE_VEC_DIR = Path(r"C:\Program Files\sqlite-vec")
-
-# App folders to leave out of this project (an app being moved in or out, say). Never leave out an app whose
-# scheduled task is still registered (its runs would fail), nor one whose ledger already holds its origins (every
-# manifest holding their segments or containers would stop validating).
-EXCLUDE_APPS = ()

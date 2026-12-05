@@ -1,0 +1,191 @@
+# -*- coding: utf-8 -*-
+"""python -s -B manage.py <command> [<app>] ... -- the project's single entry point: COMMANDS is every command, the
+apps are config/apps.py's rows (rawlayer/registry.py). `manage.py help` lists them, `manage.py help <command>` shows
+one.
+
+A command that works on an app's data root takes the app right after its name (`manage.py capture <app> ...`); a
+project with a single app may leave it out. Such a command selects the app before it starts (one process, one app,
+one ledger: rawlayer/registry.py), and its --config defaults to <DATA_PARENT>/raw/<app>/config.json.
+
+Exit codes: 0 ok | 3 suspect (capture), or needs attention (schedule, check) | 75 busy or skipped | 2 refused or
+usage | 1 error."""
+import json
+import sys
+from typing import Callable, NamedTuple
+
+from . import registry
+
+HEADER = "python -s -B manage.py <command> [<app>] ...   (the project's single entry point, Django-style)"
+
+
+class Command(NamedTuple):
+    """run(app, argv) -> exit code; when `app` is given it is selected. help: one line for `manage.py help`; args:
+    the synopsis after the command and its <app>. app: None -- the command takes no app (or parses its own);
+    "required" -- `manage.py <name> <app> ...`. config: --config defaults to the app's. every(argv): `<name> all`."""
+    run: Callable
+    help: str
+    args: str = ""
+    app: str = None
+    config: bool = False
+    every: Callable = None
+
+
+def has_option(argv, option):
+    """`option` (or option=VALUE) among argv's options, those before a "--" (every argument after it is
+    positional)."""
+    argv = argv[:argv.index("--")] if "--" in argv else argv
+    return any(a == option or a.startswith(option + "=") for a in argv)
+
+
+def wants_json(argv):
+    """--json, or an abbreviation of it that argparse accepts (--js, --jso)."""
+    return any(len(a) > 2 and "--json".startswith(a) for a in argv)
+
+
+# ---- the bodies: each imports its module when it runs, so a command loads only what it needs
+def capture(app, argv):
+    from .commands import capture  # noqa: PLC0415
+    return capture.main([app] + argv)
+
+
+def check(app, argv):
+    from .commands import check  # noqa: PLC0415
+    return check.main(argv)
+
+
+def collect(app, argv):
+    from .commands import collect  # noqa: PLC0415
+    return collect.main([app] + argv)
+
+
+def embed(app, argv):
+    from .search import dense  # noqa: PLC0415
+    return dense.main([app] + argv)
+
+
+def schedule(app, argv):
+    from . import schedule  # noqa: PLC0415
+    return schedule.main(argv)
+
+
+def search(app, argv):
+    from .search import driver  # noqa: PLC0415
+    return driver.main(["search", app] + argv)
+
+
+def search_all(argv):
+    from .commands import search  # noqa: PLC0415
+    return search.search_all(registry.discover(), argv)
+
+
+def setup(app, argv):
+    from .commands import setup  # noqa: PLC0415
+    return setup.main(app, argv)
+
+
+def test(app, argv):
+    from .commands import test  # noqa: PLC0415
+    return test.main(argv)
+
+
+COMMANDS = {
+    "capture": Command(capture, "the capture+index pipeline: the scheduled task's body and a manual run (logged in "
+                       "task.log)", "[--origins a,b] [--rebuild-index] [--config CFG]", "required", True),
+    "check": Command(check, "the apps keep the app contract and keep clear of each other (origins, source keys, "
+                     "options, state tables, task names), and the repository tracks no data file, live config value "
+                     "or profile path; with <app>: that app, its config, and the ledger against the folded state",
+                     "[<app>] [--config CFG] [--rebuild-state] [--traceback]"),
+    "collect": Command(collect, "export an app's index as Markdown sources of the wiki vault (owner only; --prune "
+                       "deletes source files)", "[--config CFG] [--project DIR] [--include S ...] [--exclude S ...] "
+                       "[--since YYYY-MM] [--dry-run] [--prune]", "required", True),
+    "embed": Command(embed, "embed the app's index into its dense sidecar for search --hybrid (local Ollama + "
+                     "sqlite-vec, llm.md 12)", "[--model M] [--dims D] [--url U] [--limit N] [--dry-run] [--rebuild] "
+                     "[--json] [--config CFG]", "required", True),
+    "schedule": Command(schedule, "the apps' scheduled tasks (capture as SYSTEM, through schtasks.exe): install | "
+                        "status | run | remove", "install [<app>] [--config CFG] [--python EXE] [--dry-run] | status "
+                        "[<app>] [--config CFG] | run <app> | remove <app>"),
+    "search": Command(search, "search the app's index, or every app's with `search all` (every app's options: the "
+                      "page below, also manage.py search --help)", "[QUERY] [options] [--config CFG]", "required", True,
+                      search_all),
+    "setup": Command(setup, "make the machine ready for the app's capture: data parent (ACL, Search exclusion), data "
+                     "root, config.json, and the app's own defaults and provisioning (--provision reruns only the "
+                     "provisioning)", "[--from CFG|-] [--force] [--provision] [--scan] [--root HEXFILE] "
+                     "[--restart-client]", "required"),
+    "test": Command(test, "run the core's tests and each app's, one process per suite (an app's tests select that "
+                    "app)", "[core|<app> ...] [-k PATTERN] [-v] [-f]"),
+}
+
+
+def _err(msg, rc=2, argv=()):
+    print(f"manage.py: {msg}", file=sys.stderr)
+    if wants_json(argv):                    # whoever parses stdout gets the failure too, never an empty stdout
+        print(json.dumps({"error": "usage" if rc == 2 else "error", "message": msg, "rc": rc}, indent=1))
+    return rc
+
+
+def usage(topic=None):
+    """The command list, or one command's synopsis and help."""
+    if topic is not None:
+        c = COMMANDS.get(topic)
+        if c is None:
+            return None
+        app = " <app>" if c.app == "required" else ""
+        return f"manage.py {topic}{app} {c.args}".rstrip() + f"\n  {c.help}"
+    lines = [HEADER, "", "commands:"] + [f"  {name:<13} {c.help}" for name, c in COMMANDS.items()]
+    lines.append(f"apps: {', '.join(registry.discover()) or 'none'}   (manage.py help <command>)")
+    return "\n".join(lines)
+
+
+def _pages(names):
+    """After a help text: the whole help page of each of these commands that takes `all` (search: every app's
+    options), so the first help asked for says it all."""
+    for name in names:
+        if COMMANDS[name].every is not None:
+            print(flush=True)
+            COMMANDS[name].every(["--help"])
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        if len(argv) > 1:
+            text = usage(argv[1])
+            if text is None:
+                return _err(f"unknown command {argv[1]!r} (manage.py help)")
+            print(text)
+            _pages([argv[1]])
+            return 0
+        print(usage())
+        if argv:                            # asked for help: a bare manage.py is a usage error
+            _pages(COMMANDS)
+        return 0 if argv else 2
+    name, rest = argv[0], argv[1:]
+    apps = registry.discover()
+    cmd = COMMANDS.get(name)
+    if cmd is None:
+        return _err(f"unknown command {name!r} (manage.py help)", argv=rest)
+    app = None
+    if cmd.app:
+        if rest and rest[0] in apps:
+            app, rest = rest[0], rest[1:]
+        elif rest and rest[0] == "all" and cmd.every is not None:
+            return cmd.every(rest[1:])
+        elif len(apps) == 1:
+            app = apps[0]
+        else:
+            if cmd.every is not None and ("-h" in rest or "--help" in rest):    # `search --help`: what every app takes
+                return cmd.every(rest)
+            return _err(f"{name}: name the app: manage.py {name} <app> ...  (apps: {', '.join(apps) or 'none'}"
+                        f"{'; all: every app' if cmd.every is not None else ''})", argv=rest)
+    if app is not None:
+        try:
+            registry.select(app)
+        except registry.RegistryError as e:
+            return _err(f"app {app}: {e}", 1, rest)
+        except Exception as e:  # noqa: BLE001 -- an app that does not import: check tells more
+            return _err(f"app {app} does not load (error {type(e).__name__}; manage.py check {app} --traceback)", 1,
+                        rest)
+        if cmd.config and not has_option(rest, "--config"):
+            # before the user's arguments: a "--" among them ends the options
+            rest = ["--config", str(registry.default_config(app))] + rest        # argv is text
+    return cmd.run(app, rest)

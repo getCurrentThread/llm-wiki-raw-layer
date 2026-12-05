@@ -12,7 +12,7 @@ import sys
 from typing import NamedTuple
 
 from .. import registry
-from ..management.base import wants_json
+from ..cli import wants_json
 from . import fts
 from . import index
 from . import normalize
@@ -803,7 +803,7 @@ def cmd_index(a, mods):
 
 def main(argv=None):
     """The index and search steps, run in-process: `manage.py capture` runs `index` as its index step and
-    `manage.py search` runs `search` (rawlayer.management.commands.capture, .search); not a command surface.
+    `manage.py search` runs `search` (rawlayer.commands.capture, rawlayer.cli); not a command surface.
 
       index <app>     --config CFG [--rebuild] [--json]
                       bring <data_root>/index/<app>.sqlite up to the committed ledger (incremental; a full rebuild

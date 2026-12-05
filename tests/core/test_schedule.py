@@ -18,11 +18,11 @@ from pathlib import Path
 from unittest import mock
 from xml.sax.saxutils import escape
 
-from rawlayer import management, registry, schedule
+from rawlayer import cli, registry, schedule
 from rawlayer.capture import ledger, precheck
 from rawlayer.capture import run as capture_run
 from rawlayer.capture.config import ConfigError
-from rawlayer.management.commands import check as check_command
+from rawlayer.commands import check as check_command
 from tests.core import appfix as h
 from tests.core import toyfix as T
 
@@ -170,7 +170,7 @@ class Case(T.ToyCase):
         for target, kw in ((schedule, {"_schedule_value": lambda app: GOOD, "_windows": lambda: True,
                                        "elevated": lambda: self.elevated, "schtasks": self.tasks}),
                            (registry, {"discover": lambda: ["toy"], "select": lambda app: registry.get(),
-                                       "app_registry": lambda app: registry.Registry([TOYS[app]])}),
+                                       "app_registry": lambda app: registry.load([TOYS[app]])}),
                            (precheck, {"check": lambda data_root: None})):
             for name, value in kw.items():
                 p = mock.patch.object(target, name, value)
@@ -237,7 +237,7 @@ class TestStatus(Case):
 
 class TestManage(Case):
     def check(self, *argv):
-        return run("check", *argv, entry=management.main)
+        return run("check", *argv, entry=cli.main)
 
     def test_check_of_several_apps(self):
         with mock.patch.object(registry, "discover", lambda: ["toy", "toy2"]):
@@ -275,7 +275,7 @@ class TestManage(Case):
     def test_collect_as_localsystem_reads_and_writes_nothing(self):
         """for the arguments a task registered under the old collect name may carry: collect run as LocalSystem exits 2
         before it opens a file or a database, and the data root is unchanged (b9e97e0, 9f0d96e)."""
-        importlib.import_module("rawlayer.management.commands.collect")        # imported before open() is a trap
+        importlib.import_module("rawlayer.commands.collect")        # imported before open() is a trap
         touched = mock.Mock(side_effect=AssertionError("collect touched a file"))
         before = T.names(self.fx.data_root)
         for extra in ([], ["--config", self.fx.config_path], ["--config", self.fx.config_path, "--prune"], ["--dry-run"],
@@ -283,7 +283,7 @@ class TestManage(Case):
             with self.subTest(extra=extra), mock.patch.object(capture_run, "is_system", return_value=True), \
                     mock.patch.object(builtins, "open", touched), mock.patch.object(io, "open", touched), \
                     mock.patch.object(sqlite3, "connect", touched):
-                rc, out, _err = run("collect", "toy", *extra, entry=management.main)
+                rc, out, _err = run("collect", "toy", *extra, entry=cli.main)
             self.assertEqual(rc, 2)
             self.assertIn("running as LocalSystem", out)
         touched.assert_not_called()

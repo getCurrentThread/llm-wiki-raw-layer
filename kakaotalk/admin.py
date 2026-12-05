@@ -680,7 +680,7 @@ def resolve_room(fragment):
     import sqlite3
 
     from kakaotalk import search
-    from rawlayer.management.base import default_config
+    from rawlayer.registry import default_config
     from rawlayer.search import index as search_index
 
     fragment = fragment.strip()
