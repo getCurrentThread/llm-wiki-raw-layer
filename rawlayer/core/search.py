@@ -22,6 +22,7 @@ APP, the app contract ([default]; a key without one is required):
   origin               the origin whose records the index folds
   schema               CREATE statements of the content table and its helper tables (no FTS table, no trigger)
   table                the content table; <table>_fts indexes its ng column
+  title                <table>_fts also indexes its tng column (fts.title_ng), ranked higher [false]
   schema_version       stamped as 1.<schema_version>; extractor_version: stamped as it is; a change rebuilds
   fold(con, rec, seq, st)  one record into the tables; odd values counted in st["counts"], never raised
   finish(con)          a rebuild's derived rows, once after the last manifest
@@ -32,14 +33,17 @@ APP, the app contract ([default]; a key without one is required):
   query_table          what a search reads as t [table]
   text_col             what a verified term is checked against: a column of t or an expression over t [message]
   deleted_sql          hides a deleted row unless --include-deleted [t.deleted = 0]
-  hide(a)              " AND ..." on the --context rows [" AND <deleted_sql>" unless --include-deleted]
+  hide(a)              " AND ..." on the rows of the default neighbours [" AND <deleted_sql>" unless --include-deleted]
   sort_cols            the keyset sort key, outermost first: the browse order and the --before/--after cursor
   cursor(value, flag)  a cursor -> its sort key values (a usage() failure when it is malformed)
   context_col          the column --context's neighbours share; collect's containers
+  neighbours(con, r, n, a)  a hit's --context rows, r among them [the n rows before r in its context_col by the sort
+                       key, r, then the n after]
   fields               the keys of a hit row the compact JSON keeps
   shared               the keys of a row's container: a compact row leaves out those its envelope (a context row:
                        its hit) holds with the same value [none]
   also                 the keys of a folded row that --dedup's also names, in this order [date, sender]
+  place                the key of a row's place in --format lines (a context row without one: its hit's) [none]
   groups               {mode: {col, key, table, label, extra, fallback}}: the group modes of --mode; a row per col
                        value, under key, labelled from table's label column (also its extra (key, column) pairs);
                        a group with no label takes its id, else fallback
@@ -109,8 +113,9 @@ def complete(app):
     out = {"state": dict, "deleted_count": "coalesce(sum(deleted), 0)", "query_table": app.get("table"),
            "text_col": "message", "deleted_sql": "t.deleted = 0", "arguments": (), "check": lambda a: None,
            "unit": None, "sender_help": "substring of the sender name (or an exact user id)", "hits_noun": "messages",
-           "shared": (), "also": ("date", "sender"), **app}
+           "shared": (), "also": ("date", "sender"), "place": None, "title": False, **app}
     out.setdefault("hide", lambda a: "" if a.include_deleted else " AND " + out["deleted_sql"])
+    out.setdefault("neighbours", lambda con, r, n, a: neighbours(con, out, r, n, out["hide"](a)))
     out.setdefault("context_row", lambda c, a, tz: out["hit"](c, tz, [], a.width))
     return out
 
@@ -359,16 +364,18 @@ def catch_up(raw, path, app, plan):
     return report("updated" if applied else "current", None, head, applied, n, blocked, **counts)
 
 
-def fts_triggers(table):
-    """The FTS maintenance triggers of table, one statement each (executescript would commit the transaction)."""
-    fts = table + "_fts"
+def fts_triggers(table, title=False):
+    """The FTS maintenance triggers of table (its ng column, and tng with title), one statement each (executescript
+    would commit the transaction)."""
+    fts, cols = table + "_fts", "ng, tng" if title else "ng"
+    new, old = ("new.ng, new.tng", "old.ng, old.tng") if title else ("new.ng", "old.ng")
     return (f"CREATE TRIGGER {table}_ai AFTER INSERT ON {table} BEGIN\n"
-            f"  INSERT INTO {fts}(rowid, ng) VALUES (new.id, new.ng);\nEND;",
+            f"  INSERT INTO {fts}(rowid, {cols}) VALUES (new.id, {new});\nEND;",
             f"CREATE TRIGGER {table}_ad AFTER DELETE ON {table} BEGIN\n"
-            f"  INSERT INTO {fts}({fts}, rowid, ng) VALUES ('delete', old.id, old.ng);\nEND;",
-            f"CREATE TRIGGER {table}_au AFTER UPDATE OF ng ON {table} BEGIN\n"
-            f"  INSERT INTO {fts}({fts}, rowid, ng) VALUES ('delete', old.id, old.ng);\n"
-            f"  INSERT INTO {fts}(rowid, ng) VALUES (new.id, new.ng);\nEND;")
+            f"  INSERT INTO {fts}({fts}, rowid, {cols}) VALUES ('delete', old.id, {old});\nEND;",
+            f"CREATE TRIGGER {table}_au AFTER UPDATE OF {cols} ON {table} BEGIN\n"
+            f"  INSERT INTO {fts}({fts}, rowid, {cols}) VALUES ('delete', old.id, {old});\n"
+            f"  INSERT INTO {fts}(rowid, {cols}) VALUES (new.id, {new});\nEND;")
 
 
 def build(raw, refs, path, app, reason):
@@ -385,7 +392,9 @@ def build(raw, refs, path, app, reason):
             con.execute("PRAGMA " + pragma)     # durability is moot: only a checked file is ever swapped in
         con.executescript(META_DDL)
         con.executescript(app["schema"])
-        con.execute(tx.fts_ddl(table))
+        con.execute(tx.fts_ddl(table, title=app["title"]))
+        if app["title"]:
+            con.execute(tx.title_rank(fts))
         st = new_state(app, True)
         for ref in refs:
             try:
@@ -404,7 +413,7 @@ def build(raw, refs, path, app, reason):
         con.execute("BEGIN")
         app["finish"](con)
         con.execute(f"INSERT INTO {fts}({fts}) VALUES('rebuild')")
-        for stmt in fts_triggers(table):
+        for stmt in fts_triggers(table, app["title"]):
             con.execute(stmt)
         now = utc_now()
         set_meta(con, **stamp(app), head_seq=head[0], head_sha256=head[1], head_run=head[2], built_at=now,
@@ -882,7 +891,7 @@ def hits(con, app, a, q, flt, tz, exact=None):
         h = app["hit"](r, tz, q.marks, a.width)
         if a.context:
             h["context"] = [{**app["context_row"](c, a, tz), "hit": c["id"] == r["id"]}
-                            for c in neighbours(con, app, r, a.context, app["hide"](a))]
+                            for c in app["neighbours"](con, r, a.context, a)]
         out.append(h)
     return {"mode": "hits", "total": total, "rows": out}
 
@@ -1021,20 +1030,19 @@ def search(app, argv):
         if a.fields is None and a.format == "json":
             compact_rows(env["rows"], app["fields"], a.width if q is not None else 0, env, app["shared"])
             env = compact_env(env)
-        print(lines(env, a.width) if a.format == "lines" else dumps(env))
+        print(lines(env, a.width, app["place"]) if a.format == "lines" else dumps(env))
     finally:
         con.close()
     return 0
 
 
 # ------------------------------------------------------------------------------------------------ output
-# the row keys CUT and PLACE name are those of the apps on this core (rawlayer/search/driver.py's name every app's)
+# the row keys CUT names are those of the apps on this core (rawlayer/search/driver.py's name every app's)
 
 CUT = ("text", "tools")                                     # what --max-text cuts
 DEDUP_MIN = 20          # shorter texts ("네", "확인했습니다") are separate events, not copies of a notice
 MARKS = ("snippet", "cut", "hit", "root", "context", "also")    # what a mode adds to a hit row
 QUIET = ("normalized_query", "relaxed", "window", "filters", "notes")   # in the envelope only when they say something
-PLACE = ("channel", "project")                              # the place column of --format lines
 
 
 def cut_texts(rows, n):
@@ -1099,16 +1107,16 @@ def compact_env(env):
     return {k: v for k, v in out.items() if v or k not in QUIET}
 
 
-def lines(env, width=140):
-    """--format lines: a "#" line of totals and flags, the notes, the page, then one line per row: date | place |
-    sender or role | snippet (a group or timeline row: label | n); context rows indented under their hit, the hit
-    itself marked ">"."""
+def lines(env, width=140, place=None):
+    """--format lines: a "#" line of totals and flags, the notes, the page, then one line per row: date | the place
+    key's value | sender or role | snippet (a group or timeline row: label | n); context rows indented under their
+    hit, the hit itself marked ">"."""
     def line(r, of=None):
         if "n" in r and "date" not in r:
             cols = [r.get("label") or r.get("bucket"), r["n"]]
         else:
-            place = next((x[k] for x in (r, of or {}) for k in PLACE if x.get(k)), "")
-            cols = [r.get("date"), place, r.get("sender") or r.get("role"),
+            where = next((x[place] for x in (r, of or {}) if x.get(place)), "")
+            cols = [r.get("date"), where, r.get("sender") or r.get("role"),
                     r.get("snippet") or clip(flat(r.get("text")), width)]
         return " | ".join(flat(str(c or "")) for c in cols)     # a line break in any value would split the row
 

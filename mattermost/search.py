@@ -512,7 +512,7 @@ APP = {
     "context_col": "channel_id",
     "fields": ("date", "team", "channel", "sender", "text", "files", "post_id", "root_id", "reply_count", "deleted",
                "edited", "system", "gone"),
-    "shared": ("channel", "team"), "also": ("date", "channel", "team", "sender"),
+    "shared": ("channel", "team"), "also": ("date", "channel", "team", "sender"), "place": "channel",
     "groups": {"senders": {"col": "t.user_id", "key": "user_id", "table": "users", "label": "username",
                            "extra": (("name", "name"), ("nickname", "nickname")), "fallback": "?"},
                "places": {"col": "t.channel_id", "key": "channel_id", "table": "channels", "label": "label",

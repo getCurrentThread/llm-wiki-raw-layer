@@ -157,7 +157,7 @@ APP = {
     "sort_cols": ("ts_ms", "sid", "id"),        # the row id makes the key unique: rows can share ts_ms and n
     "cursor": lambda v, flag: s.cursor_parts(v, flag, "<ts_ms>.<n>.<row>", 3, 3, range_text="cursor out of range"),
     "context_col": "session_id", "fields": ("date", "project", "session_id", "role", "agent", "text", "tools"),
-    "shared": ("project", "session_id"),
+    "shared": ("project", "session_id"), "place": "project",
     "groups": {"senders": {"col": "t.role", "key": "role"},
                "sessions": {"col": "t.session_id", "key": "session_id", "table": "sessions", "label": "label"},
                "places": {"col": "t.project", "key": "project"}},

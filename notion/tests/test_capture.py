@@ -2,9 +2,9 @@
 page key, hostile values."""
 import unittest
 from rawlayer.capture.model import ContainerError
-from rawlayer.search import index
+from rawlayer.core import search as s
 from notion.origins import containers
-from notion.search import SPEC
+from notion.search import APP
 from .fixtures import Fixture, block, page, BID, PID, UID, OTHER
 from tests.core import appfix as h
 
@@ -76,4 +76,4 @@ class CaptureTests(unittest.TestCase):
                 self.assertIn(h.capture(fx), (0, 75))
                 self.assertIn(f"nt:block:{PID}:{BID}", {r["key"] for r in h.records(fx)})
                 self.assertFalse(h.invariants(fx)[0])
-                index.update(fx.data_root, SPEC)
+                s.update(fx.data_root, APP)

@@ -141,8 +141,8 @@ def fold(con, rec, seq, st):
             if op == "purged":
                 con.execute(f"UPDATE {table} SET name='' WHERE {column}=?", (ident,))
         elif kind == "ch":
-            con.execute("INSERT OR REPLACE INTO ch_src VALUES(?,?,?,?,?,?,?,?)", (
-                ident, rev, seq, 1, _s(n.get("name")), _s(n.get("parent_id")), _s(n.get("guild_id")), _s(n.get("type"))))
+            con.execute("INSERT OR REPLACE INTO ch_src VALUES(?,?,?,?,?,?,?,?)", (ident, rev, seq, 1, _s(n.get("name")),
+                        _s(n.get("parent_id")), _s(n.get("guild_id")), _s(n.get("type"))))
         elif kind == "guild":
             con.execute("INSERT OR REPLACE INTO guild_src VALUES(?,?,?,?,?)", (ident, rev, seq, 1, _s(n.get("name"))))
         else:
@@ -238,8 +238,9 @@ APP = {
     "cursor": lambda v, flag: s.cursor_parts(v, flag, "ts_ms.snowflake.channel_id", 3, 2,
                                              lambda rest: len(rest[0]) <= 19 and rest[0].isascii()
                                              and rest[0].isdecimal(), "cursor out of range"),
-    "context_col": "channel_id", "fields": ("date", "guild", "channel", "sender", "text", "msg_id", "deleted", "edited"),
-    "shared": ("channel", "guild"), "also": ("date", "channel", "guild", "sender"),
+    "context_col": "channel_id",
+    "fields": ("date", "guild", "channel", "sender", "text", "msg_id", "deleted", "edited"),
+    "shared": ("channel", "guild"), "also": ("date", "channel", "guild", "sender"), "place": "channel",
     "groups": {"senders": {"col": "t.user_id", "key": "user_id", "table": "users", "label": "name"},
                "places": {"col": "t.channel_id", "key": "channel_id", "table": "channels", "label": "label"}},
     "arguments": [("--guild", {"help": "substring of the server (guild) name, or its exact id"}),
