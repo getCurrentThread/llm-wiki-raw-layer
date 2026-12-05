@@ -84,7 +84,28 @@ def by_key(recs):
 
 
 def manifests(fx):
-    return [ledger.read_manifest(p) for _s, _r, p in ledger.manifests(Config(fx.config_path).raw)]
+    """The manifests, each as v 1 states it: an origin's containers are the fold (ledgercheck.views)."""
+    return ledgercheck.views(Config(fx.config_path).raw)
+
+
+def fold(fx):
+    """{(origin, sid): facts} of the newest manifests' view of each origin: the container facts the ledger states."""
+    folded = {}
+    for m in manifests(fx):
+        folded.update({o: d["containers"] for o, d in m["origins"].items()})
+    return {(o, sid): f for o, cs in folded.items() for sid, f in cs.items()}
+
+
+def facts(fx):
+    """({(origin, sid): facts} of state.sqlite's facts table, the seq it is folded to); None without the table."""
+    con = ledger.open_state(Path(Config(fx.config_path).raw, ".state", "state.sqlite"))
+    try:
+        if not ledger.has_facts(con):
+            return None
+        rows = con.execute("SELECT origin, sid, f FROM facts WHERE origin<>''")
+        return {(o, sid): json.loads(f) for o, sid, f in rows}, ledger.facts_seq(con)
+    finally:
+        con.close()
 
 
 def export(fx):

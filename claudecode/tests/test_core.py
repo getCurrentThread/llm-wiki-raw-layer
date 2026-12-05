@@ -48,7 +48,7 @@ class Case(unittest.TestCase):
         return rc
 
     def mans(self):
-        return [json.loads(p.read_bytes()) for _s, _r, p in ledger.manifests(self.raw)]
+        return ledgercheck.views(self.raw)
 
     def doc(self, i=-1):
         return self.mans()[i]["origins"]["cc_archive"]

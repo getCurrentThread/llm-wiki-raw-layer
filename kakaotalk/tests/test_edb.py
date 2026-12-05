@@ -11,6 +11,8 @@ from pathlib import Path
 from unittest import mock
 
 from rawlayer.capture import canon, fsio
+from rawlayer.capture.config import Config
+from rawlayer.core import ledger
 from kakaotalk.readers import edb as src_kakao_edb
 from kakaotalk.tests import edbfix as E
 from kakaotalk.tests.fixtures import Fixture
@@ -51,7 +53,12 @@ class EdbBase(unittest.TestCase):
         return main, wal
 
     def capture(self):
-        return h.capture(self.fx, ["edb"])
+        """One edb run; every run of every test also checks the v 2 manifest it wrote: the facts table is the fold."""
+        rc = h.capture(self.fx, ["edb"])
+        mans = ledger.manifests(Config(self.fx.config_path).raw)
+        self.assertEqual((h.facts(self.fx), ledger.read_manifest(mans[-1][2])["v"] if mans else 2),
+                         ((h.fold(self.fx), len(mans)), 2))
+        return rc
 
     def edb(self):
         return h.manifests(self.fx)[-1]["origins"]["edb"]

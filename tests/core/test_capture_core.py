@@ -148,11 +148,11 @@ AGREED = {
 
 
 def digest(fx):
-    """16 hex digits of the sha256 of the newest manifest, its records and the folded state, without what differs
-    between two runs of the same input: run ids, times, prev_sha256, impl, a segment path's year, source mtimes."""
+    """16 hex digits of the sha256 of the newest manifest as v 1 states it (its containers the fold), its records and
+    the folded state, without what differs between two runs of the same input: run ids, times, prev_sha256, impl, a
+    segment path's year, source mtimes."""
     raw = fx.data_root / "raw"
-    _s, _r, path = ledger.manifests(raw)[-1]
-    man = json.loads(path.read_bytes())
+    man = t.manifests(fx)[-1]
     recs = [{k: v for k, v in r.items() if k not in ("run", "observed_at_s", "src_asof_s")}
             for r in ledger.records(raw, man)]
     man = {k: v for k, v in man.items() if k not in ("run", "started_at", "finished_at", "prev_sha256", "impl")}
@@ -178,7 +178,7 @@ class Scenario(unittest.TestCase):
             change(fx)
             with mock.patch.object(toy, "between", _stamps(fx.m) if name == UNSTABLE else None):
                 rc = t.capture(fx, ["toy_a"] if name == ORIGINS_STEP else None)
-            cls.got[name] = (rc, digest(fx), json.loads(ledger.manifests(fx.data_root / "raw")[-1][2].read_bytes()))
+            cls.got[name] = (rc, digest(fx), t.manifests(fx)[-1])
 
     def test_every_step_gives_what_both_engines_gave(self):
         self.assertEqual(list(AGREED), [name for name, _c in STEPS])

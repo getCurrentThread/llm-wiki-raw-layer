@@ -590,9 +590,10 @@ def capture(cfg, origins, skip_precheck=False):
         if free - (sum(p.peak(inputs) for p in pols.values() if p.peak) + 1024 ** 3) < HARD_FLOOR:
             publicout.say(lit("capture skipped"), disk_floor=True)
             return EXIT_BUSY
+        ledger.catch_up(con, raw, facts=True)     # the v 2 entries below are written against the facts table
         mans = ledger.manifests(raw)
         seq = len(mans) + 1
-        if ledger.head_seq(con) != len(mans):
+        if ledger.head_seq(con) != len(mans) or ledger.facts_seq(con) != len(mans):
             raise RuntimeError("state behind ledger")
         base = {"v": 1, "run": run, "seq": seq, "observed_at_s": int(t0)}
         denied, app = ledger.denylist(raw), registry.get().apps[0]
@@ -607,11 +608,11 @@ def capture(cfg, origins, skip_precheck=False):
             con.execute("ROLLBACK")
         prev = hashlib.sha256(Path(mans[-1][2]).read_bytes()).hexdigest() if mans else None
         head, dirty = repo_info()
-        man = {"v": 1, "type": "capture", "seq": seq, "run": run, "prev_sha256": prev, "started_at": ledger.iso(t0),
-               "finished_at": None, "input_set": "live",
+        man = {"v": ledger.V, "type": "capture", "seq": seq, "run": run, "prev_sha256": prev,
+               "started_at": ledger.iso(t0), "finished_at": None, "input_set": "live",
                "impl": {"name": cfg.impl, "git_head": head, "dirty": dirty, "python": sys.version.split()[0],
                         "pycryptodome": pycryptodome_version()},
-               "segments": [], "origins": docs}
+               "segments": [], "origins": {o: ledger.slim(d, ledger.held(con, o)) for o, d in docs.items()}}
         ledger.commit(raw, con, man, spills)
         suspect = [o for o, d in docs.items() if d["status"] == "suspect"]
         publicout.say(lit("capture done"), run=run, seq=seq, put=sum(d["counts"]["put"] for d in docs.values()),

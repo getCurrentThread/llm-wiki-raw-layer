@@ -14,10 +14,16 @@ manifests with the rules the removed checks used:
   facts   (old C2)  each origin's newest manifest: container kinds (n, digest) and days (the origin's day_kinds)
                     equal the fold's heads (pending.add keys of that run excluded; suspect origins and containers not
                     read completely skipped, Q2/Q5)
+  fold              a manifest is v 1 or v 2; a v 2 origin entry states, against the fold of the manifests before it,
+                    the containers whose facts differ (changed: none equal to the fold's), those it held that left
+                    (left: sorted, held before, none changed) and how many it holds after (held), and no containers;
+                    a v 1 entry has containers and none of those. policy and facts read every manifest as v 1 states
+                    it: its containers are that fold (full())
 
 The rules of each origin come from its installed Policy (rawlayer.registry), so the same checks serve every app.
 check(raw_dir) returns ({category: count} for every non-zero category, {"containers_checked": n,
-"containers_skipped": n}); a sound ledger gives ({}, ...). Everything is read into memory: test ledgers are small.
+"containers_skipped": n}); a sound ledger gives ({}, ...); views(raw_dir) gives the manifests as v 1 states them.
+Everything is read into memory: test ledgers are small.
 """
 import gzip
 import hashlib
@@ -78,6 +84,65 @@ def _manifests(raw, bad):
     seqs = [s for s, _r, _p, _m in out]
     bad["seq_gap"] += len(set(range(1, max(seqs, default=0) + 1)) - set(seqs)) + len(seqs) - len(set(seqs))
     return out
+
+
+def _canon(facts):
+    return json.dumps(facts, sort_keys=True, separators=(",", ":"))
+
+
+def full(mans, bad):
+    """[(seq, run, path, manifest as v 1 states it)]: each v 2 origin entry gets containers, the fold of the
+    manifests before it (a v 1 entry states an origin's containers whole, a v 2 entry changes them, a manifest without
+    the origin leaves them), and loses changed, left and held; v becomes 1. A v 2 entry that does not fit is counted
+    in bad."""
+    fold, out = {}, []
+    for seq, run, path, m in mans:
+        v = m.get("v")
+        if v not in (1, 2) or isinstance(v, bool):
+            bad["version"] += 1
+            out.append((seq, run, path, m))
+            continue
+        origins = {}
+        for o, doc in (m.get("origins") or {}).items():
+            if not isinstance(doc, dict):
+                origins[o] = doc
+                continue
+            if v == 1:
+                if {"changed", "left", "held"} & set(doc) or not isinstance(doc.get("containers"), dict):
+                    bad["fold_shape"] += 1
+                fold[o] = dict(doc.get("containers") or {})
+                origins[o] = doc
+                continue
+            have = fold.setdefault(o, {})
+            changed, left, n = doc.get("changed"), doc.get("left"), doc.get("held")
+            if "containers" in doc or not isinstance(changed, dict) or not isinstance(left, list) \
+                    or not isinstance(n, int) or isinstance(n, bool):
+                bad["fold_shape"] += 1
+                changed, left = changed if isinstance(changed, dict) else {}, left if isinstance(left, list) else []
+            if left != sorted(set(left)):
+                bad["fold_left_order"] += 1
+            bad["fold_left_unknown"] += len(set(left) - set(have))
+            bad["fold_left_changed"] += len(set(left) & set(changed))
+            bad["fold_unchanged"] += sum(1 for sid, f in changed.items()
+                                         if sid in have and _canon(have[sid]) == _canon(f))
+            for sid in left:
+                have.pop(sid, None)
+            have.update(changed)
+            if len(have) != n:
+                bad["fold_held"] += 1
+            origins[o] = {**{k: x for k, x in doc.items() if k not in ("changed", "left", "held")},
+                          "containers": dict(have)}
+        out.append((seq, run, path, {**m, "v": 1, "origins": origins}))
+    return out
+
+
+def views(raw):
+    """The manifests under raw, each as v 1 states it (full()); AssertionError when the ledger breaks a fold rule."""
+    bad = Counter()
+    mans = full(_manifests(raw, bad), bad)
+    if +bad:
+        raise AssertionError(f"ledger fold: {dict(+bad)}")
+    return [m for _s, _r, _p, m in mans]
 
 
 def _segment_records(path, bad):
@@ -269,7 +334,7 @@ def facts(chains, mans, bad, nums):
 def check(raw):
     raw = Path(raw)
     bad, nums = Counter(), Counter()
-    mans = _manifests(raw, bad)
+    mans = full(_manifests(raw, bad), bad)
     records_by_seg = {}
     chains = defaultdict(list)          # (origin, key) -> [(rev, seq, record)]
     for seq, _r, _p, m in mans:

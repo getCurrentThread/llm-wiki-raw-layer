@@ -201,7 +201,7 @@ class Crash(BaseException):
 
 
 BOUNDARIES = ((fsio, "fsync_write"), (fsio, "atomic_write"), (fsio, "replace_retry"), (fsio, "make_readonly"),
-              (fsio, "remove_file"), (os, "fsync"), (ledger_mod, "fold"))
+              (fsio, "remove_file"), (os, "fsync"), (ledger_mod, "fold"), (ledger_mod, "write_facts"))
 
 
 def bounded_capture(fx, at=0):
@@ -327,9 +327,9 @@ def crash_shard(shard):
 class TestCrashModel(unittest.TestCase):
     def test_a_crash_at_any_boundary_is_recovered(self):
         """for every file-system boundary of every run of a two-round scenario (fsync_write, atomic_write,
-        replace_retry, make_readonly, remove_file, os.fsync, the fold): a crash there is recovered by the next
-        run: its ledger equals that of the same runs uninterrupted, record for record, it is sound, equal to its
-        replay, and nothing is left over; and so for a second crash during the recovering run (a seeded sample)
+        replace_retry, make_readonly, remove_file, os.fsync, the fold, the facts write): a crash there is recovered by
+        the next run: its ledger equals that of the same runs uninterrupted, record for record, it is sound, equal to
+        its replay, and nothing is left over; and so for a second crash during the recovering run (a seeded sample)
         (invariant).
         The cases run in SHARDS child processes at once."""
         kids = [subprocess.Popen([sys.executable, "-s", "-B", "-c", T.CHILD_SETUP +
@@ -454,7 +454,7 @@ class TestChain(T.ToyCase):
         Config(fx.config_path)
 
 
-MAN = {"seq": 1, "run": "1700000000000-abcd", "input_set": "live", "finished_at": "2026-01-01T00:00:00Z",
+MAN = {"v": 1, "seq": 1, "run": "1700000000000-abcd", "input_set": "live", "finished_at": "2026-01-01T00:00:00Z",
        "segments": [], "origins": {}}
 
 
@@ -462,23 +462,26 @@ class TestLedgerRules(T.ToyCase):
     STANDARD = False
 
     def test_retired_and_foreign_origins(self):
-        """for all manifests over two unknown origins, each absent, with a well-formed entry (with or without a
-        segment, with or without containers), with a segment only, or with a malformed entry, next to a registered origin
-        absent, whole or malformed (exhaustive): manifest_ok
-        holds iff no entry is malformed and every unknown origin has no segment and no containers; foreign_origins is
-        exactly the unknown origins with a segment, containers or a malformed entry (6b055d1)."""
-        states = ("none", "entry", "entry+seg", "entry+containers", "entry+seg+containers", "seg", "malformed")
+        """for all manifests of v 1 and 2 over two unknown origins, each absent, with a well-formed entry (with or
+        without a segment, with or without containers: v 2 with one changed, or one held and unchanged), with a segment
+        only, or with a malformed entry, next to a registered origin absent, whole or malformed (exhaustive):
+        manifest_ok holds iff no entry is malformed and every unknown origin has no segment and no containers;
+        foreign_origins is exactly the unknown origins with a segment, containers or a malformed entry (6b055d1)."""
+        states = ("none", "entry", "entry+seg", "entry+containers", "entry+seg+containers", "entry+containers+held",
+                  "seg", "malformed")
         names = ("toy_q", "toy_r", "toy_a")
         raw = self.fx.data_root / "raw"
         (raw / "manifests").mkdir(parents=True)
         path = raw / "manifests" / "00000001-1700000000000-abcd.json"
-        for combo in itertools.product(states, states, ("none", "entry+seg+containers", "malformed")):
-            m = json.loads(json.dumps(MAN))
+        for v, combo in itertools.product((1, 2), itertools.product(states, states,
+                                                                     ("none", "entry+seg+containers", "malformed"))):
+            m = json.loads(json.dumps(dict(MAN, v=v)))
             for name, st in zip(names, combo):
                 if st.startswith("entry"):
-                    m["origins"][name] = {
-                        "status": "ok", "counts": {}, "notes": {}, "pending": {"add": [], "drop": []},
-                        "containers": {"0123456789ab": {"status": "ok"}} if "containers" in st else {}}
+                    m["origins"][name] = {"status": "ok", "counts": {}, "notes": {}, "pending": {"add": [], "drop": []}}
+                    facts = {"0123456789ab": {"status": "ok"}} if "containers" in st else {}
+                    m["origins"][name].update({"containers": facts} if v == 1 else {
+                        "changed": {} if "held" in st else facts, "left": [], "held": len(facts)})
                 elif st == "malformed":
                     m["origins"][name] = "ok"
                 if "seg" in st:
@@ -488,7 +491,23 @@ class TestLedgerRules(T.ToyCase):
             ok = "malformed" not in combo and all(st in ("none", "entry") for st in unknown.values())
             path.write_text(json.dumps(m), encoding="ascii")
             self.assertEqual((ledger_mod.manifest_ok(m), ledger_mod.foreign_origins(raw)),
-                             (ok, sorted(n for n, st in unknown.items() if st not in ("none", "entry"))), combo)
+                             (ok, sorted(n for n, st in unknown.items() if st not in ("none", "entry"))), (v, combo))
+
+    def test_manifest_versions(self):
+        """manifest_ok holds for v 1 with containers and for v 2 with changed, left and held (no containers) only:
+        another v (none, 0, 3, "2", 2.0, true), either entry under the other v, or a v 2 entry of another shape is
+        refused, so a manifest of a later format stops the fold (exit 1) instead of being misread."""
+        entry = {"status": "ok", "counts": {}, "notes": {}, "pending": {"add": [], "drop": []}}
+        one, two = {"containers": {}}, {"changed": {}, "left": [], "held": 0}
+        cases = [(1, one, True), (2, two, True), (1, two, False), (2, one, False), (2, {**two, **one}, False),
+                 (2, {**two, "left": "x"}, False), (2, {**two, "left": [1]}, False), (2, {**two, "held": -1}, False),
+                 (2, {**two, "held": True}, False), (2, {"changed": {}, "left": []}, False),
+                 (2, {**two, "changed": {"0123456789ab": {"status": "nope"}}}, False)]
+        cases += [(v, two, False) for v in (None, 0, 3, "2", 2.0, True)]
+        for v, body, ok in cases:
+            m = dict(MAN, v=v, origins={"toy_a": {**entry, **body}})
+            self.assertEqual(ledger_mod.manifest_ok(m), ok, (v, body))
+        self.assertFalse(ledger_mod.manifest_ok({k: x for k, x in MAN.items() if k != "v"}))
 
     def test_seq_gaps(self):
         """for all lists of up to 5 seq numbers from 1..6 as manifest names: manifests() lists them iff they are 1..n,
@@ -518,3 +537,85 @@ class TestLedgerRules(T.ToyCase):
             self.assertEqual(fsio.ro_uri(p, immutable), "file:" + pathname2url(os.path.abspath(p)) +
                              ("?mode=ro&immutable=1" if immutable else "?mode=ro"), ascii(p))
         h.forall(check, 400)
+
+
+# ---------------------------------------------------------------- v 2 manifests: the containers that changed
+
+def stated(fx):
+    """Per manifest, per origin, what it states as v 1 states it, without what differs between two runs of one input."""
+    keep = ("status", "counts", "notes", "pending", "containers")
+    return [{o: {k: d[k] for k in keep} for o, d in m["origins"].items()} for m in manifests(fx)]
+
+
+class TestSlim(Fresh):
+    """What a v 2 manifest states against the fold of the manifests before it, and where that fold lives."""
+
+    def written(self, fx):
+        """The newest manifest as written, and its bytes."""
+        path = ledger_mod.manifests(T.raw(fx))[-1][2]
+        return json.loads(path.read_bytes()), path.stat().st_size
+
+    def sound(self, fx):
+        """The facts table is the fold of the manifests at the newest seq, the ledger keeps every rule (the fold's
+        included) and its replay gives state.sqlite back, facts table included."""
+        self.assertEqual((h.facts(fx), invariants(fx)[0], replay_diff(fx)), ((h.fold(fx), len(manifests(fx))), {}, 0))
+
+    def test_a_manifest_states_the_containers_that_changed(self):
+        """the first run states every container; a run without a change states none, in under 2 KB; then one changed
+        container, one that left, an origin that failed (all its containers leave) and its return (all of them come
+        back), each against the fold; the facts table is that fold."""
+        fx = self.fresh()
+        shape = []
+        for step in (lambda: None, lambda: None,
+                     lambda: fx.a_put("c1", [item(1, "changed"), item(2, "가나다라 테스트")]),
+                     lambda: fx.remove(fx.a, "c2"),
+                     lambda: (fx.m / "list.json").write_text("{", encoding="utf-8"),
+                     lambda: fx.m_list(["c1", "c2"])):
+            step()
+            self.assertIn(capture(fx), (0, 75))
+            m, size = self.written(fx)
+            self.assertEqual(m["v"], 2)
+            shape.append({o: (len(d["changed"]), len(d["left"]), d["held"]) for o, d in m["origins"].items()})
+            self.sound(fx)
+        self.assertLess(size, 2048)
+        self.assertEqual(shape, [{"toy_a": (2, 0, 2), "toy_b": (2, 0, 2), "toy_m": (2, 0, 2)},
+                                 {"toy_a": (0, 0, 2), "toy_b": (0, 0, 2), "toy_m": (0, 0, 2)},
+                                 {"toy_a": (1, 0, 2), "toy_b": (0, 0, 2), "toy_m": (0, 0, 2)},
+                                 {"toy_a": (0, 1, 1), "toy_b": (0, 0, 2), "toy_m": (0, 0, 2)},
+                                 {"toy_a": (0, 0, 1), "toy_b": (0, 0, 2), "toy_m": (0, 2, 0)},
+                                 {"toy_a": (0, 0, 1), "toy_b": (0, 0, 2), "toy_m": (2, 0, 2)}])
+
+    def test_a_state_older_code_wrote_gets_its_facts(self):
+        """state.sqlite without the facts table (older code wrote it): check reads it and writes nothing (exit 0), the
+        next capture folds the table from the manifests once; facts behind head_seq (older code captured since: a
+        v 1 manifest, no facts written) are folded on at the next open. Either way every manifest states what the
+        same runs state without them, and the ledger is sound."""
+        control, fx = self.fresh(), self.fresh()
+        runs = (lambda f: None, lambda f: f.a_put("c1", [item(1, "changed"), item(2, "가나다라 테스트")]),
+                lambda f: f.remove(f.b, "r2"), lambda f: f.m_put("c2", [item(3, "잡담 메시지"), item(4, "new")]),
+                lambda f: f.a_put("c3", [item(5, "x")]))
+        state = T.raw(fx) / ".state" / "state.sqlite"
+        for i, run in enumerate(runs):
+            for f in (control, fx):
+                run(f)
+            self.assertEqual(capture(control), 0)
+            if i == 1:                      # older code wrote this state: no facts table
+                con = ledger_mod.open_state(state)
+                con.execute("DROP TABLE facts")
+                con.close()
+                before = state.read_bytes()
+                self.assertEqual((cli_main(fx, "replay", check=True), state.read_bytes() == before, h.facts(fx)),
+                                 (0, True, None))
+            if i == 3:                      # older code captures: a v 1 manifest, the facts table left behind
+                commit = ledger_mod.commit
+                with mock.patch.object(ledger_mod, "slim", lambda d, _before: d), \
+                        mock.patch.object(ledger_mod, "commit", lambda r, c, m, s: commit(r, c, {**m, "v": 1}, s)), \
+                        mock.patch.object(ledger_mod, "write_facts"):
+                    self.assertEqual(capture(fx), 0)
+                self.assertEqual((self.written(fx)[0]["v"], h.facts(fx)[1]), (1, i))
+            else:
+                self.assertEqual(capture(fx), 0)
+                self.sound(fx)
+        self.assertEqual(stated(fx), stated(control))
+        self.assertEqual([m["v"] for m in (json.loads(p.read_bytes()) for _s, _r, p in ledger_mod.manifests(T.raw(fx)))],
+                         [2, 2, 2, 1, 2])

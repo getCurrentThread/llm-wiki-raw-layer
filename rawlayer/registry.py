@@ -20,7 +20,7 @@ from typing import Callable, NamedTuple
 from . import conf
 
 CORE_STATUSES = ("ok", "skipped", "suspect", "unstable", "error", "missing")
-CORE_TABLES = ("meta", "heads")
+CORE_TABLES = ("meta", "heads", "facts")
 CORE_CONFIG_KEYS = ("v", "impl", "data_root", "sources")
 _ORIGIN = re.compile(r"^[a-z_]{1,40}$")      # a ledger path segment (ledger.SEG_PATH) and a public word
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,39}$")
