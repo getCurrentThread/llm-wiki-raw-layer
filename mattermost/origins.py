@@ -106,19 +106,22 @@ def _blobs(stored, notes):
         yield "blob", f"mm:blob:{k}", {f: v[f] for f in BLOB_FIELDS}, {}, None
 
 
-def _json_file(path, rows, notes):
-    """The container of users.json or files.json, its rows rows(value); None when the file is not there."""
+def _json_file(path, rows, notes, gone):
+    """The container of users.json or files.json, its rows rows(value); None when the file is not there. A file
+    gone between its read and its stat is status gone without rows: files.json "ok", so its blobs vanish and the
+    run commits nothing (in doubt, nothing is written)."""
+    sid, value = canon.source_id(path.name), None
     try:
         value = json.loads(fsio.read_shared(path))
         if not isinstance(value, dict):
             raise ValueError(path.name)
         asof = fsio.mtime_s(path)
     except FileNotFoundError:
-        return None
+        return None if value is None else {"sid": sid, "status": gone, "asof": None}
     except (OSError, ValueError):
         notes["read_error"] += 1
-        return {"sid": canon.source_id(path.name), "status": "error", "asof": None}
-    return {"sid": canon.source_id(path.name), "status": "ok", "asof": asof, "rows": rows(value, notes)}
+        return {"sid": sid, "status": "error", "asof": None}
+    return {"sid": sid, "status": "ok", "asof": asof, "rows": rows(value, notes)}
 
 
 def containers(root, data, notes, patterns=()):
@@ -168,9 +171,9 @@ def containers(root, data, notes, patterns=()):
     for dp, _d, fs in os.walk(posts):
         notes["orphan_file"] += sum(f.endswith(".jsonl") and Path(dp, f).relative_to(posts).as_posix() not in referenced
                                     for f in fs)
-    yield _json_file(root / "users.json", _users, notes) or \
+    yield _json_file(root / "users.json", _users, notes, "missing") or \
         {"sid": canon.source_id("users.json"), "status": "missing", "asof": None}
-    stored = _json_file(root / "files.json", _blobs, notes)
+    stored = _json_file(root / "files.json", _blobs, notes, "ok")
     if stored is not None:              # a config that keeps no files sees no change
         yield stored
 

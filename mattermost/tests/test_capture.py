@@ -4,8 +4,10 @@ leave posts/, and files.json pointer validation. Vanished, move, version order a
 import json
 import shutil
 import unittest
+from pathlib import Path
+from unittest import mock
 
-from rawlayer.capture import canon
+from rawlayer.capture import canon, fsio
 from mattermost import origins as src_matter
 from mattermost.tests.fixtures import Fixture, mm_file, post
 from tests.core.appfix import _force, by_key, capture, invariants, manifests, records, replay_diff, run_rawsearch
@@ -61,6 +63,29 @@ class TestMM(unittest.TestCase):
         self.assertEqual(self.origin()["notes"]["bad_line"], 3)
         self.fx.mm.joinpath("files.json").write_text("{}", encoding="utf-8")   # files.json never shrinks
         self.assertEqual(capture(self.fx), 3)
+
+    def test_a_json_file_gone_after_its_read(self):
+        """files.json gone between its read and its stat stays an ok container without rows, as the old reader left
+        it: its blobs vanish and the run commits nothing (in doubt, nothing is written); users.json is missing."""
+        good = {"post_id": "p1", "sha256": "ab" * 32, "size": 3, "path": "files/f1/f1"}
+        self.fx.mm_write(channels())
+        self.fx.mm.joinpath("files.json").write_text(json.dumps({"f1": good}), encoding="utf-8")
+        self.assertEqual(capture(self.fx), 0)
+        real = fsio.mtime_s
+
+        def stat(path):
+            if Path(path).name in ("files.json", "users.json"):
+                raise FileNotFoundError(2, "gone")
+            return real(path)
+        with mock.patch.object(fsio, "mtime_s", stat):
+            self.assertEqual(capture(self.fx), 3)
+        man = manifests(self.fx)[-1]
+        doc = man["origins"]["mm_archive"]
+        self.assertEqual((doc["status"], doc["notes"], doc["counts"], man["segments"]),
+                         ("suspect", {"vanished": 1}, {"put": 0, "absent": 0}, []))
+        self.assertEqual((doc["containers"][canon.source_id("files.json")],
+                          doc["containers"][canon.source_id("users.json")]), ({"status": "ok"}, {"status": "missing"}))
+        self.assertEqual((invariants(self.fx)[0], replay_diff(self.fx)), ({}, 0))
 
     def test_container_statuses_and_a_file_in_two_channels(self):
         """A file attached in two channels keeps both versions, its head where it was seen last; a channel file
