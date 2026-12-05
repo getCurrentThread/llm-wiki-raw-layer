@@ -9,7 +9,7 @@ from pathlib import Path
 from .. import conf
 from ..search import driver, index
 
-_KEPT = ("mode", "total", "normalized_query", "relaxed", "hybrid", "index", "notes", "error", "message", "rc")
+_KEPT = ("mode", "total", "normalized_query", "relaxed", "index", "notes", "error", "message", "rc")
 
 
 def merge(envs, limit=20, sort="rank", dedup=False, fields=None, max_text=0):

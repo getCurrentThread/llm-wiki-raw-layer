@@ -109,9 +109,8 @@ repeating them.
 | `check` | 0 · 1 errors (including `differing_rows>0`) · 2 config refused. It does not test the ACL or Windows Search. |
 | `tools/bootstrap.py` | 0 ok · 3 needs attention (`doctor`: an item under `need attention`; `config`: placeholders left or the config refused; `agents status`: an item not current; `agents uninstall`: an item kept) · 2 refused, nothing written (usage, kakaotalk, a key or value the app refuses, an edit that would make an accepted config refused) · 1 error |
 
-The exit codes of `search`, `embed`, `setup`, `schedule` and `mattermost.fetch --login` are in the docstrings of
-`rawlayer/search/driver.py`, `rawlayer/search/dense.py`, `rawlayer/commands/setup.py`, `rawlayer/schedule.py`
-and `appkit/archive.py`.
+The exit codes of `search`, `setup`, `schedule` and `mattermost.fetch --login` are in the docstrings of
+`rawlayer/search/driver.py`, `rawlayer/commands/setup.py`, `rawlayer/schedule.py` and `appkit/archive.py`.
 
 - **`check <app>` lines:**
   - `config: ok`
@@ -770,49 +769,9 @@ be searched and this runbook found from any folder. It needs no elevation and to
 4. Re-run `install` after `git pull` or a moved checkout: a template change shows as `stale`, a moved one as
    `project_mismatch`.
 
-## 12. Dense retrieval (optional)
+## 12. (removed)
 
-`manage.py embed <app>` builds `<DATA_ROOT>\index\<app>.vec.sqlite` from the app's index with a local embedding model, and
-`search <app> --hybrid` reads it (`rawlayer/search/dense.py`, docstring). The file holds vectors and record keys, no text,
-but the vectors are derived from private text: it stays in `<DATA_ROOT>\index` like the index. Run `embed` only when
-the owner asks. Like `capture --rebuild-index`, `embed --rebuild` needs no approval (rule 10): it rebuilds derived
-data only.
-
-**12.1 Ollama.** `winget install --id Ollama.Ollama -e`, then `ollama pull bge-m3` (the default model;
-`qwen3-embedding:4b` also works, but embeds more slowly). Gate: `Invoke-RestMethod http://127.0.0.1:11434/api/version` answers;
-`Get-NetTCPConnection -LocalPort 11434 -State Listen | Select-Object -ExpandProperty LocalAddress` lists only
-`127.0.0.1` or `::1`; `OLLAMA_HOST` is set neither for the user nor for the machine.
-
-**12.2 sqlite-vec.** From the asg017/sqlite-vec GitHub release v0.1.9, download
-`sqlite-vec-0.1.9-loadable-windows-x86_64.tar.gz` into a new, empty folder under `$env:TEMP`. Compare its
-`Get-FileHash` with the SHA-256 digest that the release page lists for that asset; stop if they differ. Extract
-`vec0.dll` there, then, in an elevated shell, copy it into `C:\Program Files\sqlite-vec\v0.1.9\` (`SQLITE_VEC_DIR` in
-`config/settings.py`; under Program Files only an administrator can replace the DLL that search loads). Gates:
-- `(Get-FileHash 'C:\Program Files\sqlite-vec\v0.1.9\vec0.dll').Hash` equals, ignoring case, what
-  `python -s -B -c "from rawlayer.search import dense; print(dense.VEC_SHA256)"` prints.
-- `icacls 'C:\Program Files\sqlite-vec\v0.1.9\vec0.dll'` grants `BUILTIN\Users` only `(I)(RX)`: write, modify or
-  full control belong only to Administrators, SYSTEM and TrustedInstaller. A folder created from an elevated shell
-  can also grant its creator `(F)` (Program Files' CREATOR OWNER entry); then, elevated, with `$d` that folder:
-  `icacls $d /setowner '*S-1-5-32-544' /T`, `icacls $d /inheritance:d`, `icacls $d /remove:g "*<the creator's SID>"`
-  and `icacls "$d\*" /reset /T`, and check again.
-- `python -s -B -c "from rawlayer.search import dense; print(dense.vec_dll())"` prints that path.
-
-**12.3 Count.** `python -s -B manage.py embed <app> --dry-run --config <CFG>`. Gate: exit 0 and a line with
-`chunks=N pending=N`. Nothing is written.
-
-**12.4 Trial.** `python -s -B manage.py embed <app> --limit 32 --config <CFG>`. Gate: exit 0 with `embedded=32`, and
-`python -s -B manage.py search <app> "<a word the owner names>" --hybrid --json --config <CFG> | ConvertFrom-Json | Select-Object -ExpandProperty hybrid`
-shows `available: True`. Look only at that field: the rows are private text.
-
-**12.5 Full run.** `python -s -B manage.py embed <app> --config <CFG>`. It prints progress lines to stderr; the rate
-depends on the GPU and the model. Gate: exit 0 with `pending=0`, and `src_seq` equal
-to `seq`. An interrupted run, or one that exits 75, resumes where it stopped: run the same command again.
-
-**12.6 Keeping it current.** No scheduled task runs `embed`: run it after captures, when the owner decides.
-`hybrid.stale: true` in a search result (also one of its `notes`): see THE SIDECAR in the docstring of
-`rawlayer/search/dense.py`; a plain `embed <app>` then catches up (a Gmail run that changed only labels sets it too, and the embed then embeds nothing).
-
-**12.7 Measuring.** No measuring tool ships any more (removed 2026-11-14); judge a ranking change on the owner's own queries.
+Dense retrieval (`manage.py embed`, `search --hybrid`) was removed on 2026-12-05. A `<app>.vec.sqlite` or `.vec.lock` left in a data root's `index` folder is unused.
 
 ## 13. The wiki vault (headless ingest)
 

@@ -144,7 +144,7 @@ class GmailSearch(drv.SearchDriver):
                    "places": drv.Group("m.label_id", "id", "labels", "name", "label_id", keep_empty=True)}
     place_flag = "label"
     hits_noun, browse_hint, Filters = "messages", "give a query or --in/--sender/--thread/--since/--until", Filters
-    key_col, container_col, container_src, context_col = "key", "msg_id", "states", "thread_id"
+    container_col, container_src, context_col = "msg_id", "states", "thread_id"
 
     def arguments(self, p):
         p.add_argument("--thread", metavar="ID", help="only the mails of this thread (a hit's thread_id)")

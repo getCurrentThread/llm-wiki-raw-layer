@@ -5,7 +5,7 @@ The owner's private conversations and documents, captured into append-only ledge
 command's `--help` is its documentation. Data lives outside the repository.
 
 - A change is done when `python -s -B manage.py test` and `python -s -B manage.py check` pass.
-- Run `capture`, `collect`, `embed`, `schedule` or an `admin.py` only when the owner asks.
+- Run `capture`, `collect`, `schedule` or an `admin.py` only when the owner asks.
 - Answers hold no private message text, names, contacts or credentials unless the owner asks.
 - `collect` sends private data out of the raw layer (to the wiki vault, whose ingest sends it to an LLM), and
   `collect --prune` deletes: only on an explicit yes. An `admin.py` writes outward (posts, channels, messages):

@@ -2,7 +2,7 @@
 """Feeds an app's raw ledger to the wiki vault (llm.md 13): renders the app's search index as Markdown sources under
 <project>/raw/sources/<app>/, which the vault's headless ingest (claude -p, outside this repository) turns into wiki
 pages. Standard library only; the index is read as `search` reads it, through the driver's chunk hooks
-(SearchDriver.changed_containers and chunk_units: the units dense.py embeds, without deleted, system or empty rows).
+(SearchDriver.changed_containers and chunk_units: each container's units, without deleted, system or empty rows).
 
 An app opts in with AppConfig.wiki = (prefix, layout) in its apps.py; the layout says what the containers of its
 index are, and so what the files are:

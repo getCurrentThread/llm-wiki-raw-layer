@@ -907,9 +907,6 @@ def add_search_arguments(p, modes, sender_help="substring of the sender name (or
     p.add_argument("--literal", action="store_true",
                    help="match the terms as typed: no Korean particle/ending stripping, no verb forms, no relaxing "
                         "a query that matched nothing")
-    p.add_argument("--hybrid", action="store_true",
-                   help="also rank by meaning: fuse the keyword hits with the nearest chunks of the dense sidecar "
-                        "(manage.py embed); hits gain sources/score/context, and without embeddings this is a plain search")
 
 
 def query_text(a):

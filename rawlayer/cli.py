@@ -58,11 +58,6 @@ def collect(app, argv):
     return collect.main([app] + argv)
 
 
-def embed(app, argv):
-    from .search import dense  # noqa: PLC0415
-    return dense.main([app] + argv)
-
-
 def schedule(app, argv):
     from . import schedule  # noqa: PLC0415
     return schedule.main(argv)
@@ -98,9 +93,6 @@ COMMANDS = {
     "collect": Command(collect, "export an app's index as Markdown sources of the wiki vault (owner only; --prune "
                        "deletes source files)", "[--config CFG] [--project DIR] [--include S ...] [--exclude S ...] "
                        "[--since YYYY-MM] [--dry-run] [--prune]", "required", True),
-    "embed": Command(embed, "embed the app's index into its dense sidecar for search --hybrid (local Ollama + "
-                     "sqlite-vec, llm.md 12)", "[--model M] [--dims D] [--url U] [--limit N] [--dry-run] [--rebuild] "
-                     "[--json] [--config CFG]", "required", True),
     "schedule": Command(schedule, "the apps' scheduled tasks (capture as SYSTEM, through schtasks.exe): install | "
                         "status | run | remove", "install [<app>] [--config CFG] [--python EXE] [--dry-run] | status "
                         "[<app>] [--config CFG] | run <app> | remove <app>"),

@@ -462,7 +462,7 @@ class MatterSearch(drv.SearchDriver):
     hits_noun = "posts"
     browse_hint = "give a query, or --in / --team / --sender / --since / --until to browse, or --thread / --list"
     Filters = _Filters
-    key_col, container_col, container_src, chunk_gap_s = "post_id", "channel_id", "ch_src", 1800
+    container_col, container_src = "channel_id", "ch_src"
     context_col = "channel_id"
     # what _ng() tokenises: the text, plus the file names when the text is not made of them
     text_col = ("(t.message || CASE WHEN t.files != '' AND t.body_from != 'files' THEN char(10) || "

@@ -7,7 +7,6 @@ dispatch (mattermost's --thread) through check_args/extra_result. The index and 
 import argparse
 import json
 import re
-import sqlite3
 import sys
 from typing import NamedTuple
 
@@ -17,8 +16,6 @@ from . import fts
 from . import index
 from . import normalize
 from .index import Busy, LedgerDefect, UsageError
-
-WINDOW_TERM_ROWS = 2000              # a term in more rows than this is too common to pair across rows
 
 
 class Filters:
@@ -97,12 +94,9 @@ class SearchDriver:
     list_flag = ""                   # the argparse attr of --list, "" when the source has no list mode
     hits_noun = "messages"           # "--before/--after page through <noun> (--mode hits) only"
     browse_hint = ""                 # the usage error when neither a query nor a selector is given
-    # dense retrieval (dense.py); a source without container_col has no embeddings and --hybrid falls back
-    key_col = ""                     # the stable record key column: survives an index rebuild (never id)
-    key_select = ""                  # what filtered_keys() reads for rec_key() when key_col alone does not do
-    container_col = ""               # what a chunk never crosses: the room / channel / page / mail column
+    # the chunk hooks (collect.py renders an app's index through them)
+    container_col = ""               # the room / channel / page / mail column: what chunk_units() takes one of
     container_src = ""               # a table keyed by container_col whose seq marks a label change ('' none)
-    chunk_gap_s = None               # chat: seconds of silence that start a new chunk; documents: None
 
     def __init__(self, spec):
         self.spec = spec             # the module's SourceIndex (open_search/warn_if_stale stamp against it)
@@ -206,15 +200,7 @@ class SearchDriver:
                                                                      *attrs)):
             index.note(f"query and selection filters are not applied to {flag}")
 
-    # ---- the dense retrieval hooks (dense.py)
-    def rec_key(self, r):
-        """A row's stable key (a str) -- what the sidecar stores."""
-        return r[self.key_col]
-
-    def key_where(self, keys):
-        """(sql, params) selecting the rows t with these stable keys."""
-        return f"t.{self.key_col} IN ({','.join('?' * len(keys))})", list(keys)
-
+    # ---- the chunk hooks (collect.py)
     def changed_containers(self, con, seq):
         """Containers with a row folded after ledger seq `seq` (every container for 0), or whose label changed."""
         sql, params = f"SELECT DISTINCT {self.container_col} FROM {self.table} WHERE seq > ?", [seq]
@@ -224,9 +210,9 @@ class SearchDriver:
         return [r[0] for r in con.execute(sql, params)]
 
     def chunk_units(self, con, container):
-        """(label, [(rec_key, ts_s, text, brk)]) of one container in reading order, by one query with a stable
-        tie-break: no deleted, system or empty rows; chat text as "<sender>: <message>"; brk=True (a heading) starts a
-        new chunk."""
+        """(label, [(key, ts_s, text, brk)]) of one container in reading order, by one query with a stable tie-break:
+        no deleted, system or empty rows; key the row's stable record key; chat text as "<sender>: <message>";
+        brk=True for a heading."""
         raise NotImplementedError
 
     # ---- the shared queries
@@ -308,26 +294,6 @@ class SearchDriver:
                 f"SELECT t.* FROM {self.table} t WHERE t.id IN ({','.join('?' * len(part))})", part))
         return [got[i] for i in ids if i in got]
 
-    def rows_by_key(self, con, keys, q, flt):
-        """{rec_key: row} of the rows with these stable keys that pass the filters and q's excluded terms."""
-        frm, where, params = fts.sql_parts(q._replace(fts="", verify=[], weak=[], alt=()), self.table, self.fts_table,
-                                            text_col=self.text_col)
-        keys, out = list(keys), {}
-        for i in range(0, len(keys), 400):
-            kw, kp = self.key_where(keys[i:i + 400])
-            for r in con.execute(f"SELECT t.* FROM {frm} WHERE " + " AND ".join(where + flt.where + [kw]),
-                                 params + flt.params + kp):
-                out[self.rec_key(r)] = r
-        return out
-
-    def filtered_keys(self, con, q, flt, n):
-        """The stable keys of the rows that pass the filters and q's excluded terms, or None when more than n do
-        (only key_select, or else key_col, is read)."""
-        body, params = self.body(q._replace(fts="", verify=[], weak=[], alt=()), flt)
-        sel = self.key_select or f"t.{self.key_col} AS {self.key_col}"
-        keys = [self.rec_key(r) for r in con.execute(f"SELECT {sel} {body} LIMIT ?", params + [n + 1])]
-        return None if len(keys) > n else keys
-
     def hits(self, con, a, q, flt, tz, exact=None):
         """The best --limit rows matching q; with `exact` (the query as typed, before normalization: its rows are
         a subset of q's), the rows matching the typed terms come first."""
@@ -347,80 +313,6 @@ class SearchDriver:
                 h["context"] = self.context(con, r, a.context, a, tz)
             out.append(h)
         return {"mode": "hits", "total": total, "rows": out}
-
-    def window_hits(self, con, a, query, q, flt, data_root):
-        """For a --hybrid query no single row matched: (total, anchors) of the windows -- the dense sidecar's chunks,
-        each a stretch of one container -- whose rows (those passing the filters and q's exclusions) together hold
-        every positive term; the tightest first (fewest rows between the ones holding the terms), then the newest.
-        Each is named by its row holding the most terms (its anchor). None when there is none: no sidecar, an OR,
-        fewer than two terms, or a term in more than WINDOW_TERM_ROWS rows."""
-        from . import dense  # noqa: PLC0415 -- its http/email imports would cost every plain search ~35 ms
-        terms = fts._split_terms(query)
-        pos = [normalize._show("AND", p, t) for op, p, t in terms if op == "AND"]
-        neg = [normalize._show(op, p, t) for op, p, t in terms if op == "NOT"]
-        path = dense.sidecar_path(data_root, self.name)
-        if any(op == "OR" for op, _, _ in terms) or len(pos) < 2 or not self.container_col or not path.exists():
-            return None
-        sets = []
-        for term in pos:
-            qt = self.compile(" ".join([term] + neg))[0]
-            body, params = self.body(qt, flt)
-            keys = {self.rec_key(r) for r in con.execute(f"SELECT t.* {body} LIMIT ?", params + [WINDOW_TERM_ROWS + 1])}
-            if not keys or len(keys) > WINDOW_TERM_ROWS:
-                return None
-            sets.append(keys)
-        try:
-            side = index.open_ro(path)
-            try:
-                chunks = None
-                for keys in sets:
-                    got = set()
-                    for part in dense._parts(keys):
-                        got.update(r[0] for r in side.execute(
-                            f"SELECT chunk_id FROM chunk_rec WHERE rec_key IN ({dense._in(len(part))})", part))
-                    chunks = got if chunks is None else chunks & got
-                    if not chunks:
-                        return None
-                members, newest = {}, {}
-                for part in dense._parts(chunks):
-                    for cid, key in side.execute(f"SELECT chunk_id, rec_key FROM chunk_rec WHERE chunk_id IN "
-                                                 f"({dense._in(len(part))}) ORDER BY chunk_id, ord", part):
-                        members.setdefault(cid, []).append(key)
-                    newest.update(side.execute(f"SELECT id, ts_hi FROM chunks WHERE id IN ({dense._in(len(part))})",
-                                               part))
-            finally:
-                side.close()
-        except (sqlite3.Error, OSError):
-            return None
-        rows = self.rows_by_key(con, {k for ks in members.values() for k in ks}, q, flt)
-        found, seen = [], set()
-        for cid, keys in members.items():
-            keys = [k for k in keys if k in rows]
-            held = [{i for i, s in enumerate(sets) if k in s} for k in keys]
-            if set().union(*held) != set(range(len(sets))):
-                continue                    # a row holding a term is filtered out or excluded
-            # the fewest rows that hold every term between them (two pointers over the reading order)
-            span, need, have, lo = len(keys), len(sets), {}, 0
-            for hi, h in enumerate(held):
-                for i in h:
-                    have[i] = have.get(i, 0) + 1
-                while len(have) == need:
-                    span = min(span, hi - lo + 1)
-                    for i in held[lo]:
-                        have[i] -= 1
-                        if not have[i]:
-                            del have[i]
-                    lo += 1
-            hit_keys = frozenset(k for k, h in zip(keys, held) if h)
-            if hit_keys in seen:            # overlapping chunks: the same rows hold the terms
-                continue
-            seen.add(hit_keys)
-            anchor = max(range(len(keys)), key=lambda n: (len(held[n]), -n))
-            found.append((span, -newest.get(cid, 0), cid, keys, anchor))
-        if not found:
-            return None
-        found.sort()
-        return len(found), [rows[keys[anchor]] for _span, _ts, _cid, keys, anchor in found[:a.limit]]
 
     def browse(self, con, a, q, flt, cursor, tz):
         body, params = self.body(q, flt)
@@ -490,14 +382,9 @@ class SearchDriver:
                 cursor = ("before",) + self.parse_cursor(a.before, "--before", before=True)
             elif a.after:
                 cursor = ("after",) + self.parse_cursor(a.after, "--after", before=False)
-        if a.hybrid and (a.mode != "hits" or query is None or cursor or extra is not None
-                         or (self.list_flag and getattr(a, self.list_flag))):
-            raise UsageError("--hybrid ranks hits: give a query, with --mode hits and no --before/--after")
-        if a.hybrid and a.sort != "rank":
-            raise UsageError("--sort orders keyword hits by date: not with --hybrid, which ranks them")
         q = exact = normalized = None
         made = ()
-        relaxed = window = False
+        relaxed = False
         if query is not None and extra is None:
             q, exact, normalized, made = self.compile(query, a.literal)
         con, meta, fresh = index.open_search(data_root, self.spec)
@@ -522,39 +409,13 @@ class SearchDriver:
                 if a.mode == "hits" and (q is None or cursor):
                     res = self.browse(con, a, q, flt, cursor, tz)
                 elif a.mode == "hits":
-                    res, hy = None, None
-                    if a.hybrid:
-                        from . import dense  # noqa: PLC0415
-                        body, params = self.body(q, flt)
-                        # its keyword list is the windows', or relaxes, as plain hits do
-                        none = not con.execute(f"SELECT 1 {body} LIMIT 1", params).fetchone()
-                        win = self.window_hits(con, a, query, q, flt, data_root) if none and not a.literal else None
-                        lo = self.loosen(normalized or query, a.literal, made) if none and not win else None
-                        if lo:
-                            (q, normalized), exact, relaxed = lo, None, True
-                        res, hy = dense.hybrid(self, con, a, query, q, exact, flt, tz, data_root, fresh, relaxed,
-                                               kw_rows=win[1][:dense.KW_N] if win else None,
-                                               total=win[0] if win else None)
-                        if win and res is not None:
-                            window = True
-                        if res is None:
-                            index.note(f"--hybrid unavailable ({hy['reason']}): keyword hits only")
-                        elif hy["stale"]:
-                            index.note(f"the embeddings are behind the index: what changed since rank by keyword "
-                                        f"only until `manage.py embed {self.name}` runs")
-                    if res is None:
-                        res = self.hits(con, a, q, flt, tz, exact)
-                        lo = self.loosen(normalized or query, a.literal, made) if not res["total"] and not relaxed else None
-                        if lo:
-                            (q, normalized), relaxed = lo, True
-                            res = self.hits(con, a, q, flt, tz)
+                    res = self.hits(con, a, q, flt, tz, exact)
+                    lo = self.loosen(normalized or query, a.literal, made) if not res["total"] else None
+                    if lo:
+                        (q, normalized), relaxed = lo, True
+                        res = self.hits(con, a, q, flt, tz)
                     if relaxed:
                         index.note("no row matched every term, so these rows match any of them (relaxed)")
-                    if window:
-                        index.note("no row held every term, so the keyword list is the rows of stretches of one "
-                                    "conversation or page that hold them all between them (window)")
-                    if hy is not None:
-                        res["hybrid"] = hy
                 else:
                     res = self.aggregate(con, a, q, flt, tz)
             shown = len(res["rows"])
@@ -571,8 +432,9 @@ class SearchDriver:
                 index.note(f"{folded} row(s) with the text of an earlier row were folded into it (also)")
             if a.fields and a.fields != "all":
                 keep_fields(res["rows"], {f.strip() for f in a.fields.split(",")})
+            # "window" is always false now: kept so that the envelope keeps its keys
             env = {"source": self.name, "mode": res["mode"], "query": query, "normalized_query": normalized,
-                   "relaxed": relaxed, "window": window, "filters": flt.summary(a), "tz": index.tz_label(tz)}
+                   "relaxed": relaxed, "window": False, "filters": flt.summary(a), "tz": index.tz_label(tz)}
             env.update({k: v for k, v in res.items() if k != "mode"})
             env.update(updated_at=meta.get("updated_at"),
                        index={"seq": fresh["seq"], "ledger_seq": fresh["ledger_seq"], "stale": fresh["stale"]},
@@ -630,7 +492,7 @@ def keep_fields(rows, fields):
             keep_fields(rows[i]["context"], fields)
 
 
-MARKS = ("snippet", "cut", "hit", "root", "sources", "context", "also", "app")      # what a mode adds to a hit row
+MARKS = ("snippet", "cut", "hit", "root", "context", "also", "app")      # what a mode adds to a hit row
 # the container a row shares with what is above it: the envelope of a whole unit, the hit of a context row
 SHARED = ("room", "channel", "team", "guild", "page_title", "page_id", "subject", "thread_id", "project", "session_id")
 ECHO = ("source", "tz", "updated_at")                               # what the caller chose, and the index's build time
@@ -657,14 +519,11 @@ def compact_rows(rows, fields, width, of):
 
 def compact_env(env):
     """The JSON envelope without --fields: no echo of the call (source, tz) and no build time of the index; the
-    rewritten query, the flags, the filters and the notes only when they say something; of "hybrid" whether it ran,
-    why not, and stale when true. Everything else (total, rows, index, page, a mode's own keys) stays."""
+    rewritten query, the flags, the filters and the notes only when they say something. Everything else (total,
+    rows, index, page, a mode's own keys) stays."""
     out = {k: v for k, v in env.items() if k not in ECHO}
     if "filters" in out:
         out["filters"] = {k: v for k, v in out["filters"].items() if v}
-    if "hybrid" in out:
-        out["hybrid"] = {k: v for k, v in out["hybrid"].items()
-                         if k in ("available", "reason") or (k == "stale" and v)}
     return {k: v for k, v in out.items() if v or k not in QUIET}
 
 

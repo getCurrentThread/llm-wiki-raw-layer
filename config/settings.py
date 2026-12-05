@@ -20,8 +20,3 @@ IMPL_NAME = "claude"
 # ACL'd, Search-excluded parent of every data root (SPEC 10.1). Config refuses a data_root outside it. The data
 # roots sit in its raw/ folder, <DATA_PARENT>/raw/<app> (rawlayer/capture/paths.py data_root).
 DATA_PARENT = HOME_DIR / "llm-wiki-data"
-
-# sqlite-vec's loadable extension for search --hybrid (llm.md 12.2): <SQLITE_VEC_DIR>/<version>/vec0.dll. Outside the
-# data parent on purpose: every process of the owner can write there, and only an administrator can change this
-# folder, so the DLL that dense.py checks against its pinned SHA-256 cannot be swapped before it is loaded.
-SQLITE_VEC_DIR = Path(r"C:\Program Files\sqlite-vec")

@@ -271,7 +271,7 @@ class NotionSearch(drv.SearchDriver):
                    "places": drv.Group("t.page_id", "page_id", "pages", "title")}
     place_flag, list_flag = "page", "list_pages"
     hits_noun, browse_hint, Filters = "rows", "give a query or --in/--sender/--since/--until", Filters
-    key_col, container_col, container_src = "key", "page_id", "page_src"
+    container_col, container_src = "page_id", "page_src"
 
     def arguments(self, p):
         p.add_argument("--page-text", metavar="PAGE_ID",

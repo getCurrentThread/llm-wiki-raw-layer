@@ -124,7 +124,7 @@ class ClaudeCodeSearch(drv.SearchDriver):
     sender_help, cursor_form = "substring of the role: user, assistant or prompt", "<ts_ms>.<n>.<row>"
     place_flag, list_flag = "project", "list_sessions"
     hits_noun, browse_hint, Filters = "messages", "give a query or --in/--sender/--since/--until", Filters
-    key_col, container_col, context_col, text_col = "key", "session_id", "session_id", "search_text"
+    container_col, context_col, text_col = "session_id", "session_id", "search_text"
 
     def arguments(self, p):
         p.add_argument("--session", metavar="ID", help="show the whole session, including subagents, in order")

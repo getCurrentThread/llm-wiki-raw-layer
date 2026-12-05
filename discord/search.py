@@ -180,7 +180,7 @@ class DiscordSearch(drv.SearchDriver):
                    "places": drv.Group("t.channel_id", "channel_id", "channels", "label")}
     place_flag, list_flag = "channel", "list_channels"
     hits_noun, browse_hint, Filters = "messages", "give a query or --in/--guild/--sender/--since/--until", Filters
-    key_col, container_col, container_src, chunk_gap_s = "key", "channel_id", "ch_src", 1800
+    container_col, container_src = "channel_id", "ch_src"
     context_col = "channel_id"
 
     def arguments(self, p):

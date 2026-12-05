@@ -23,7 +23,7 @@ from unittest import mock
 
 from rawlayer.capture import fsio
 from rawlayer.commands import search as search_cmd
-from rawlayer.search import dense, driver as drv, fts, index
+from rawlayer.search import driver as drv, fts, index
 from tests.core import appfix as h
 from tests.core import toyfix as T
 from tests.core.toyapp import search as toy
@@ -401,13 +401,12 @@ class TestOutputForms(unittest.TestCase):
         self.assertTrue(all(seen[k] > 20 for k in ("context", "apps", "page", "break")), seen)
 
     def test_help_does_not_ask_for_the_config_manage_py_passes(self):
-        """`manage.py search <app>` and `embed <app>` pass the app's own --config, so their usage lines print it as
+        """`manage.py search <app>` passes the app's own --config, so its usage line prints it as
         optional: read as required, it sent agents looking for a config file outside the checkout. Without one, a
         usage error."""
         p = index.Parser(prog="x")
         index.add_search_arguments(p, ["hits"])
         self.assertIn("[--config CONFIG]", p.format_usage())
-        self.assertIn("[--config CONFIG]", dense._parser().format_usage())
         with self.assertRaises(index.UsageError):
             index.load_data_root(None)
 
@@ -910,7 +909,7 @@ class TestRunCommand(T.ToyCase):
         loses the echo of the call and its empty flags, filters and notes, never total or rows; --fields all prints
         every key of both."""
         hit = {"id": 7, "date": "d", "room": "r", "sender": "", "deleted": False, "reply_count": 0, "text": "short",
-               "snippet": "short", "cursor": "c", "sources": {"kw": 1, "sem": None},
+               "snippet": "short", "cursor": "c",
                "context": [{"id": 6, "date": "d0", "room": "r", "text": "x" * 30, "snippet": "x" * 20, "hit": False},
                            {"id": 7, "date": "d", "room": "other", "text": "", "snippet": "(photo)", "hit": True}]}
         rows = [hit, {"id": 8, "date": "d", "text": "y" * 21, "snippet": "y" * 20, "deleted": True},
@@ -918,7 +917,7 @@ class TestRunCommand(T.ToyCase):
         fields = ("date", "room", "sender", "text", "deleted", "reply_count")
         drv.compact_rows(rows, fields, 20, {"room": "top"})
         self.assertEqual(rows, [
-            {"date": "d", "room": "r", "text": "short", "sources": {"kw": 1, "sem": None},
+            {"date": "d", "room": "r", "text": "short",
              "context": [{"date": "d0", "text": "x" * 30, "snippet": "x" * 20},
                          {"date": "d", "room": "other", "snippet": "(photo)", "hit": True}]},
             {"date": "d", "text": "y" * 21, "snippet": "y" * 20, "deleted": True},
@@ -928,12 +927,12 @@ class TestRunCommand(T.ToyCase):
         self.assertEqual(rows, [{"date": "d", "text": "y" * 30, "cut": True}, {"date": "d", "snippet": "(photo)"}])
         env = {"source": "toy", "mode": "hits", "query": "q", "normalized_query": None, "relaxed": False,
                "window": False, "filters": {"sender": None, "since": 5, "include_deleted": False}, "tz": "+09:00",
-               "total": 0, "rows": [], "hybrid": {"available": True, "model": "m", "stale": False}, "updated_at": "u",
+               "total": 0, "rows": [], "updated_at": "u",
                "index": {"seq": 1, "ledger_seq": 1, "stale": False}, "notes": []}
         self.assertEqual(drv.compact_env(env), {
             "mode": "hits", "query": "q", "filters": {"since": 5}, "total": 0, "rows": [],
-            "hybrid": {"available": True}, "index": {"seq": 1, "ledger_seq": 1, "stale": False}})
-        said = {"relaxed": True, "filters": {"sender": None}, "notes": ["n"], "hybrid": {"available": False, "reason": "r"}}
+            "index": {"seq": 1, "ledger_seq": 1, "stale": False}})
+        said = {"relaxed": True, "filters": {"sender": None}, "notes": ["n"]}
         self.assertEqual(drv.compact_env(said), {k: v for k, v in said.items() if k != "filters"})
         self.index(["회의 안내", "회의 " + "가" * 200])
         rc, out, _err = run_search("search", "toy", "--config", self.fx.config_path, "--json", "회의", "--sort", "oldest")

@@ -7,8 +7,6 @@
   python -s -B manage.py search kakaotalk --config CFG --in 스터디                  (browse: newest page first)
   python -s -B manage.py search kakaotalk --config CFG --in 스터디 --before 1727758980.12345.678
   python -s -B manage.py search kakaotalk --config CFG --list
-  python -s -B manage.py embed kakaotalk --config CFG            # dense sidecar: rooms as containers, 30 min gap
-  python -s -B manage.py search kakaotalk --config CFG 회의 --hybrid
 
 WHAT IS INDEXED (extractor "kakao-4")
 -------------------------------------
@@ -429,8 +427,8 @@ def type_name(t):
 
 
 def rec_key(chat_id, log_id):
-    """The stable record key of a message row -- what hit()["key"] shows and the dense sidecar stores. kakao has
-    no single key column, so the key is this composite string; hit() and SearchDriver.rec_key share it here."""
+    """The stable record key of a message row -- what hit()["key"] shows and chunk_units() yields. kakao has no
+    single key column, so the key is this composite string; hit() and chunk_units() share it here."""
     return f"kakao:{chat_id}:msg:{log_id}"
 
 
@@ -460,33 +458,14 @@ class KakaoSearch(drv.SearchDriver):
     place_flag, list_flag = "room", "list_rooms"
     browse_hint = "give a query, or --in / --sender / --since / --until to browse, or --list"
     Filters = _Filters
-    # dense retrieval (rawlayer/search/dense.py): rooms are the containers (a chunk never leaves its room);
-    # room_src.seq marks a retitle, which re-chunks that room. key_col stays "": the stable key is the composite
-    # string rec_key() builds, so key_select and rec_key/key_where below override the column-based defaults.
-    container_col, container_src, chunk_gap_s = "chat_id", "room_src", 1800
-    context_col, key_select = "chat_id", "t.chat_id, t.log_id"
-
-    def rec_key(self, r):
-        return rec_key(r["chat_id"], r["log_id"])
-
-    def key_where(self, keys):
-        """(sql, params) selecting the rows behind these rec_key strings. Both columns are TEXT, so the parsed
-        groups bind as they are; a key that does not parse (or is not a str) is skipped."""
-        vals = []
-        for key in keys:
-            m = _MSG_KEY.fullmatch(key) if isinstance(key, str) else None
-            if m:
-                vals += [m.group(1), index.clean(m.group(2))]
-        if not vals:
-            return "1=0", []
-        return ("(t.chat_id, t.log_id) IN (VALUES " + ",".join(["(?,?)"] * (len(vals) // 2)) + ")"), vals
+    context_col = "chat_id"
 
     def changed_containers(self, con, seq):
         """Rooms with a change folded after ledger seq `seq` (every room for 0). The kakao table has no seq column
         (rows are updated in place, never re-inserted), so the per-origin fold stands in: ksrc.seq is the ledger seq
         of the last record folded for that key and origin -- a text, deletion or authorship change moves it; a
-        retitle moves room_src.seq; and a renamed author (authors.c_seq, reached through kakao_author) re-chunks
-        every room that author wrote in, because the chunk texts carry the sender name."""
+        retitle moves room_src.seq; and a renamed author (authors.c_seq, reached through kakao_author) changes
+        every room that author wrote in, because the unit texts carry the sender name."""
         sql = ("SELECT DISTINCT k.chat_id FROM ksrc s JOIN kakao k ON k.id = s.mid WHERE s.seq > ?"
                " UNION SELECT chat_id FROM room_src WHERE seq > ?"
                " UNION SELECT DISTINCT chat_id FROM kakao WHERE author_id IN"
@@ -494,7 +473,7 @@ class KakaoSearch(drv.SearchDriver):
         return [r[0] for r in con.execute(sql, (seq, seq, seq))]
 
     def chunk_units(self, con, container):
-        """One room's live messages as chat units (dense.pack joins them into chunks): not deleted, with text,
+        """One room's live messages as chat units (collect.py renders them): not deleted, with text,
         and not a system (type 0) or join/leave feed (type 52) row -- the other content types are already empty
         of text, and a NULL type is kept (unknown, not known-system). Browse order (ts, log_no, id) with the
         row id as the stable tie-break; the label is the room's current title ('' when untitled)."""
