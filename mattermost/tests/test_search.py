@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """mattermost on rawlayer/core/search.py, on a real capture ledger (two rounds: an edit, a deleted reply, a rename, a
-moved channel file): incremental index == full rebuild, hidden and kept text, hit fields, collect through the registry's
-old-shape view, and the fold of a purge on hand-made records."""
+moved channel file): incremental index == full rebuild, hidden and kept text, hit fields, collect on the registered
+APP, and the fold of a purge on hand-made records."""
 import json
 import random
 import shutil
@@ -13,7 +13,7 @@ from unittest import mock
 from rawlayer import collect, registry
 from rawlayer.capture import fsio
 from rawlayer.core import search as s
-from rawlayer.search import fts, index
+from rawlayer.search import fts
 from mattermost.search import APP
 from mattermost.tests.fixtures import TEST_PARENT, Fixture, post
 from tests.core import appfix as h
@@ -108,13 +108,13 @@ class TestSearch(unittest.TestCase):
                          ("mm:post:p5", "cb", "공지 이전", "bravo", "2024-10-07 15:00", f"{ms(7, 15)}.p5"))
         self.assertEqual(search(self.cfg, "배포 답글", "--include-deleted")["rows"][0]["root_id"], "p2")
 
-    def test_collect_reads_the_old_shape(self):
-        """collect's path (rawlayer/commands/collect.py) on the registry's view of APP: open, stamp check, export."""
-        drv = registry.search_modules()["mattermost"].DRIVER
-        con, _meta, fresh = index.open_search(self.fx.data_root, drv.spec)
+    def test_collect_reads_the_app(self):
+        """collect's path (rawlayer/commands/collect.py) on the registered APP: open, stamp check, export."""
+        app = s.complete(registry.search_modules()["mattermost"].APP)
+        con, _meta, fresh = s.open_search(self.fx.data_root, app)
         self.addCleanup(con.close)
-        self.assertEqual(sorted(drv.changed_containers(con, 0)), ["ca", "cb"])
-        rep = collect.export("mattermost", "chat", drv, con, self.fx.base / "vault", dry_run=True)
+        self.assertEqual(sorted(app["changed"](con, 0)), ["ca", "cb"])
+        rep = collect.export("mattermost", "chat", app, con, self.fx.base / "vault", dry_run=True)
         self.assertEqual((rep["files"], rep["written"], fresh["stale"]), (2, 2, False))
 
 

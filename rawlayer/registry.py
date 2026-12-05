@@ -138,16 +138,6 @@ def _optional(module):
         raise
 
 
-def _search(name):
-    """The app's search module, or None; one on rawlayer/core/search.py (it holds APP) in the old shape (SPEC, DRIVER)
-    that the contract check, check and collect read. Coexistence: goes when they read APP, with the last app's move."""
-    mod = _optional(name + ".search")
-    if mod is None or not hasattr(mod, "APP"):
-        return mod
-    from .core import search  # noqa: PLC0415 -- the core imports the registry
-    return search.old_driver(mod.APP)
-
-
 def _archive_inputs(prefix):
     """The inputs of an app whose origins.py has no resolve(): none, or the archive `<prefix>_archive`, the config's
     "sources" path."""
@@ -180,7 +170,7 @@ def load_app(app):
         origins=tuple(cls() for cls in origins.ORIGINS),
         inputs=origins if hasattr(origins, "resolve") else _archive_inputs(app.archive),
         words=tuple(getattr(origins, "WORDS", ())), patterns=tuple(getattr(origins, "PATTERNS", ())),
-        search=_search(name))
+        search=_optional(name + ".search"))
 
 
 def load(names):
@@ -214,7 +204,7 @@ def load(names):
 
 
 def _check(reg, Origin):
-    """The app contract: what the ledger, Config and the search driver rely on."""
+    """The app contract: what the ledger, Config and the search core rely on."""
     labels = [a.label for a in reg.apps]
     if len(set(labels)) != len(labels):
         raise RegistryError("app labels must be unique")
@@ -235,8 +225,10 @@ def _check(reg, Origin):
     if len(set(keys)) != len(keys) or set(keys) & set(CORE_CONFIG_KEYS):
         raise RegistryError("option key")
     for a in reg.apps:
-        if a.search is not None and getattr(getattr(a.search, "SPEC", None), "name", None) != a.label:
-            raise RegistryError(f"{a.label}: search.SPEC.name must be the app label")
+        if a.search is not None:
+            from .core import search  # noqa: PLC0415 -- the core imports the registry
+            if why := search.contract(getattr(a.search, "APP", None), a.label):
+                raise RegistryError(f"{a.label}: search.APP {why}")
     if not all(isinstance(w, str) and _NAME.fullmatch(w) for w in reg.words):
         raise RegistryError("vocabulary word shape")
 

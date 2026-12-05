@@ -1,13 +1,12 @@
 """notion on rawlayer/core/search.py: incremental == rebuild through edits, reordering, trash and restore, and a renamed
-user; the title column of the FTS table, --context in page order and --page-text through driver.main; collect through
-the registry's old-shape view."""
+user; the title column of the FTS table, --context in page order and --page-text through the core's main; collect on
+the registered APP."""
 import json
 import sqlite3
 import unittest
 from contextlib import closing
 from rawlayer import collect, registry
 from rawlayer.core import search as s
-from rawlayer.search import index
 from notion.search import APP
 from .fixtures import Fixture, BID, PID, UID, OTHER, page, block
 from tests.core import appfix as h
@@ -65,11 +64,11 @@ class SearchTests(unittest.TestCase):
                          ("page-text", ["Synthetic page"], ["page", "block", "block"]))
         self.assertEqual(self.query("deployment", "--in", PID)["total"], 1)
 
-    def test_collect_reads_the_old_shape(self):
-        """collect's path (rawlayer/commands/collect.py) on the registry's view of APP: open, stamp check, export."""
-        drv = registry.search_modules()["notion"].DRIVER
-        con, _meta, fresh = index.open_search(self.fx.data_root, drv.spec)
+    def test_collect_reads_the_app(self):
+        """collect's path (rawlayer/commands/collect.py) on the registered APP: open, stamp check, export."""
+        app = s.complete(registry.search_modules()["notion"].APP)
+        con, _meta, fresh = s.open_search(self.fx.data_root, app)
         self.addCleanup(con.close)
-        self.assertEqual(drv.changed_containers(con, 0), [PID])
-        rep = collect.export("notion", "page", drv, con, self.fx.base / "vault", dry_run=True)
+        self.assertEqual(app["changed"](con, 0), [PID])
+        rep = collect.export("notion", "page", app, con, self.fx.base / "vault", dry_run=True)
         self.assertEqual((rep["files"], rep["written"], fresh["stale"]), (1, 1, False))

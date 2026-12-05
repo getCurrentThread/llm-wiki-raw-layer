@@ -18,7 +18,7 @@ from .. import registry
 from ..capture import fsio, paths, publicout
 from ..capture import run as capture_run
 from ..capture.publicout import lit
-from ..search import index
+from ..core import search as s
 from ..registry import default_config
 
 
@@ -27,7 +27,7 @@ def main(argv=None):
     [--prune] (the dispatcher has selected the app)."""
     if capture_run.is_system():     # a task registered with the pre-capture arguments (`collect <app> --config ...`)
         publicout.say(lit("collect refused: running as LocalSystem; run it as the owner's account (llm.md 13)"))
-        return index.EXIT_USAGE
+        return s.EXIT_USAGE
     ap = argparse.ArgumentParser(prog="manage.py collect", description=C.__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("app")
@@ -41,36 +41,41 @@ def main(argv=None):
     ap.add_argument("--prune", action="store_true",
                     help="delete the orphaned source files (their wiki pages stay, citing a missing source)")
     a = ap.parse_args(argv)
-    index.setup_stdio()
+    s.setup_stdio()
     try:
         app = registry.app(a.app)
         if app is None or app.wiki is None:
             raise C.Refused(f"{a.app} declares no wiki export (its wiki in config/apps.py)")
         prefix, kind = app.wiki
-        drv = getattr(registry.search_modules().get(a.app), "DRIVER", None)
-        if not hasattr(drv, "chunk_units"):
+        search = getattr(registry.search_modules().get(a.app), "APP", None)
+        if "chunk_units" not in (search or {}):     # the message predates APP: collect prints what it printed
             raise C.Refused(f"{a.app} has no search driver that chunks its index (search.DRIVER.chunk_units)")
+        search = s.complete(search)
         config = a.config or default_config(a.app)
-        data_root = index.load_data_root(config)
+        data_root = s.load_data_root(config)
         cfg = fsio.read_json(config)
         project, include, exclude, since = C.settings(cfg, prefix, a.project, a.include, a.exclude, a.since)
         root = C.target(project, paths.DATA_PARENT, f"{prefix}_wiki_project" if prefix else "--project")
-        con, _meta, fresh = index.open_search(data_root, drv.spec)
+        con, _meta, fresh = s.open_search(data_root, search)
         try:
-            index.warn_if_stale(drv.spec, fresh)
-            rep = C.export(a.app, kind, drv, con, root, include=include, since=since, dry_run=a.dry_run,
+            if note := s.stale_note(search, fresh):
+                print("# note: " + note, file=sys.stderr)
+            rep = C.export(a.app, kind, search, con, root, include=include, since=since, dry_run=a.dry_run,
                            prune=a.prune, exclude=exclude, stale=fresh["stale"])
         finally:
             con.close()
-    except (C.Refused, index.UsageError, registry.RegistryError) as e:
+    except (C.Refused, registry.RegistryError) as e:
         print(f"collect: {e}", file=sys.stderr)
-        return index.EXIT_USAGE
-    except index.Busy:
-        print("collect: the index is busy (being rebuilt); run again later", file=sys.stderr)
-        return index.EXIT_BUSY
+        return s.EXIT_USAGE
+    except s.Fail as e:                 # the config or the index refused (usage), or an index write held it (busy)
+        if e.args[0] == "busy":
+            print("collect: the index is busy (being rebuilt); run again later", file=sys.stderr)
+            return s.EXIT_BUSY
+        print(f"collect: {e.args[1]}", file=sys.stderr)
+        return e.args[2]
     except Exception as e:  # noqa: BLE001 -- the type only: a message can carry a path holding a label
         print(f"collect: error {type(e).__name__}", file=sys.stderr)
-        return index.EXIT_ERR
+        return s.EXIT_ERR
     print(f"collect: {a.app}{' dry-run' if a.dry_run else ''} " + " ".join(f"{k}={v}" for k, v in rep.items()))
-    return index.EXIT_OK
+    return s.EXIT_OK
 

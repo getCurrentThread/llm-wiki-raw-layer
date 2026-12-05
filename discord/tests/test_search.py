@@ -1,12 +1,11 @@
 """discord on rawlayer/core/search.py: incremental == rebuild through edits and a renamed channel and user, --thread
-and --in by id through driver.main, and collect through the registry's old-shape view."""
+and --in by id through the core's main, and collect on the registered APP."""
 import json
 import sqlite3
 import unittest
 from contextlib import closing
 from rawlayer import collect, registry
 from rawlayer.core import search as s
-from rawlayer.search import index
 from discord.search import APP
 from .fixtures import Fixture, CID, MID, UID, message
 from tests.core import appfix as h
@@ -59,11 +58,11 @@ class SearchTests(unittest.TestCase):
                 self.assertEqual(self.query("deployment", *args)["total"], 1)
         self.assertEqual(self.query("deployment", "--in", "nosuch")["total"], 0)
 
-    def test_collect_reads_the_old_shape(self):
-        """collect's path (rawlayer/commands/collect.py) on the registry's view of APP: open, stamp check, export."""
-        drv = registry.search_modules()["discord"].DRIVER
-        con, _meta, fresh = index.open_search(self.fx.data_root, drv.spec)
+    def test_collect_reads_the_app(self):
+        """collect's path (rawlayer/commands/collect.py) on the registered APP: open, stamp check, export."""
+        app = s.complete(registry.search_modules()["discord"].APP)
+        con, _meta, fresh = s.open_search(self.fx.data_root, app)
         self.addCleanup(con.close)
-        self.assertEqual(drv.changed_containers(con, 0), [CID])
-        rep = collect.export("discord", "chat", drv, con, self.fx.base / "vault", dry_run=True)
+        self.assertEqual(app["changed"](con, 0), [CID])
+        rep = collect.export("discord", "chat", app, con, self.fx.base / "vault", dry_run=True)
         self.assertEqual((rep["files"], rep["written"], fresh["stale"]), (1, 1, False))

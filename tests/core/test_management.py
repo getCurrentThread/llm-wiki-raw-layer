@@ -18,7 +18,7 @@ from rawlayer.commands import capture
 from rawlayer.commands import check as check_command
 from rawlayer.commands import search as search_command
 from rawlayer.capture import run as capture_run
-from rawlayer.search import index
+from rawlayer.core import search as s
 from tests.core import toyfix as T
 from tests.core.projectfix import Project, app_files
 
@@ -133,8 +133,8 @@ class TestOwnership(T.ToyCase):
                         rc = capture_run.main(command, str(self.fx.config_path), check=True)
                     self.assertEqual(rc, 2)
                     self.assertIn("refused", out.getvalue())            # the public refusal; its reason is not printed
-            with self.assertRaisesRegex(index.UsageError, "belongs to another app"):
-                index.load_data_root(self.fx.config_path)
+            with self.assertRaisesRegex(s.Fail, "belongs to another app"):
+                s.load_data_root(self.fx.config_path)
         self.assertEqual(T.names(raw / "manifests"), before)
         self.assertEqual(T.cli_main(self.fx, "replay", check=True), 0)             # the app's own ledger goes through
 

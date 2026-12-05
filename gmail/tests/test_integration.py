@@ -9,7 +9,6 @@ from unittest.mock import patch
 from rawlayer import collect, registry
 from rawlayer.capture.config import Config
 from rawlayer.core import search as s
-from rawlayer.search import index
 from config.apps import APPS
 from gmail.fetch import sync
 from gmail.search import APP
@@ -64,11 +63,11 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.query("--thread", THREAD)["total"], 2)
         for bad in (["--thread", "xyz"], ["--list"]):
             self.assertEqual(h.run_rawsearch(["gmail", "--config", self.fx.config_path, *bad])[0], 2)
-        drv = registry.search_modules()["gmail"].DRIVER
-        con, _meta, fresh = index.open_search(self.fx.data_root, drv.spec)
+        app = s.complete(registry.search_modules()["gmail"].APP)
+        con, _meta, fresh = s.open_search(self.fx.data_root, app)
         self.addCleanup(con.close)
-        self.assertEqual(sorted(drv.changed_containers(con, 0)), [MID, OTHER])
-        rep = collect.export("gmail", "mail", drv, con, self.fx.base / "vault", dry_run=True)
+        self.assertEqual(sorted(app["changed"](con, 0)), [MID, OTHER])
+        rep = collect.export("gmail", "mail", app, con, self.fx.base / "vault", dry_run=True)
         self.assertEqual((rep["files"], rep["written"], fresh["stale"]), (1, 1, False))
 
     def test_schedule_credential_checks(self):

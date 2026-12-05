@@ -1,13 +1,13 @@
 """claudecode on rawlayer/core/search.py: incremental == rebuild over random rounds, browsing pages through every row
-once, the erasure path, a whole session with its subagents, the index step and collect through driver.main and the
-registry's old-shape view."""
+once, the erasure path, a whole session with its subagents, the index step through the core's main and collect on the
+registered APP."""
 import json
 import sqlite3
 import unittest
 from contextlib import closing
 from rawlayer import collect, registry
 from rawlayer.core import search as s
-from rawlayer.search import fts, index
+from rawlayer.search import fts
 from claudecode.search import APP
 from .fixtures import Fixture, CID, MID, row
 from tests.core import appfix as h
@@ -144,7 +144,7 @@ class SearchTests(unittest.TestCase):
                          [f"cc:msg:{CID}:{MID}", f"cc:msg:{agent}:agent-reply", f"cc:msg:{CID}:reply"])
 
     def test_index_step_runs_on_the_core(self):
-        """capture's index step (driver.main ["index", ...]) is served by the core: the line of counts, then current."""
+        """capture's index step (the core's main(["index", ...])): the line of counts, then current."""
         s.update(self.fx.data_root, APP, rebuild=True)
         self.fx.write({CID: [[row(), row("second", n=1)]]})
         self.assertEqual(h.capture(self.fx), 0)
@@ -156,11 +156,11 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertRegex(out, r"^claudecode: current seq=2 ledger_seq=2 manifests=0 records=0 seconds=[0-9.]+\n$")
 
-    def test_collect_reads_the_old_shape(self):
-        """collect's path (rawlayer/commands/collect.py) on the registry's view of APP: open, stamp check, export."""
-        drv = registry.search_modules()["claudecode"].DRIVER
-        con, _meta, fresh = index.open_search(self.fx.data_root, drv.spec)
+    def test_collect_reads_the_app(self):
+        """collect's path (rawlayer/commands/collect.py) on the registered APP: open, stamp check, export."""
+        app = s.complete(registry.search_modules()["claudecode"].APP)
+        con, _meta, fresh = s.open_search(self.fx.data_root, app)
         self.addCleanup(con.close)
-        self.assertEqual(drv.changed_containers(con, 0), ["session-one"])
-        rep = collect.export("claudecode", "chat", drv, con, self.fx.base / "vault", dry_run=True)
+        self.assertEqual(app["changed"](con, 0), ["session-one"])
+        rep = collect.export("claudecode", "chat", app, con, self.fx.base / "vault", dry_run=True)
         self.assertEqual((rep["files"], rep["written"], fresh["stale"]), (1, 1, False))

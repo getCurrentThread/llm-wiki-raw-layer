@@ -10,10 +10,9 @@ from unittest import mock
 
 from rawlayer.commands import capture
 from rawlayer.capture import paths
-from rawlayer.search import index
+from rawlayer.core import search as s
 from tests.core import toyfix as T
 from tests.core.toyapp import search as toy
-from tests.core.toyapp2 import search as toy2
 
 
 class TestCaptureSteps(unittest.TestCase):
@@ -64,9 +63,8 @@ class TestCaptureSteps(unittest.TestCase):
 
 
 class TestIndexAfterSkipped(T.ToyCase):
-    """capture commits and THEN returns 75 when a container could not be read: every index still reaches the ledger,
-    and the real capture step (not a stub) takes the task's arguments."""
-    APPS = (T.TOY, T.TOY2)
+    """capture commits and THEN returns 75 when a container could not be read: the index still reaches the ledger, and
+    the real capture step (not a stub) takes the task's arguments."""
 
     def task(self):
         real = capture.one
@@ -82,15 +80,15 @@ class TestIndexAfterSkipped(T.ToyCase):
             return capture.main(["toy", "--config", str(self.fx.config_path)])
 
     def heads(self):
-        def head(spec):
-            with contextlib.closing(index.open_ro(index.index_path(self.fx.data_root, spec))) as con:
-                return int(dict(con.execute("SELECT k, v FROM meta").fetchall())["head_seq"])
-        return len(index.LedgerView(self.fx.data_root).manifests()), {s.name: head(s) for s in (toy.SPEC, toy2.SPEC)}
+        """(manifests in the ledger, the index's head seq)."""
+        with contextlib.closing(s.open_ro(s.index_path(self.fx.data_root, toy.APP))) as con:
+            head = s.head_of(s.read_meta(con))
+        return len(s.manifests(self.fx.data_root / "raw")[0]), head
 
-    def test_a_committing_75_still_updates_every_index(self):
+    def test_a_committing_75_still_updates_the_index(self):
         self.fx.a_put("c9", [{"fail": "io"}])
         self.assertEqual(self.task(), 75)
-        self.assertEqual(self.heads(), (1, {"toy": 1, "toy2": 1}))
+        self.assertEqual(self.heads(), (1, 1))
         self.fx.a_put("c2", [T.item(3, "API 키 발급"), T.item(30, "later")])          # new rows for run 2
         self.assertEqual(self.task(), 75)
-        self.assertEqual(self.heads(), (2, {"toy": 2, "toy2": 2}))
+        self.assertEqual(self.heads(), (2, 2))

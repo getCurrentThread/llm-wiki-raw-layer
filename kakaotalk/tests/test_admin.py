@@ -252,7 +252,7 @@ class TestRoomsAndPaths(unittest.TestCase):
                 con.executescript("CREATE TABLE rooms(chat_id TEXT PRIMARY KEY, title TEXT NOT NULL);"
                                   "INSERT INTO rooms VALUES ('16', '가족 채팅방'), ('17', 'Work Room'), ('18', ''), ('19', '100% Room')")
                 con.close()
-            with mock.patch("rawlayer.search.index.load_data_root", lambda cfg: Path(folder)), \
+            with mock.patch("rawlayer.core.search.load_data_root", lambda cfg: Path(folder)), \
                     mock.patch("rawlayer.registry.default_config", lambda app: "unused-cfg"):
                 yield
 

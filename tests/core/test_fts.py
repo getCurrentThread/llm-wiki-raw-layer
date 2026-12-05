@@ -10,7 +10,8 @@ import string
 import unicodedata
 import unittest
 
-from rawlayer.search import fts, index, normalize
+from rawlayer.core import search as core
+from rawlayer.search import fts, normalize
 from rawlayer.search.fts import QueryError, build_fts_query
 from tests.core import appfix as h
 
@@ -39,7 +40,8 @@ class QueryRegressions(unittest.TestCase):
     def test_title_triggers_keep_the_index_consistent(self):
         con = make_db(["회의 안건", "잡담"], ["회의 안건", "잡담"])
         self.addCleanup(con.close)
-        index.create_triggers(con, "docs", "docs_fts", title=True)
+        for stmt in core.fts_triggers("docs", title=True):
+            con.execute(stmt)
         ng = fts.ng_text("예산 회의")
         con.execute("INSERT INTO docs(message, ng, tng) VALUES(?,?,?)", ("예산 회의", ng, fts.title_ng("예산", ng)))
         con.execute("UPDATE docs SET message='', ng='', tng='' WHERE id=1")

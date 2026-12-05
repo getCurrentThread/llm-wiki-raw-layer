@@ -494,5 +494,3 @@ APP = {
     "browse_hint": "give a query, or --in / --sender / --since / --until to browse, or --list",
     "chunk_units": chunk_units,
 }
-
-SPEC = s.old_driver(APP).SPEC       # coexistence: kakaotalk/admin.py's --room reads SPEC.name; goes with the old engine

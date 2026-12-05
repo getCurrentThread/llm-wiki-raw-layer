@@ -8,6 +8,7 @@ from rawlayer import registry
 from rawlayer.capture.config import InputSet
 from rawlayer.capture.origins import Origin
 from rawlayer.registry import App, Option, RegistryError
+from tests.core.toyapp import search as toy
 
 
 def _origin(name, **attrs):
@@ -58,9 +59,14 @@ class TestRefusals(unittest.TestCase):
             "a wiki prefix twice": lambda: [f("wkb", wiki=("w", "chat")), f("wkc", wiki=("w", "mail"))],
             "a wiki layout": lambda: [f("wkd", wiki=("w", "web"))],
             "an archive key taken": lambda: [f("arc1", archive="ar", inputs=False), f("arc2", archive="ar", inputs=False)],
-            "a search SPEC named otherwise": lambda: [f("srch", search=types.SimpleNamespace(
-                SPEC=types.SimpleNamespace(name="other")))],
-            "a search APP named otherwise": lambda: [f("srapp", search=types.SimpleNamespace(APP={"name": "other"}))],
+            "a search without APP": lambda: [f("srch", search=types.SimpleNamespace())],
+            "a search APP named otherwise": lambda: [f("srapp", search=types.SimpleNamespace(APP=dict(toy.APP, name="other")))],
+            "a search APP without a key": lambda: [f("srkey", search=types.SimpleNamespace(
+                APP={k: v for k, v in dict(toy.APP, name="srkey").items() if k != "hit"}))],
+            "a search APP without an origin": lambda: [f("srorig", search=types.SimpleNamespace(
+                APP={k: v for k, v in dict(toy.APP, name="srorig").items() if k != "origins"}))],
+            "a search hook not callable": lambda: [f("srhook", search=types.SimpleNamespace(
+                APP=dict(toy.APP, name="srhook", fold="fold")))],
             "a vocabulary word's shape": lambda: [f("words", words=["two words"])],
             "one state table, two DDLs": lambda: [f("tab", origins=[_origin("toy_t", state_tables=state[0]),
                                                                     _origin("toy_u", state_tables=state[1])])],

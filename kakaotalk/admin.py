@@ -680,28 +680,27 @@ def resolve_room(fragment):
     import sqlite3
 
     from kakaotalk import search
+    from rawlayer.core import search as core
     from rawlayer.registry import default_config
-    from rawlayer.search import index as search_index
 
     fragment = fragment.strip()
     if not fragment:
         bad("bad_room_fragment")
     try:
-        path = search_index.index_path(search_index.load_data_root(str(default_config("kakaotalk"))),
-                                       search.SPEC)
+        path = core.index_path(core.load_data_root(str(default_config("kakaotalk"))), search.APP)
         if not path.exists():
             bad("index_missing")
-        con = search_index.open_ro(path)
+        con = core.open_ro(path)
         try:
-            sql, params = search_index.like("title", fragment)
+            sql, params = core.like("title", fragment)
             rows = con.execute("SELECT chat_id FROM rooms WHERE title != '' AND " + sql, params).fetchall()
         finally:
             con.close()
     except FetchError:
         raise
     except sqlite3.OperationalError as e:
-        bad("index_busy" if search_index.is_locked(e) else "index_unreadable")
-    except (OSError, ValueError, sqlite3.DatabaseError, search_index.UsageError):
+        bad("index_busy" if core.is_locked(e) else "index_unreadable")
+    except (OSError, ValueError, sqlite3.DatabaseError, core.Fail):
         bad("index_unreadable")
     if not rows:
         bad("room_not_found")

@@ -64,8 +64,8 @@ def schedule(app, argv):
 
 
 def search(app, argv):
-    from .search import driver  # noqa: PLC0415
-    return driver.main(["search", app] + argv)
+    from .core import search  # noqa: PLC0415
+    return search.main(["search", app] + argv)
 
 
 def search_all(argv):

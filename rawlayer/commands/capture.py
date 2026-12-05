@@ -41,12 +41,12 @@ def _lines(name, out, err):
 
 
 def one(name, argv):
-    """A single step of the pipeline, in this process: capture (rawlayer.capture.run) or index (rawlayer.search.driver)."""
+    """A single step of the pipeline, in this process: capture (rawlayer.capture.run) or index (rawlayer.core.search)."""
     if name == "capture":
         from ..capture import run  # noqa: PLC0415
         return run.main("capture", *argv)
-    from ..search import driver  # noqa: PLC0415
-    return driver.main(["index"] + argv)
+    from ..core import search  # noqa: PLC0415
+    return search.main(["index"] + argv)
 
 
 def step(log, name, argv):

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""rawlayer/collect.py and `manage.py collect` on a stand-in driver: closed months packed, the open month held back,
+"""rawlayer/collect.py and `manage.py collect` on stand-in hooks: closed months packed, the open month held back,
 include/exclude, every unit accounted for, orphans kept until --prune (which refuses a stale or empty index) and
 refusals."""
 import contextlib
@@ -10,7 +10,6 @@ import itertools
 import json
 import shutil
 import tempfile
-import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,7 +18,7 @@ from rawlayer import collect as W
 from rawlayer import registry
 from rawlayer.capture import run as capture_run
 from rawlayer.commands import collect as command
-from rawlayer.search import index
+from rawlayer.core import search as s
 from tests.core import appfix as h
 from tests.core import toyfix as T
 
@@ -31,10 +30,9 @@ def ts(*a):
     return int(datetime.datetime(*a, tzinfo=KST).timestamp())
 
 
-def Driver(data):
-    """changed_containers/chunk_units over {container: (label, units)}."""
-    return types.SimpleNamespace(spec=types.SimpleNamespace(name="toy"), changed_containers=lambda con, seq: list(data),
-                                 chunk_units=lambda con, c: data[c])
+def hooks(data):
+    """An APP's changed and chunk_units over {container: (label, units)}."""
+    return {"changed": lambda con, seq: list(data), "chunk_units": lambda con, c: data[c]}
 
 
 CHAT = {
@@ -62,7 +60,7 @@ class Project(unittest.TestCase):
 
 class Export(Project):
     def export(self, data=CHAT, layout="chat", **kw):
-        return W.export("toy", layout, Driver(data), None, self.project, now=NOW, **kw)
+        return W.export("toy", layout, hooks(data), None, self.project, now=NOW, **kw)
 
     def test_chat_files_pack_closed_months_and_hold_the_open_one_and_a_rerun_writes_nothing(self):
         self.assertEqual((self.export(dry_run=True)["written"], (self.project / "raw").exists()), (1, False))
@@ -127,7 +125,7 @@ class Export(Project):
         exactly one file or counted once as held (chat, mail: dated, in the open month), undated (chat, mail: no date,
         never written) or filtered, and held and undated count exactly those (invariant)."""
         CASES = 300
-        tz, labels = W.index.parse_tz(W.TZ), ("team › dev", "team › ops", "Hi / Bot")
+        tz, labels = s.parse_tz(W.TZ), ("team › dev", "team › ops", "Hi / Bot")
         seen = dict.fromkeys(("held", "undated", "filtered", "files", "page undated"), 0)
 
         def check(rng):
@@ -169,7 +167,7 @@ class Export(Project):
 
 
 class Command(Project):
-    """manage.py collect on the toy app's declaration, the index replaced by a stand-in driver."""
+    """manage.py collect on the toy app's declaration, the index replaced by stand-in hooks."""
 
     def setUp(self):
         super().setUp()
@@ -182,9 +180,9 @@ class Command(Project):
         export = W.export
         with registry.use([T.TOY]), contextlib.redirect_stdout(io.StringIO()) as out, \
                 contextlib.redirect_stderr(io.StringIO()) as err, \
-                mock.patch.object(search, "DRIVER", Driver(CHAT), create=True), \
-                mock.patch.object(index, "open_search", return_value=(mock.Mock(), {}, {"stale": stale})), \
-                mock.patch.object(index, "warn_if_stale"), \
+                mock.patch.dict(search.APP, hooks(CHAT)), \
+                mock.patch.object(s, "open_search", return_value=(mock.Mock(), {}, {"stale": stale})), \
+                mock.patch.object(s, "stale_note", return_value=None), \
                 mock.patch.object(W, "export", lambda *a, **kw: export(*a, now=NOW, **kw)), \
                 mock.patch.object(capture_run, "is_system", return_value=False):
             rc = command.main(["toy", "--config", str(self.config), *argv])

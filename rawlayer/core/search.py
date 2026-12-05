@@ -11,7 +11,7 @@ schema_version, tokenizer, extractor_version) and the watermark (head seq, run a
 other stamps, a watermark the ledger no longer has, a manifest that is not a capture or a catch-up of more than
 FULL_REBUILD_RECORDS records rebuild. A rebuild writes <name>.sqlite.new, checks it and swaps it in; a catch-up applies
 one manifest per transaction with its watermark. One writer at a time (<name>.lock). A search opens the index
-read-only. The file, its stamps and its lock are rawlayer/search/index.py's: either engine catches up the other's.
+read-only.
 
 Exit codes: 0 ok (0 hits too) | 2 usage, bad query, missing or outdated index | 75 index lock busy | 1 error (also a
 committed ledger file the index needs that cannot be read). A failure is a line on stderr; with --json also one
@@ -64,7 +64,10 @@ APP, the app contract ([default]; a key without one is required):
   list(con, a, tz, flt)  the --list rows [none: no --list]
   sender_help, hits_noun, browse_hint  --sender's help [of a sender name], the cursor error's noun [messages], the
                        error of a search with no query and no selection
-  chunk_units(con, container)  a container's units for collect (rawlayer/collect.py)"""
+  chunk_units(con, container)  a container's units for collect (rawlayer/collect.py) [none: collect refuses the app]
+
+The registry refuses an app whose APP lacks a required key (origins may stand for origin), names another app, or
+holds a hook that is not callable (contract())."""
 import argparse
 import calendar
 import contextlib
@@ -81,13 +84,11 @@ import unicodedata
 import zlib
 from collections import Counter
 from pathlib import Path
-from types import SimpleNamespace
 
 from .. import registry
-from ..capture import fsio
+from ..capture import fsio, ledger, paths
 from ..cli import wants_json
 from ..search import fts as tx, normalize
-from ..search import index as old_index         # coexistence: load_data_root moves here with the last app
 
 FULL_REBUILD_RECORDS = 200_000                  # a catch-up larger than this rebuilds instead (bulk FTS build)
 MAN_RE = re.compile(r"^([0-9]{8})-([0-9]{13}-[0-9a-f]{4})\.json$")
@@ -97,6 +98,7 @@ CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;
 CREATE TABLE counts(k TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID;
 """
 BUSY = "the index is being updated by another process (lock busy)"
+EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_BUSY = 0, 1, 2, 75
 NOTES = []                                      # the notes of the search that runs: they go into its envelope
 
 
@@ -105,11 +107,11 @@ class Fail(Exception):
 
 
 def usage(msg):
-    return Fail("usage", msg, 2)
+    return Fail("usage", msg, EXIT_USAGE)
 
 
 def defect(msg):
-    return Fail("ledger_defect", "ledger defect: " + msg, 1)
+    return Fail("ledger_defect", "ledger defect: " + msg, EXIT_ERR)
 
 
 def note(msg):
@@ -133,14 +135,56 @@ def complete(app):
     return out
 
 
+REQUIRED = ("name", "schema", "table", "schema_version", "extractor_version", "fold", "finish", "derive", "doc",
+            "sort_cols", "cursor", "context_col", "fields", "groups", "filters", "summary", "hit", "browse_hint")
+HOOKS = ("fold", "finish", "derive", "changed", "state", "hide", "cursor", "neighbours", "check", "filters", "summary",
+         "hit", "context_row", "unit_rows", "list", "chunk_units")
+
+
+def contract(app, label):
+    """What in app breaks the contract above for the app labelled label -> None when nothing does."""
+    if not isinstance(app, dict):
+        return "is missing"
+    missing = [k for k in REQUIRED if k not in app] + ([] if "origin" in app or "origins" in app else ["origin"])
+    if missing:
+        return "lacks " + ", ".join(missing)
+    if app["name"] != label:
+        return "name must be the app label"
+    bad = [k for k in HOOKS if app.get(k) is not None and not callable(app[k])]
+    return "has " + ", ".join(bad) + " not callable" if bad else None
+
+
 # ------------------------------------------------------------------------------------------------ ledger
 
 def load_data_root(config):
-    """data_root of a capture config, refused as rawlayer.search.index.load_data_root refuses it (a usage failure)."""
+    """data_root of a capture config, as a Path; nothing else in it is read. It must be an existing absolute directory
+    inside the protected data parent (capture.paths.DATA_PARENT), <data_root>/index must not lead out of it through a
+    junction (the index holds plaintext), and the ledger must be this app's: else a usage failure."""
+    if not config:
+        raise usage("--config is missing")
     try:
-        return old_index.load_data_root(config)
-    except old_index.UsageError as e:
-        raise usage(str(e)) from None
+        d = fsio.read_json(config)
+    except OSError:
+        raise usage("config file unreadable") from None
+    except ValueError as e:
+        raise usage(f"config file unreadable ({e})") from None
+    dr = d.get("data_root") if isinstance(d, dict) else None
+    root = Path(dr) if isinstance(dr, str) else None
+    if root is None or not root.is_absolute() or not root.is_dir():     # is_absolute() first: Path("") is "."
+        raise usage("config: data_root must be an existing absolute directory")
+    parent = Path(paths.DATA_PARENT).resolve()
+    if not paths.inside(root.resolve(), parent):
+        raise usage("config: data_root is outside the protected data parent")
+    idx = root / "index"
+    if idx.exists(follow_symlinks=False) and not paths.inside(idx.resolve(), parent):
+        raise usage("data_root\\index leads outside the protected data parent")
+    try:                        # one app, one ledger: never index or search another app's data root
+        foreign = ledger.foreign_origins(root / "raw")
+    except (OSError, ledger.LedgerCorrupt):
+        foreign = []            # what cannot be read is the index's to report (a defect)
+    if foreign:
+        raise usage("config: the data root's ledger belongs to another app")
+    return root
 
 
 def manifests(raw):
@@ -230,7 +274,7 @@ def writer_lock(idir, name):
         fsio.lock_fd(fd)
     except OSError:
         os.close(fd)
-        raise Fail("busy", BUSY, 75) from None
+        raise Fail("busy", BUSY, EXIT_BUSY) from None
     try:
         yield
     finally:
@@ -463,14 +507,14 @@ def index(app, argv):
     root, name, rc = load_data_root(a.config), app["name"], 0
     try:
         r = update(root, app, rebuild=a.rebuild)
-        rc = 1 if r["blocked"] == "defect" else 0
+        rc = EXIT_ERR if r["blocked"] == "defect" else EXIT_OK
     except Fail as e:                   # the lock, or a defect inside a segment a rebuild reads
         busy = e.args[0] == "busy"
         r = {"source": name, "action": "busy" if busy else "failed",
              "reason": "another index update holds the lock" if busy else "a committed ledger file cannot be read"}
-        rc = 75 if busy else 1
+        rc = EXIT_BUSY if busy else EXIT_ERR
     except Exception as e:  # noqa: BLE001
-        r, rc = {"source": name, "action": "failed", "reason": f"error {type(e).__name__}: {e}"}, 1
+        r, rc = {"source": name, "action": "failed", "reason": f"error {type(e).__name__}: {e}"}, EXIT_ERR
         print(f"search: {name}: error {type(e).__name__}: {e}", file=sys.stderr)
     if a.json:
         print(dumps({name: r}))
@@ -488,17 +532,32 @@ def index(app, argv):
 
 
 def main(argv):
-    """The selected app's ["index", ...] or ["search", <name>, ...]: what rawlayer.search.driver.main hands over."""
-    (mod,) = registry.search_modules().values()
-    return run(mod.APP, argv)
+    """The selected app's ["index", ...] (capture's index step) or ["search", <name>, ...] (manage.py search) -> the
+    exit code. An app without a search.py has no index: its index step says so and passes."""
+    mods = list(registry.search_modules().values())
+    if mods:
+        (mod,) = mods                   # one app per process
+        return run(mod.APP, argv)
+    if argv[0] == "index":
+        print("{}" if wants_json(argv) else "index: the app has no search source")
+        return EXIT_OK
+    print(f"search: {argv[1]} has no search index", file=sys.stderr)
+    if wants_json(argv):
+        print(dumps({"error": "usage", "message": f"{argv[1]} has no search index", "rc": EXIT_USAGE}))
+    return EXIT_USAGE
+
+
+def setup_stdio():
+    """UTF-8 console streams (a Windows console defaults to cp949 here): a command calls it, never an import."""
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(AttributeError, ValueError, OSError):
+            stream.reconfigure(encoding="utf-8", errors="replace")
 
 
 def run(app, argv):
     """index(app, argv[1:]) or search(app, argv[2:]) -> the exit code; a failure is a line on stderr and, with --json,
     an error object on stdout (stdout always parses)."""
-    for stream in (sys.stdout, sys.stderr):     # a Windows console defaults to cp949 here
-        with contextlib.suppress(AttributeError, ValueError, OSError):
-            stream.reconfigure(encoding="utf-8", errors="replace")
+    setup_stdio()
     NOTES.clear()
     app = complete(app)
 
@@ -510,15 +569,16 @@ def run(app, argv):
     try:
         return index(app, argv[1:]) if argv[0] == "index" else search(app, argv[2:])
     except SystemExit as e:             # --help
-        return e.code if isinstance(e.code, int) else 2
+        return e.code if isinstance(e.code, int) else EXIT_USAGE
     except Fail as e:
         return fail(*e.args)
     except KeyboardInterrupt:
         return 130
     except Exception as e:  # noqa: BLE001
         if is_locked(e):                # a query statement waited out an index write
-            return fail("busy", BUSY, 75)
-        return fail("error", f"error {type(e).__name__}: {e}", 1, f"error {type(e).__name__}")    # stdout: no data
+            return fail("busy", BUSY, EXIT_BUSY)
+        # the exception's text may quote data: stdout names its type only
+        return fail("error", f"error {type(e).__name__}: {e}", EXIT_ERR, f"error {type(e).__name__}")
 
 
 # ------------------------------------------------------------------------------------------------ reading
@@ -548,7 +608,7 @@ def open_search(root, app):
     except sqlite3.DatabaseError as e:      # also a hot journal left by an index run that died
         con.close()
         if is_locked(e):
-            raise Fail("busy", BUSY, 75) from None
+            raise Fail("busy", BUSY, EXIT_BUSY) from None
         raise usage(f"the {name} index cannot be read (damaged, or left mid-update by an index run that died) -- "
                     f"{hint} --rebuild-index if that does not help") from None
     if any(meta.get(k) != v for k, v in stamp(app).items()):
@@ -561,6 +621,16 @@ def open_search(root, app):
     head = head_of(meta)
     stale = head is None or head != top or not watermark_ok(refs, meta, sha=False)
     return con, meta, {"seq": head, "ledger_seq": top, "stale": stale}
+
+
+def stale_note(app, fresh):
+    """The note of a search (or a collect) on an index that is not at the ledger's head; None when it is."""
+    if not fresh["stale"]:
+        return None
+    seq, led = fresh["seq"], fresh["ledger_seq"]
+    return (f"the {app['name']} index {'is behind' if seq is not None and seq < led else 'does not match'} the ledger "
+            f"(index seq {seq}, ledger seq {led}): the newest captures may be missing or misstated here -- say so; "
+            f"capture runs only when the owner asks")
 
 
 # ------------------------------------------------------------------------------------------------ time
@@ -938,6 +1008,12 @@ def browse(con, app, a, q, flt, cursor, tz):
     return {"mode": "browse", "total": total, "rows": out, "page": page}
 
 
+def clip_buckets(rows, limit):
+    """The newest limit rows of an ascending series (limit 0: all) -> (kept, how many older ones were dropped)."""
+    cut = len(rows) - limit if 0 < limit < len(rows) else 0
+    return rows[cut:], cut
+
+
 def aggregate(con, app, a, q, flt, tz):
     """--mode count, timeline (per month) or a group mode (per group, most first)."""
     sql, params = body(app, q, flt)
@@ -946,9 +1022,9 @@ def aggregate(con, app, a, q, flt, tz):
     if a.mode == "timeline":    # one pass: rows without a date fall in the NULL bucket, counted in the total only
         rows = con.execute(f"SELECT CASE WHEN t.ts > 0 THEN strftime('%Y-%m', t.ts + {tz}, 'unixepoch') END AS bucket, "
                            f"count(*) AS n {sql} GROUP BY bucket ORDER BY bucket", params).fetchall()
-        kept = [{"bucket": r["bucket"], "n": r["n"]} for r in rows if r["bucket"] is not None]
-        cut = len(kept) - a.limit if 0 < a.limit < len(kept) else 0       # the newest --limit months
-        return {"mode": "timeline", "total": sum(r["n"] for r in rows), "rows": kept[cut:], "omitted_buckets": cut}
+        kept, cut = clip_buckets([{"bucket": r["bucket"], "n": r["n"]} for r in rows if r["bucket"] is not None],
+                                 a.limit)
+        return {"mode": "timeline", "total": sum(r["n"] for r in rows), "rows": kept, "omitted_buckets": cut}
     g = app["groups"][a.mode]
     if "aggregate" in g:
         return g["aggregate"](con, a, sql, params, tz)
@@ -1000,11 +1076,8 @@ def search(app, argv):
         q, exact, normalized, made = compile_query(query, a.literal)
     con, meta, fresh = open_search(root, app)
     try:
-        if fresh["stale"]:
-            seq, led = fresh["seq"], fresh["ledger_seq"]
-            note(f"the {app['name']} index {'is behind' if seq is not None and seq < led else 'does not match'} the "
-                 f"ledger (index seq {seq}, ledger seq {led}): the newest captures may be missing or misstated here "
-                 f"-- say so; capture runs only when the owner asks")
+        if msg := stale_note(app, fresh):
+            note(msg)
         flt = filters(app, a, tz)
         if unit:
             res = app["unit_rows"](con, a, query, tz)
@@ -1053,7 +1126,7 @@ def search(app, argv):
         if a.fields is None and a.format == "json":
             compact_rows(env["rows"], app["fields"], a.width if q is not None else 0, env, app["shared"])
             env = compact_env(env)
-        print(lines(env, a.width, app["place"]) if a.format == "lines" else dumps(env))
+        print(lines(env, a.width, (app["place"],)) if a.format == "lines" else dumps(env))
     finally:
         con.close()
     return 0
@@ -1124,44 +1197,43 @@ def compact_env(env):
     """The JSON envelope without --fields: no echo of the call (source, tz), no build time; the rewritten query, the
     flags, the filters and the notes only when they say something."""
     out = {k: v for k, v in env.items() if k not in ("source", "tz", "updated_at")}
-    out["filters"] = {k: v for k, v in out["filters"].items() if v}
+    if "filters" in out:                # search all's envelope has none
+        out["filters"] = {k: v for k, v in out["filters"].items() if v}
     return {k: v for k, v in out.items() if v or k not in QUIET}
 
 
-def lines(env, width=140, place=None):
-    """--format lines: a "#" line of totals and flags, the notes, the page, then one line per row: date | the place
-    key's value | sender or role | snippet (a group or timeline row: label | n); context rows indented under their
-    hit, the hit itself marked ">"."""
-    def line(r, of=None):
+def lines(env, width=140, place=()):
+    """--format lines: a "#" line of totals and flags (and, for search all, one per app with its notes), the notes, the
+    page, then one line per row: date | [app] | the first place key the row (a context row: else its hit) holds |
+    sender or role | snippet (a group or timeline row: [app] | label | n); context rows indented under their hit, the
+    hit itself marked ">". The snippet is the last column: a " | " inside it is not escaped."""
+    def tags(e):
+        stale = (e.get("index") or {}).get("stale")
+        return "".join(f" {k}" for k in ("relaxed", "window") if e.get(k)) + (" stale" if stale else "") \
+            + (f" error: {e['message']}" if e.get("error") else "")
+
+    def line(r, of=None):               # of: the hit a context row belongs to (it may not name its app or place)
+        own = r if "app" in r else of or {}
+        app = [own["app"]] if "app" in own else []
         if "n" in r and "date" not in r:
-            cols = [r.get("label") or r.get("bucket"), r["n"]]
+            cols = [*app, r.get("label") or r.get("bucket"), r["n"]]
         else:
-            where = next((x[place] for x in (r, of or {}) if x.get(place)), "")
-            cols = [r.get("date"), where, r.get("sender") or r.get("role"),
+            where = next((x[k] for x in (r, of or {}) for k in place if x.get(k)), "")
+            cols = [r.get("date"), *app, where, r.get("sender") or r.get("role"),
                     r.get("snippet") or clip(flat(r.get("text")), width)]
         return " | ".join(flat(str(c or "")) for c in cols)     # a line break in any value would split the row
 
-    rows = env.get("rows") or []
-    tags = "".join(f" {k}" for k in ("relaxed", "window") if env.get(k)) + (" stale" if env["index"]["stale"] else "")
-    out = [f"# {env['source']} {env['mode']} total={env.get('total')} shown={len(rows)}{tags}"]
+    rows, apps = env.get("rows") or [], env.get("apps") or {}
+    mode = env.get("mode") or next((e["mode"] for e in apps.values() if e.get("mode")), "hits")
+    out = [f"# {env.get('source')} {mode} total={env.get('total')} shown={len(rows)}{tags(env)}"]
+    for app, e in apps.items():
+        out.append(f"# {app}" + (f" total={e['total']}" if "total" in e else "") + tags(e))
+        out += [f"# note [{app}]: {n}" for n in e.get("notes") or []]
     out += [f"# note: {n}" for n in env.get("notes") or []]
     if env.get("page"):
         out.append("# page " + json.dumps(env["page"], ensure_ascii=False))
-    out = [flat(h) for h in out]        # a note may hold a line break too
+    out = [flat(h) for h in out]        # a note, an error or an app name may hold a line break too
     for r in rows:
         out.append(line(r))
         out.extend(("> " if c.get("hit") else "  ") + line(c, r) for c in r.get("context") or [])
     return "\n".join(out)
-
-
-# ------------------------------------------------------------------------------------------------ coexistence
-
-def old_driver(app):
-    """The old shape of a search.py (SPEC, DRIVER: name, stamp, chunk_units, changed_containers) for an app on this
-    core: what the registry, check and collect read. Coexistence: goes when they read APP, with the last app's move."""
-    full = complete(app)
-    spec = SimpleNamespace(name=app.get("name"), stamp=lambda: stamp(full))
-    drv = SimpleNamespace(spec=spec, changed_containers=full["changed"])
-    if "chunk_units" in app:
-        drv.chunk_units = app["chunk_units"]
-    return SimpleNamespace(APP=app, SPEC=spec, DRIVER=drv)

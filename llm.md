@@ -110,7 +110,7 @@ repeating them.
 | `tools/bootstrap.py` | 0 ok · 3 needs attention (`doctor`: an item under `need attention`; `config`: placeholders left or the config refused; `agents status`: an item not current; `agents uninstall`: an item kept) · 2 refused, nothing written (usage, kakaotalk, a key or value the app refuses, an edit that would make an accepted config refused) · 1 error |
 
 The exit codes of `search`, `setup`, `schedule` and `mattermost.fetch --login` are in the docstrings of
-`rawlayer/search/driver.py`, `rawlayer/commands/setup.py`, `rawlayer/schedule.py` and `appkit/archive.py`.
+`rawlayer/core/search.py`, `rawlayer/commands/setup.py`, `rawlayer/schedule.py` and `appkit/archive.py`.
 
 - **`check <app>` lines:**
   - `config: ok`

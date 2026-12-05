@@ -7,9 +7,12 @@ import sys
 from pathlib import Path
 
 from .. import conf
-from ..search import driver, index
+from ..core import search as s
 
 _KEPT = ("mode", "total", "normalized_query", "relaxed", "index", "notes", "error", "message", "rc")
+ALSO = ("app", "date", "room", "channel", "team", "guild", "sender")       # what --dedup's also names of a folded row
+CUT = ("text", "tools", "recipients")                                       # what --max-text cuts
+PLACE_KEYS = ("room", "channel", "page_title", "subject", "project")        # where a row is from, by app
 
 
 def merge(envs, limit=20, sort="rank", dedup=False, fields=None, max_text=0):
@@ -21,7 +24,7 @@ def merge(envs, limit=20, sort="rank", dedup=False, fields=None, max_text=0):
     per = [[dict(r, app=app) for r in env.get("rows", [])] for app, env in envs.items()]
     timeline = any(env.get("mode") == "timeline" for env in envs.values())
     if timeline:
-        rows = index.clip_buckets(sorted(itertools.chain(*per), key=lambda r: r.get("bucket") or ""), limit)[0]
+        rows = s.clip_buckets(sorted(itertools.chain(*per), key=lambda r: r.get("bucket") or ""), limit)[0]
     elif sort == "rank":
         rows = [r for turn in itertools.zip_longest(*per) for r in turn if r is not None]
     else:
@@ -30,16 +33,16 @@ def merge(envs, limit=20, sort="rank", dedup=False, fields=None, max_text=0):
         rows = sorted((r for r in rows if (r.get("date") or "?") != "?"), key=lambda r: r["date"],
                       reverse=sort == "newest") + undated
     notes = []
-    folded = dedup and driver.dedup(rows)
+    folded = dedup and s.dedup(rows, ALSO)
     if not timeline:                    # clip_buckets cut them, and its limit 0 keeps every month
         rows = rows[:limit]
-    if max_text and (cut := driver.cut_texts(rows, max_text)):
+    if max_text and (cut := s.cut_texts(rows, max_text, CUT)):
         notes.append(f"{cut} text(s) longer than --max-text {max_text} were cut there (cut: true); "
                      f"--max-text 0 prints them whole")
     if folded:
         notes.append(f"{folded} row(s) with the text of an earlier row were folded into it (also)")
     if fields:
-        driver.keep_fields(rows, set(fields) | {"app"})
+        s.keep_fields(rows, set(fields) | {"app"})
     return {"source": "all", "total": sum(e.get("total") or 0 for e in envs.values()), "rows": rows,
             "apps": {app: {k: env[k] for k in _KEPT if k in env} for app, env in envs.items()}, "notes": notes}
 
@@ -103,7 +106,7 @@ def search_all(apps, argv):
                                   env={**os.environ, "COLUMNS": "150"})      # wide entries: a page of 90 lines, not 129
         with ThreadPoolExecutor(len(apps) or 1) as pool:
             got = dict(zip(apps, pool.map(ask, apps)))
-        index.setup_stdio()
+        s.setup_stdio()
         print("search all: the same search in every app; it takes --limit, --sort, --fields, --dedup, --max-text,\n"
               "--format and --width itself, and an app's own options (--guild, --team, --session, ...) fail in the other apps.\n"
               "It answers {\"source\": \"all\", \"total\", \"rows\" (each naming its \"app\"), \"apps\" (each app's total,\n"
@@ -114,7 +117,7 @@ def search_all(apps, argv):
         print(help_page({app: p.stdout for app, p in got.items()}) if apps else "no apps")
         return next((p.returncode for p in got.values() if p.returncode), 0) if apps else 1
 
-    # without --fields each app answers compact (driver.compact_rows), which the merge and --dedup read as well
+    # without --fields each app answers compact (core compact_rows), which the merge and --dedup read as well
     # shortcut: --max-text under --width cuts a text that kept no snippet, compact here instead if it matters
     full = ["--fields", "all"] if own.fields or own.format == "lines" else []
 
@@ -130,14 +133,14 @@ def search_all(apps, argv):
         return env if isinstance(env, dict) else {"error": "error", "message": "no result", "rc": p.returncode or 1}
     with ThreadPoolExecutor(len(apps) or 1) as pool:
         envs = dict(zip(apps, pool.map(one, apps)))
-    index.setup_stdio()
+    s.setup_stdio()
     env = merge(envs, own.limit, own.sort, own.dedup,
                 [f.strip() for f in own.fields.split(",")] if own.fields and own.fields != "all" else None,
                 own.max_text)
     if not full:
-        env = driver.compact_env(env)
-    print(driver.lines(env, int(own.width) if own.width.isdigit() else 140) if own.format == "lines"
-          else index.dumps(env))
+        env = s.compact_env(env)
+    print(s.lines(env, int(own.width) if own.width.isdigit() else 140, PLACE_KEYS) if own.format == "lines"
+          else s.dumps(env))
     rcs = [e.get("rc", 0) for e in envs.values()]
     return 0 if 0 in rcs else (rcs[0] if rcs else 2)
 

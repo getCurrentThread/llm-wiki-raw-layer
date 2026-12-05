@@ -2,14 +2,10 @@
 """Toy raw search: the index <data_root>\\index\\toy.sqlite over the toy app's records. One row per key: the
 latest record decides (a put holds the row, its text native.v when that is a string and its ts_ms when that is an
 int SQLite holds; absent / purged release it, purged also drops the text). facet: rows held per origin. Odd records
-are counted, never raised. DRIVER searches it as an app's SearchDriver does (a released row counts as deleted)."""
-from collections import Counter
-
-from rawlayer.search import driver as drv
-from rawlayer.search import index
+are counted, never raised. APP searches it on rawlayer/core/search.py (a released row counts as deleted)."""
+from rawlayer.core import search as s
 from rawlayer.search import fts
 
-NAME = "toy"
 ORIGINS = ("toy_a", "toy_b", "toy_m")
 OPS = ("put", "absent", "purged")
 
@@ -20,117 +16,61 @@ CREATE TABLE item(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, origin TEXT 
 CREATE TABLE facet(origin TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID;
 """
 
-TRIGGERS = """
-CREATE TRIGGER item_ai AFTER INSERT ON item BEGIN
-  INSERT INTO item_fts(rowid, ng) VALUES (new.id, new.ng);
-END;
-CREATE TRIGGER item_ad AFTER DELETE ON item BEGIN
-  INSERT INTO item_fts(item_fts, rowid, ng) VALUES ('delete', old.id, old.ng);
-END;
-CREATE TRIGGER item_au AFTER UPDATE OF ng ON item BEGIN
-  INSERT INTO item_fts(item_fts, rowid, ng) VALUES ('delete', old.id, old.ng);
-  INSERT INTO item_fts(rowid, ng) VALUES (new.id, new.ng);
-END;
-"""
+
+def fold(con, rec, seq, st):
+    if not isinstance(rec, dict) or rec.get("origin") not in ORIGINS or rec.get("op") not in OPS \
+            or not isinstance(rec.get("key"), str) or not isinstance(rec.get("rev"), int):
+        st["counts"]["bad_record"] += 1
+        return
+    origin, op, key, rev = rec["origin"], rec["op"], rec["key"], rec["rev"]
+    if op == "put":
+        native = rec.get("native")
+        v = native.get("v") if isinstance(native, dict) else None
+        if not isinstance(v, str):
+            st["counts"]["bad_value"] += 1
+            v = ""
+        ts_ms = rec.get("ts_ms")
+        ts_ms = ts_ms if s.is_int(ts_ms) and -2 ** 63 <= ts_ms < 2 ** 63 else 0
+        con.execute(
+            "INSERT INTO item(key, origin, rev, seq, held, ts_ms, ts, message, ng) VALUES(?,?,?,?,1,?,?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET origin=excluded.origin, rev=excluded.rev, seq=excluded.seq, held=1, "
+            "ts_ms=excluded.ts_ms, ts=excluded.ts, message=excluded.message, ng=excluded.ng",
+            (key, origin, rev, seq, ts_ms, ts_ms // 1000, v, fts.ng_text(v)))
+    elif op == "absent":
+        con.execute("UPDATE item SET rev=?, seq=?, held=0 WHERE key=?", (rev, seq, key))
+    else:
+        con.execute("UPDATE item SET rev=?, seq=?, held=0, message='', ng='' WHERE key=?", (rev, seq, key))
+    st["touched"].add(origin)
 
 
-class ToyApplier:
-    def __init__(self, con, full):
-        self.con, self.full = con, full
-        self.counts = Counter()
-        self.touched = set()
-
-    def record(self, rec, seq):
-        if not isinstance(rec, dict) or rec.get("origin") not in ORIGINS or rec.get("op") not in OPS \
-                or not isinstance(rec.get("key"), str) or not isinstance(rec.get("rev"), int):
-            self.counts["bad_record"] += 1
-            return
-        origin, op, key, rev = rec["origin"], rec["op"], rec["key"], rec["rev"]
-        if op == "put":
-            native = rec.get("native")
-            v = native.get("v") if isinstance(native, dict) else None
-            if not isinstance(v, str):
-                self.counts["bad_value"] += 1
-                v = ""
-            ts_ms = rec.get("ts_ms")
-            ts_ms = ts_ms if index.is_int(ts_ms) and -2 ** 63 <= ts_ms < 2 ** 63 else 0
-            self.con.execute(
-                "INSERT INTO item(key, origin, rev, seq, held, ts_ms, ts, message, ng) VALUES(?,?,?,?,1,?,?,?,?) "
-                "ON CONFLICT(key) DO UPDATE SET origin=excluded.origin, rev=excluded.rev, seq=excluded.seq, held=1, "
-                "ts_ms=excluded.ts_ms, ts=excluded.ts, message=excluded.message, ng=excluded.ng",
-                (key, origin, rev, seq, ts_ms, ts_ms // 1000, v, fts.ng_text(v)))
-        elif op == "absent":
-            self.con.execute("UPDATE item SET rev=?, seq=?, held=0 WHERE key=?", (rev, seq, key))
-        else:
-            self.con.execute("UPDATE item SET rev=?, seq=?, held=0, message='', ng='' WHERE key=?", (rev, seq, key))
-        self.touched.add(origin)
-
-    def end_manifest(self, seq):
-        index.bump_counts(self.con, self.counts)
-        self.counts.clear()
-        if not self.full:
-            for o in sorted(self.touched):
-                self._facet(o)
-        self.touched.clear()
-
-    def finish(self):
-        for o in ORIGINS:
-            self._facet(o)
-
-    def _facet(self, origin):
-        n = self.con.execute("SELECT count(*) FROM item WHERE origin=? AND held=1", (origin,)).fetchone()[0]
-        self.con.execute("INSERT OR REPLACE INTO facet(origin, n) VALUES(?, ?)", (origin, n))
+def facet(con, origin):
+    n = con.execute("SELECT count(*) FROM item WHERE origin=? AND held=1", (origin,)).fetchone()[0]
+    con.execute("INSERT OR REPLACE INTO facet(origin, n) VALUES(?, ?)", (origin, n))
 
 
-class ToyIndex(index.SourceIndex):
-    name = NAME
-    origins = frozenset(ORIGINS)
-    schema_version = "toy-1"
-    extractor_version = "toy-1"
-    fts_tables = ("item_fts",)
-
-    def create_tables(self, con):
-        con.executescript(SCHEMA)
-        con.execute(fts.fts_ddl("item"))
-
-    def create_triggers(self, con):
-        for stmt in TRIGGERS.strip().split("END;"):
-            if stmt.strip():
-                con.execute(stmt + "END;")
-
-    def applier(self, con, full):
-        return ToyApplier(con, full)
-
-    def stats(self, con):
-        rows, held = con.execute("SELECT count(*), coalesce(sum(held), 0) FROM item").fetchone()
-        out = {"rows": rows, "held": held}
-        out.update(index.read_counts(con))
-        return out
+def derive(con, st):
+    for origin in sorted(st["touched"]):
+        facet(con, origin)
+    st["touched"].clear()
 
 
-SPEC = ToyIndex()
+def finish(con):
+    for origin in ORIGINS:
+        facet(con, origin)
 
 
-class ToyFilters(drv.Filters):
-    deleted_sql = "t.held = 1"
+def hit(r, tz, marks, width):
+    return {"id": r["id"], "key": r["key"], "origin": r["origin"], "date": s.fmt_ts(r["ts"], tz), "ts_ms": r["ts_ms"],
+            "deleted": not r["held"], "cursor": f"{r['ts']}.{r['ts_ms']}.{r['id']}",
+            "snippet": fts.highlight(r["message"], marks, width) if r["message"] else "(no text)", "text": r["message"]}
 
 
-class ToySearch(drv.SearchDriver):
-    name, table, fts_table = NAME, "item", "item_fts"
-    sort_cols = ("ts", "ts_ms", "id")
-    group_modes = {"origins": drv.Group("t.origin", "origin")}
-    context_col = "origin"
-    fields = ("date", "origin", "text", "deleted")
-    Filters = ToyFilters
-    browse_hint = "give a query, --sender or --since/--until"
-
-    def hit(self, r, tz, marks, width):
-        return {"id": r["id"], "key": r["key"], "origin": r["origin"], "date": index.fmt_ts(r["ts"], tz),
-                "ts_ms": r["ts_ms"], "deleted": not r["held"], "cursor": self.cursor(r),
-                "snippet": self.text_of(r, marks, width), "text": r["message"]}
-
-    def placeholder(self, r):
-        return "(no text)"
-
-
-DRIVER = ToySearch(SPEC)
+APP = {
+    "name": "toy", "origins": ORIGINS, "schema": SCHEMA, "table": "item", "schema_version": "toy-1",
+    "extractor_version": "toy-1", "state": lambda: {"touched": set()}, "fold": fold, "derive": derive,
+    "finish": finish, "deleted_count": "coalesce(sum(held = 0), 0)", "doc": "Toy search.", "deleted_sql": "t.held = 1",
+    "sort_cols": ("ts", "ts_ms", "id"), "cursor": lambda v, flag: s.cursor_parts(v, flag, "<ts>.<ts_ms>.<row>", 3, 3),
+    "context_col": "origin", "fields": ("date", "origin", "text", "deleted"),
+    "groups": {"origins": {"col": "t.origin", "key": "origin"}}, "filters": lambda a, where, params: False,
+    "summary": s.summary, "hit": hit, "browse_hint": "give a query, --sender or --since/--until",
+}
