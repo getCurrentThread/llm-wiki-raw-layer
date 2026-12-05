@@ -50,29 +50,29 @@ kept and labelled here (TYPE_NAMES) at display time only.
 Names and room titles are printed as they are -- this tool does no masking or pseudonymisation.
 """
 import hashlib
+import itertools
 import re
+import sqlite3
 
 from rawlayer.capture.canon import as_int, as_str
 from rawlayer.capture.model import OPS
-from rawlayer.search import index
-from rawlayer.search import driver as drv
-from rawlayer.search import fts
+from rawlayer.core import search as s
+from rawlayer.search import fts as tx
 
-NAME = "kakaotalk"
 RANK = {"edb": 0, "backup_decrypted": 2}   # text, best first; bit 1 is retired, the index on disk uses these values
 ORIGIN_OF = {r: o for o, r in RANK.items()}
-TITLE_ORDER = ("edb", "backup_decrypted")  # ties within seq
-TITLE_RANK = {RANK[o]: i for i, o in enumerate(TITLE_ORDER)}
+TITLE_RANK = {RANK[o]: i for i, o in enumerate(("edb", "backup_decrypted"))}    # ties within seq
 NAME_RANK = {"edb": 1, "backup_decrypted": 0}   # name sources; the live client's names win a tie
 DELETE_ALL = 0x4000
 SKIP_KINDS = ("hist", "meta", "attachment", "schema")
 TYPE_NAMES = {0: "system", 1: "text", 2: "photo", 3: "video", 5: "audio", 6: "emoticon", 12: "schedule",
               14: "vote", 16: "map", 18: "file", 20: "emoticon", 26: "reply", 27: "photos", 51: "call",
               52: "join/leave", 71: "link", 72: "card"}
-_MSG_KEY = re.compile(r"^kakao:([0-9]+):msg:(.+)$", re.S)
-_ROOM_KEY = re.compile(r"^kakao:([0-9]+)$")
-_LOG_NO = re.compile(r"^[0-9]{1,19}$")
-_I64 = 2 ** 63
+MSG_KEY = re.compile(r"^kakao:([0-9]+):msg:(.+)$", re.S)
+ROOM_KEY = re.compile(r"^kakao:([0-9]+)$")
+LOG_NO = re.compile(r"^[0-9]{1,19}$")
+CURSOR = re.compile(r"^(-?[0-9]{1,19})\.(-?[0-9]{1,19})(?:\.(-?[0-9]{1,19}))?$")      # what hit() prints
+I64 = 2 ** 63
 
 SCHEMA = """
 CREATE TABLE kakao(
@@ -114,306 +114,282 @@ CREATE TABLE rooms(
   chat_id TEXT PRIMARY KEY, title TEXT NOT NULL, n INTEGER NOT NULL, senders INTEGER NOT NULL,
   first_ts INTEGER, last_ts INTEGER, n_deleted INTEGER NOT NULL, n_gone INTEGER NOT NULL) WITHOUT ROWID;
 """
+ROW_COLS = ("ts", "room", "sender", "author_id", "type", "origins", "source", "edited", "deleted", "gone")
+SRC = "origin, held, th, deleted, ts, author_id, type, edited, has_text"      # a ksrc row as merge() reads it
 
-_ROW_COLS = "ts, room, sender, author_id, type, origins, source, edited, deleted, gone"
 
-def _nonzero(v):
+def nonzero(v):
     i = as_int(v)
     return i is not None and i != 0
 
 
-def _text_hash(text):
+def text_hash(text):
     return hashlib.blake2b(text.encode("utf-8"), digest_size=16).digest()
 
 
-def _ts(ts_ms, send_at):
-    if index.is_int(ts_ms) and 1_000_000_000_000 <= ts_ms < 10_000_000_000_000:
+def ts_of(ts_ms, send_at):
+    """sendAt in unix seconds when it is a plausible epoch (2001..2286), else 0."""
+    if s.is_int(ts_ms) and 1_000_000_000_000 <= ts_ms < 10_000_000_000_000:
         return ts_ms // 1000
-    s = as_int(send_at)
-    return s if s is not None and 1_000_000_000 <= s < 10_000_000_000 else 0
+    sec = as_int(send_at)
+    return sec if sec is not None and 1_000_000_000 <= sec < 10_000_000_000 else 0
 
 
-class _Src:
-    __slots__ = ("rank", "held", "th", "deleted", "ts", "author_id", "type", "edited", "has_text")
-
-    def __init__(self, rank, held, th, deleted, ts, author_id, typ, edited, has_text):
-        self.rank, self.held, self.th, self.deleted = rank, held, th, deleted
-        self.ts, self.author_id, self.type, self.edited, self.has_text = ts, author_id, typ, edited, has_text
-
-
-def derive(srcs):
-    """Row fields from the per-origin states of one key (the rule in the module docstring). Pure."""
-    srcs = sorted(srcs, key=lambda s: s.rank)
-    holders = [s for s in srcs if s.held]
-
-    def pick(pred):
-        for group in (holders, srcs):
-            for s in group:
-                if pred(s):
-                    return s
-        return None
-
-    t = next((s for s in holders if s.has_text), None) or pick(lambda s: s.th is not None)
-    w = pick(lambda s: s.ts > 0)
-    a = pick(lambda s: s.author_id is not None)
-    y = pick(lambda s: s.type is not None)
-    return {"th": t.th if t else None, "source": ORIGIN_OF[t.rank] if t else "",
-            "ts": w.ts if w else 0, "author_id": a.author_id if a else None, "type": y.type if y else None,
-            "origins": sum(1 << s.rank for s in holders), "edited": int(any(s.edited for s in srcs)),
-            "deleted": int(any(s.deleted for s in srcs)), "gone": int(not holders)}
+def by_name(con, sql, params=()):
+    """The rows of sql, read by column name (the writer's connection reads tuples)."""
+    cur = con.cursor()
+    cur.row_factory = sqlite3.Row
+    return cur.execute(sql, params).fetchall()
 
 
-class _Labels:
-    """Author names and room titles as the fold has them now (cached for one derive pass)."""
+# ------------------------------------------------------------------------------------------------ fold
 
-    def __init__(self, con, preload=False):
-        self.con = con
-        self._a, self._t = {}, {}
-        self.all = preload
-        if preload:
-            self._a = dict(con.execute("SELECT author_id, name FROM authors"))
-            best = {}
-            for chat, origin, seq, title in con.execute(
-                    "SELECT chat_id, origin, seq, title FROM room_src WHERE title <> ''"):
-                k = (seq, -TITLE_RANK.get(origin, 99))
-                if chat not in best or k > best[chat][0]:
-                    best[chat] = (k, title)
-            self._t = {c: v[1] for c, v in best.items()}
-
-    def author(self, aid):
-        if aid is None:
-            return ""
-        if aid not in self._a and not self.all:
-            r = self.con.execute("SELECT name FROM authors WHERE author_id=?", (aid,)).fetchone()
-            self._a[aid] = r[0] if r else ""
-        return self._a.get(aid, "")
-
-    def title(self, chat):
-        if chat not in self._t and not self.all:
-            best = None
-            for origin, seq, title in self.con.execute(
-                    "SELECT origin, seq, title FROM room_src WHERE chat_id=? AND title <> ''", (chat,)):
-                k = (seq, -TITLE_RANK.get(origin, 99))
-                if best is None or k > best[0]:
-                    best = (k, title)
-            self._t[chat] = best[1] if best else ""
-        return self._t.get(chat, "")
+def fold(con, rec, seq, st):
+    """One ledger record of either origin into ksrc and texts (a message) or room_src (a room)."""
+    c = st["counts"]
+    if not isinstance(rec, dict):
+        c["bad_record"] += 1
+        return
+    kind, origin, op, rev, key = rec.get("kind"), rec.get("origin"), rec.get("op"), rec.get("rev"), rec.get("key")
+    if origin not in RANK or op not in OPS or not s.is_int(rev) or not isinstance(key, str):
+        c["bad_record"] += 1
+    elif kind == "msg":
+        fold_msg(con, rec, seq, origin, op, rev, key, st)
+    elif kind == "room":
+        fold_room(con, rec, seq, origin, op, rev, key, st)
+    else:
+        c["skipped_" + kind if kind in SKIP_KINDS else "skipped_other"] += 1
 
 
-class KakaoApplier(index.SimpleApplier):
-    def __init__(self, con, full):
-        super().__init__(con, full)
-        self.touched = set()
-        self.title_chats = set()
-        self.authors_changed = set()
+def mid_of(con, chat_id, log_id):
+    """The row id of a message key, its row added on first sight."""
+    r = con.execute("SELECT id FROM kakao WHERE chat_id=? AND log_id=?", (chat_id, log_id)).fetchone()
+    if r:
+        return r[0]
+    log_no = int(log_id) if LOG_NO.fullmatch(log_id) and int(log_id) < I64 else 0
+    return con.execute("INSERT INTO kakao(chat_id, log_id, log_no) VALUES(?,?,?)", (chat_id, log_id, log_no)).lastrowid
 
-    # ---- fold
-    def record(self, rec, seq):
-        if not isinstance(rec, dict):
-            self.counts["bad_record"] += 1
-            return
-        kind, origin, op, rev, key = rec.get("kind"), rec.get("origin"), rec.get("op"), rec.get("rev"), rec.get("key")
-        if origin not in RANK or op not in OPS or not index.is_int(rev) or not isinstance(key, str):
-            self.counts["bad_record"] += 1
-            return
-        if kind == "msg":
-            self._msg(rec, seq, origin, op, rev, key)
-        elif kind == "room":
-            self._room(rec, seq, origin, op, rev, key)
-        elif kind in SKIP_KINDS:
-            self.counts["skipped_" + kind] += 1
-        else:
-            self.counts["skipped_other"] += 1
 
-    def _mid(self, chat_id, log_id):
-        r = self.con.execute("SELECT id FROM kakao WHERE chat_id=? AND log_id=?", (chat_id, log_id)).fetchone()
-        if r:
-            return r[0]
-        log_no = int(log_id) if _LOG_NO.fullmatch(log_id) and int(log_id) < _I64 else 0
-        return self.con.execute("INSERT INTO kakao(chat_id, log_id, log_no) VALUES(?,?,?)",
-                                (chat_id, log_id, log_no)).lastrowid
+def fold_msg(con, rec, seq, origin, op, rev, key, st):
+    c = st["counts"]
+    m = MSG_KEY.fullmatch(key)
+    if not m:
+        c["bad_key"] += 1
+        return
+    mid, rank = mid_of(con, m[1], s.clean(m[2])), RANK[origin]
+    cur = con.execute("SELECT rev, held, th, deleted, ts, author_id, type, edited FROM ksrc WHERE mid=? AND origin=?",
+                      (mid, rank)).fetchone()
+    if cur is not None and rev <= cur[0]:
+        c["stale_rev"] += 1
+        return
+    _rev, _held, th, deleted, ts, author, typ, edited = cur or (0, 0, None, 0, 0, None, None, 0)
+    held = has_text = 0
+    if op == "put":
+        native, derived = rec.get("native"), rec.get("derived")
+        if not isinstance(native, dict):
+            c["bad_native"] += 1
+            native = {}
+        if not isinstance(derived, dict):
+            derived = {}
+        typ = as_int(native.get("type"))
+        if typ is not None and not -I64 <= typ < I64:
+            typ = None
+        tomb = (typ is not None and typ & DELETE_ALL != 0) or nonzero(native.get("is_encrypt_delete_msg"))
+        deleted = int(tomb or nonzero(native.get("deleted")))
+        body, text = native.get("message"), None
+        if isinstance(body, str):
+            if not tomb and body.strip():
+                text = s.clean(body)
+        elif body is not None and not (isinstance(body, dict) and "$b64" in body):
+            c["body_other"] += 1
+        ts = ts_of(rec.get("ts_ms"), native.get("sendAt"))
+        author = as_str(native.get("authorId"))
+        author = s.clean(author) if author else None
+        if text is not None:
+            h = text_hash(text)
+            con.execute("INSERT OR IGNORE INTO texts(h, message) VALUES(?, ?)", (h, text))
+            if th is not None and th != h:
+                edited = 1
+            th, has_text = h, 1
+        if origin in NAME_RANK and author is not None:
+            name = derived.get("sender")
+            if isinstance(name, str):
+                name = s.clean(name.strip())
+                if name and not name.isdigit():
+                    fold_name(con, author, name, (ts, seq, NAME_RANK[origin], key), st)
+        held = 1
+    elif op == "purged":
+        th = None
+    con.execute("INSERT OR REPLACE INTO ksrc(mid, origin, rev, seq, held, th, deleted, ts, author_id, type, edited, "
+                "has_text) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (mid, rank, rev, seq, held, th, deleted, ts, author, typ, edited, has_text))
+    if not st["full"]:
+        st["touched"].add(mid)
 
-    def _msg(self, rec, seq, origin, op, rev, key):
-        m = _MSG_KEY.fullmatch(key)
-        if not m:
-            self.counts["bad_key"] += 1
-            return
-        mid = self._mid(m.group(1), index.clean(m.group(2)))
-        rank = RANK[origin]
-        cur = self.con.execute("SELECT rev, held, th, deleted, ts, author_id, type, edited FROM ksrc "
-                               "WHERE mid=? AND origin=?", (mid, rank)).fetchone()
-        if cur is not None and rev <= cur[0]:
-            self.counts["stale_rev"] += 1
-            return
-        _r, _h, th, deleted, ts, author, typ, edited = cur if cur else (0, 0, None, 0, 0, None, None, 0)
-        has_text = 0
-        if op == "put":
-            native, derived = rec.get("native"), rec.get("derived")
-            if not isinstance(native, dict):
-                self.counts["bad_native"] += 1
-                native = {}
-            if not isinstance(derived, dict):
-                derived = {}
-            typ = as_int(native.get("type"))
-            if typ is not None and not -_I64 <= typ < _I64:
-                typ = None
-            tomb = (typ is not None and typ & DELETE_ALL != 0) or _nonzero(native.get("is_encrypt_delete_msg"))
-            deleted = int(tomb or _nonzero(native.get("deleted")))
-            body = native.get("message")
-            text = None
-            if isinstance(body, str):
-                if not tomb and body.strip():
-                    text = index.clean(body)
-            elif body is not None and not (isinstance(body, dict) and "$b64" in body):
-                self.counts["body_other"] += 1
-            ts = _ts(rec.get("ts_ms"), native.get("sendAt"))
-            author = as_str(native.get("authorId"))
-            author = index.clean(author) if author else None
-            if text is not None:
-                h = _text_hash(text)
-                self.con.execute("INSERT OR IGNORE INTO texts(h, message) VALUES(?, ?)", (h, text))
-                if th is not None and th != h:
-                    edited = 1
-                th = h
-                has_text = 1
-            if origin in NAME_RANK and author is not None:
-                s = derived.get("sender")
-                if isinstance(s, str):
-                    s = index.clean(s.strip())
-                    if s and not s.isdigit():
-                        self._name(author, s, (ts, seq, NAME_RANK[origin], key))
-            held = 1
-        else:
-            held = 0
-            if op == "purged":
-                th = None
-        self.con.execute("INSERT OR REPLACE INTO ksrc(mid, origin, rev, seq, held, th, deleted, ts, author_id, type, "
-                         "edited, has_text) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                         (mid, rank, rev, seq, held, th, deleted, ts, author, typ, edited, has_text))
-        if not self.full:
-            self.touched.add(mid)
 
-    def _name(self, author, name, cand):
-        r = self.con.execute("SELECT name, c_ts, c_seq, c_rank, c_key FROM authors WHERE author_id=?",
-                             (author,)).fetchone()
-        if r is None or cand > tuple(r[1:]):
-            self.con.execute("INSERT OR REPLACE INTO authors(author_id, name, c_ts, c_seq, c_rank, c_key) "
-                             "VALUES(?,?,?,?,?,?)", (author, name) + cand)
-            if not self.full and (r is None or r[0] != name):
-                self.authors_changed.add(author)
+def fold_name(con, author, name, cand, st):
+    """The author's name from the newest message that names it: cand is (sendAt, ledger seq, NAME_RANK, key)."""
+    r = con.execute("SELECT name, c_ts, c_seq, c_rank, c_key FROM authors WHERE author_id=?", (author,)).fetchone()
+    if r is None or cand > tuple(r[1:]):
+        con.execute("INSERT OR REPLACE INTO authors(author_id, name, c_ts, c_seq, c_rank, c_key) VALUES(?,?,?,?,?,?)",
+                    (author, name) + cand)
+        if not st["full"] and (r is None or r[0] != name):
+            st["authors_changed"].add(author)
 
-    def _room(self, rec, seq, origin, op, rev, key):
-        m = _ROOM_KEY.fullmatch(key)
-        if not m:
-            self.counts["bad_key"] += 1
-            return
-        chat, rank = m.group(1), RANK[origin]
-        cur = self.con.execute("SELECT rev, title FROM room_src WHERE chat_id=? AND origin=?", (chat, rank)).fetchone()
-        if cur is not None and rev <= cur[0]:
-            self.counts["stale_rev"] += 1
-            return
-        title = cur[1] if cur else ""
-        if op == "put":
-            d = rec.get("derived")
-            t = d.get("title") if isinstance(d, dict) else None
-            title = index.clean(t.strip()) if isinstance(t, str) else ""
-        elif op == "purged":
-            title = ""
-        self.con.execute("INSERT OR REPLACE INTO room_src(chat_id, origin, rev, seq, held, title) VALUES(?,?,?,?,?,?)",
-                         (chat, rank, rev, seq, 1 if op == "put" else 0, title))
-        if not self.full:
-            self.title_chats.add(chat)
 
-    # ---- derive
-    def derive(self):
-        """A catch-up: the rows, labels and facets of what the manifest touched."""
-        con = self.con
-        labels = _Labels(con)
-        chats = set()
-        for mid in sorted(self.touched):
-            srcs = [_Src(*r) for r in con.execute(
-                "SELECT origin, held, th, deleted, ts, author_id, type, edited, has_text FROM ksrc WHERE mid=?",
-                (mid,))]
-            chat, old_msg = con.execute("SELECT chat_id, message FROM kakao WHERE id=?", (mid,)).fetchone()
-            self._write(mid, chat, derive(srcs), labels, old_msg)
+def fold_room(con, rec, seq, origin, op, rev, key, st):
+    m = ROOM_KEY.fullmatch(key)
+    if not m:
+        st["counts"]["bad_key"] += 1
+        return
+    chat, rank = m[1], RANK[origin]
+    cur = con.execute("SELECT rev, title FROM room_src WHERE chat_id=? AND origin=?", (chat, rank)).fetchone()
+    if cur is not None and rev <= cur[0]:
+        st["counts"]["stale_rev"] += 1
+        return
+    title = cur[1] if cur else ""
+    if op == "put":
+        d = rec.get("derived")
+        t = d.get("title") if isinstance(d, dict) else None
+        title = s.clean(t.strip()) if isinstance(t, str) else ""
+    elif op == "purged":
+        title = ""
+    con.execute("INSERT OR REPLACE INTO room_src(chat_id, origin, rev, seq, held, title) VALUES(?,?,?,?,?,?)",
+                (chat, rank, rev, seq, 1 if op == "put" else 0, title))
+    if not st["full"]:
+        st["title_chats"].add(chat)
+
+
+# ------------------------------------------------------------------------------------------------ derive
+
+def merge(srcs):
+    """A row's fields from the ksrc rows of its key (the rule in the module docstring). Pure."""
+    srcs = sorted(srcs, key=lambda r: r["origin"])
+    holders = [r for r in srcs if r["held"]]
+
+    def pick(pred):         # the first holder, else the first origin, that has it
+        return next((r for group in (holders, srcs) for r in group if pred(r)), None)
+
+    t = next((r for r in holders if r["has_text"]), None) or pick(lambda r: r["th"] is not None)
+    w, a = pick(lambda r: r["ts"] > 0), pick(lambda r: r["author_id"] is not None)
+    y = pick(lambda r: r["type"] is not None)
+    return {"th": t["th"] if t else None, "source": ORIGIN_OF[t["origin"]] if t else "", "ts": w["ts"] if w else 0,
+            "author_id": a["author_id"] if a else None, "type": y["type"] if y else None,
+            "origins": sum(1 << r["origin"] for r in holders), "edited": int(any(r["edited"] for r in srcs)),
+            "deleted": int(any(r["deleted"] for r in srcs)), "gone": int(not holders)}
+
+
+def best_titles(rows):
+    """{chat_id: title} of room_src (chat_id, origin, seq, title) rows: the newest by ledger seq, edb's first within
+    one capture."""
+    best = {}
+    for chat, origin, seq, title in rows:
+        k = (seq, -TITLE_RANK.get(origin, 99))
+        if chat not in best or k > best[chat][0]:
+            best[chat] = (k, title)
+    return {chat: title for chat, (_k, title) in best.items()}
+
+
+def labels(con, preload=False):
+    """(author(id), title(chat_id)): the names and room titles as the fold has them now, cached for one pass;
+    preload reads them all at once (a rebuild)."""
+    names, titles = {}, {}
+    if preload:
+        names = dict(con.execute("SELECT author_id, name FROM authors"))
+        titles = best_titles(con.execute("SELECT chat_id, origin, seq, title FROM room_src WHERE title <> ''"))
+
+    def author(aid):
+        if aid is not None and aid not in names and not preload:
+            r = con.execute("SELECT name FROM authors WHERE author_id=?", (aid,)).fetchone()
+            names[aid] = r[0] if r else ""
+        return "" if aid is None else names.get(aid, "")
+
+    def title(chat):
+        if chat not in titles and not preload:
+            titles[chat] = best_titles(con.execute("SELECT chat_id, origin, seq, title FROM room_src WHERE chat_id=? "
+                                                   "AND title <> ''", (chat,))).get(chat, "")
+        return titles.get(chat, "")
+    return author, title
+
+
+def write_row(con, mid, d, room, author, old_msg):
+    """A row's derived fields; its text and n-grams only when the text changed (old_msg None: a rebuild)."""
+    msg = ""
+    if d["th"] is not None:
+        r = con.execute("SELECT message FROM texts WHERE h=?", (d["th"],)).fetchone()
+        msg = r[0] if r else ""
+    vals = (d["ts"], room, author(d["author_id"]), d["author_id"], d["type"], d["origins"], d["source"], d["edited"],
+            d["deleted"], d["gone"])
+    sets = ", ".join(col + "=?" for col in ROW_COLS)
+    if old_msg != msg:
+        con.execute(f"UPDATE kakao SET {sets}, message=?, ng=? WHERE id=?", vals + (msg, tx.ng_text(msg), mid))
+    else:
+        con.execute(f"UPDATE kakao SET {sets} WHERE id=?", vals + (mid,))
+
+
+def facet(con, chat, title):
+    n, senders, first, last = con.execute(
+        "SELECT count(*), count(DISTINCT author_id), MIN(CASE WHEN ts > 0 THEN ts END), "
+        "MAX(CASE WHEN ts > 0 THEN ts END) FROM kakao WHERE chat_id=? AND deleted=0", (chat,)).fetchone()
+    nd, ngone = con.execute("SELECT count(*) - count(NULLIF(deleted, 1)), count(*) - count(NULLIF(gone, 1)) "
+                            "FROM kakao WHERE chat_id=?", (chat,)).fetchone()
+    con.execute("INSERT OR REPLACE INTO rooms(chat_id, title, n, senders, first_ts, last_ts, n_deleted, n_gone) "
+                "VALUES(?,?,?,?,?,?,?,?)", (chat, title, n, senders, first, last, nd, ngone))
+
+
+def derive(con, st):
+    """A catch-up: the rows, labels and facets of what the manifest touched."""
+    author, title = labels(con)
+    chats = set()
+    for mid in sorted(st["touched"]):
+        srcs = by_name(con, f"SELECT {SRC} FROM ksrc WHERE mid=?", (mid,))
+        chat, old_msg = con.execute("SELECT chat_id, message FROM kakao WHERE id=?", (mid,)).fetchone()
+        write_row(con, mid, merge(srcs), title(chat), author, old_msg)
+        chats.add(chat)
+    for aid in sorted(st["authors_changed"]):
+        name = author(aid)
+        con.execute("UPDATE kakao SET sender=? WHERE author_id=? AND sender<>?", (name, aid, name))
+    for chat in sorted(st["title_chats"]):
+        t = title(chat)
+        r = con.execute("SELECT title FROM rooms WHERE chat_id=?", (chat,)).fetchone()
+        if r is None or r[0] != t:
+            con.execute("UPDATE kakao SET room=? WHERE chat_id=? AND room<>?", (t, chat, t))
             chats.add(chat)
-        for aid in sorted(self.authors_changed):
-            name = labels.author(aid)
-            con.execute("UPDATE kakao SET sender=? WHERE author_id=? AND sender<>?", (name, aid, name))
-        for chat in sorted(self.title_chats):
-            title = labels.title(chat)
-            r = con.execute("SELECT title FROM rooms WHERE chat_id=?", (chat,)).fetchone()
-            if r is None or r[0] != title:
-                con.execute("UPDATE kakao SET room=? WHERE chat_id=? AND room<>?", (title, chat, title))
-                chats.add(chat)
-        for chat in sorted(chats):
-            self._facet(chat, labels)
-        self.touched.clear()
-        self.title_chats.clear()
-        self.authors_changed.clear()
-
-    def finish(self):
-        con = self.con
-        labels = _Labels(con, preload=True)
-        top = con.execute("SELECT coalesce(max(id), 0) FROM kakao").fetchone()[0]
-        step = 20_000
-        for lo in range(1, top + 1, step):        # bounded batches, read fully before the rows are rewritten
-            batch = con.execute(
-                "SELECT s.mid, k.chat_id, s.origin, s.held, s.th, s.deleted, s.ts, s.author_id, s.type, s.edited, "
-                "s.has_text FROM ksrc s JOIN kakao k ON k.id = s.mid WHERE s.mid >= ? AND s.mid < ? "
-                "ORDER BY s.mid, s.origin",
-                (lo, lo + step)).fetchall()
-            cur, chat, srcs = None, None, []
-            for r in batch:
-                if r[0] != cur:
-                    if cur is not None:
-                        self._write(cur, chat, derive(srcs), labels, None)
-                    cur, chat, srcs = r[0], r[1], []
-                srcs.append(_Src(*r[2:]))
-            if cur is not None:
-                self._write(cur, chat, derive(srcs), labels, None)
-        chats = {r[0] for r in con.execute("SELECT DISTINCT chat_id FROM kakao")}
-        chats |= {r[0] for r in con.execute("SELECT DISTINCT chat_id FROM room_src")}
-        for chat in sorted(chats):
-            self._facet(chat, labels)
-
-    def _write(self, mid, chat, d, labels, old_msg):
-        con = self.con
-        msg = ""
-        if d["th"] is not None:
-            r = con.execute("SELECT message FROM texts WHERE h=?", (d["th"],)).fetchone()
-            msg = r[0] if r else ""
-        vals = (d["ts"], labels.title(chat), labels.author(d["author_id"]), d["author_id"], d["type"],
-                d["origins"], d["source"], d["edited"], d["deleted"], d["gone"])
-        sets = ", ".join(c + "=?" for c in _ROW_COLS.split(", "))
-        if self.full or old_msg != msg:
-            con.execute(f"UPDATE kakao SET {sets}, message=?, ng=? WHERE id=?", vals + (msg, fts.ng_text(msg), mid))
-        else:
-            con.execute(f"UPDATE kakao SET {sets} WHERE id=?", vals + (mid,))
-
-    def _facet(self, chat, labels):
-        con = self.con
-        n, senders, first, last = con.execute(
-            "SELECT count(*), count(DISTINCT author_id), MIN(CASE WHEN ts > 0 THEN ts END), "
-            "MAX(CASE WHEN ts > 0 THEN ts END) FROM kakao WHERE chat_id=? AND deleted=0", (chat,)).fetchone()
-        nd, ngone = con.execute("SELECT count(*) - count(NULLIF(deleted, 1)), count(*) - count(NULLIF(gone, 1)) "
-                                "FROM kakao WHERE chat_id=?", (chat,)).fetchone()
-        con.execute("INSERT OR REPLACE INTO rooms(chat_id, title, n, senders, first_ts, last_ts, n_deleted, n_gone) "
-                    "VALUES(?,?,?,?,?,?,?,?)", (chat, labels.title(chat), n, senders, first, last, nd, ngone))
+    for chat in sorted(chats):
+        facet(con, chat, title(chat))
+    for k in ("touched", "title_chats", "authors_changed"):
+        st[k].clear()
 
 
-class KakaoIndex(index.SimpleIndex):
-    name = NAME
-    origins = frozenset(RANK)         # two origins fold into one table (SimpleIndex's default is the applier's one)
-    schema_version = "kakao-4"        # kakao-4: the kakatok exports (merged_out/live_out/decrypted_live) left
-    extractor_version = "kakao-4"     # kakao-4: names from the client's TalkUserDB (edb, backup_decrypted)
-    schema, table, applier_class = SCHEMA, "kakao", KakaoApplier
+def finish(con):
+    author, title = labels(con, preload=True)
+    top = con.execute("SELECT coalesce(max(id), 0) FROM kakao").fetchone()[0]
+    step = 20_000
+    for lo in range(1, top + 1, step):        # bounded batches, read whole before their rows are rewritten
+        batch = by_name(con, "SELECT s.mid, k.chat_id, s.origin, s.held, s.th, s.deleted, s.ts, s.author_id, s.type, "
+                             "s.edited, s.has_text FROM ksrc s JOIN kakao k ON k.id = s.mid WHERE s.mid >= ? AND "
+                             "s.mid < ? ORDER BY s.mid, s.origin", (lo, lo + step))
+        for mid, srcs in itertools.groupby(batch, key=lambda r: r["mid"]):
+            srcs = list(srcs)
+            write_row(con, mid, merge(srcs), title(srcs[0]["chat_id"]), author, None)
+    chats = {r[0] for r in con.execute("SELECT DISTINCT chat_id FROM kakao")}
+    chats |= {r[0] for r in con.execute("SELECT DISTINCT chat_id FROM room_src")}
+    for chat in sorted(chats):
+        facet(con, chat, title(chat))
 
 
-SPEC = KakaoIndex()
+def changed_rooms(con, seq):
+    """The rooms with a change folded after ledger seq. kakao has no seq column (rows are updated in place), so the
+    fold stands in: ksrc.seq moves with a text, deletion or author change, room_src.seq with a retitle, and
+    authors.c_seq with a rename, which changes every room the author wrote in (a unit names its sender)."""
+    sql = ("SELECT DISTINCT k.chat_id FROM ksrc s JOIN kakao k ON k.id = s.mid WHERE s.seq > ?"
+           " UNION SELECT chat_id FROM room_src WHERE seq > ?"
+           " UNION SELECT DISTINCT chat_id FROM kakao WHERE author_id IN"
+           " (SELECT author_id FROM authors WHERE c_seq > ?)")
+    return [r[0] for r in con.execute(sql, (seq, seq, seq))]
 
 
-# ================================================================================================ search
+# ------------------------------------------------------------------------------------------------ search
 
 def origin_names(mask):
     return [o for o, r in RANK.items() if mask & (1 << r)]
@@ -427,92 +403,96 @@ def type_name(t):
 
 
 def rec_key(chat_id, log_id):
-    """The stable record key of a message row -- what hit()["key"] shows and chunk_units() yields. kakao has no
-    single key column, so the key is this composite string; hit() and chunk_units() share it here."""
+    """The record key of a message row (kakao has no key column): what hit() shows and chunk_units() yields."""
     return f"kakao:{chat_id}:msg:{log_id}"
 
 
-class _Filters(drv.Filters):
-    range_col, range_scale, until_pad = "ts", 1, 0
-
-    def __init__(self, a, tz):
-        super().__init__(a, tz)
-        self.selector = self.selector or bool(a.room)
-        self.like_any(self.where, self.params, "t.room", a.room, "t.chat_id = ?", str.strip)
-        self.like_any(self.where, self.params, "t.sender", [a.sender] if a.sender else [], "t.author_id = ?", str.strip)
-
-    def summary(self, a):
-        out = {"room": list(a.room)}
-        out.update(super().summary(a))
-        return out
+def placeholder(r):
+    return "(" + (type_name(r["type"]) or "no type") + ", no text)"
 
 
-class KakaoSearch(drv.SearchDriver):
-    name = NAME
-    fields = ("date", "room", "sender", "text", "deleted", "edited", "gone")
-    table = "kakao"
-    fts_table = "kakao_fts"
-    sort_cols = ("ts", "log_no", "id")
-    group_modes = {"senders": drv.Group("t.author_id", "author_id", "authors", "name", fallback=(None, "?")),
-                   "places": drv.Group("t.chat_id", "chat_id", "rooms", "title", fallback=("(untitled)",))}
-    place_flag, list_flag = "room", "list_rooms"
-    browse_hint = "give a query, or --in / --sender / --since / --until to browse, or --list"
-    Filters = _Filters
-    context_col = "chat_id"
+def text_of(r, marks=None, width=None):
+    """A message's text, highlighted (marks, width) or flattened, or its placeholder when it has none."""
+    if marks is None:
+        return s.flat(r["message"]) or placeholder(r)
+    return tx.highlight(r["message"], marks, width) if r["message"] else placeholder(r)
 
-    def changed_containers(self, con, seq):
-        """Rooms with a change folded after ledger seq `seq` (every room for 0). The kakao table has no seq column
-        (rows are updated in place, never re-inserted), so the per-origin fold stands in: ksrc.seq is the ledger seq
-        of the last record folded for that key and origin -- a text, deletion or authorship change moves it; a
-        retitle moves room_src.seq; and a renamed author (authors.c_seq, reached through kakao_author) changes
-        every room that author wrote in, because the unit texts carry the sender name."""
-        sql = ("SELECT DISTINCT k.chat_id FROM ksrc s JOIN kakao k ON k.id = s.mid WHERE s.seq > ?"
-               " UNION SELECT chat_id FROM room_src WHERE seq > ?"
-               " UNION SELECT DISTINCT chat_id FROM kakao WHERE author_id IN"
-               " (SELECT author_id FROM authors WHERE c_seq > ?)")
-        return [r[0] for r in con.execute(sql, (seq, seq, seq))]
 
-    def chunk_units(self, con, container):
-        """One room's live messages as chat units (collect.py renders them): not deleted, with text,
-        and not a system (type 0) or join/leave feed (type 52) row -- the other content types are already empty
-        of text, and a NULL type is kept (unknown, not known-system). Browse order (ts, log_no, id) with the
-        row id as the stable tie-break; the label is the room's current title ('' when untitled)."""
-        rows = con.execute(
-            "SELECT chat_id, log_id, ts, sender, author_id, message FROM kakao WHERE chat_id=? AND deleted=0 "
-            f"AND message!='' AND (type IS NULL OR (type & {~DELETE_ALL}) NOT IN (0, 52)) ORDER BY ts, log_no, id",
-            (container,)).fetchall()
-        t = con.execute("SELECT title FROM rooms WHERE chat_id=?", (container,)).fetchone()
-        return (t[0] if t else ""), [
-            (rec_key(r["chat_id"], r["log_id"]), r["ts"],
-             f"{r['sender'] or r['author_id'] or ''}: {r['message']}", False) for r in rows]
+def cursor(value, flag):
+    """ts.log_no.row -> the sort key; the row id parts rows of one (ts, log_no). The older ts.log_no means every row
+    of that pair is past it (row 0 for --before, the largest for --after)."""
+    m = CURSOR.fullmatch((value or "").strip())
+    if not m or any(g is not None and not -I64 <= int(g) < I64 for g in m.groups()):
+        raise s.usage(f"{flag} {value!r}: expected a cursor like 1727758980.12345.678 (printed with each page)")
+    row = int(m[3]) if m[3] is not None else 0 if flag == "--before" else I64 - 1
+    return int(m[1]), int(m[2]), row
 
-    def hit(self, r, tz, marks, width):
-        return {"id": r["id"], "key": rec_key(r["chat_id"], r["log_id"]), "chat_id": r["chat_id"],
-                "log_id": r["log_id"], "ts": r["ts"], "date": index.fmt_ts(r["ts"], tz), "room": r["room"],
-                "sender": r["sender"], "author_id": r["author_id"], "type": r["type"],
-                "type_name": type_name(r["type"]),
-                "origins": origin_names(r["origins"]), "source": r["source"], "deleted": bool(r["deleted"]),
-                "gone": bool(r["gone"]), "edited": bool(r["edited"]), "cursor": self.cursor(r),
-                "snippet": self.text_of(r, marks, width), "text": r["message"]}
 
-    def context(self, con, r, n, a, tz):
-        return [{"id": c["id"], "log_id": c["log_id"], "ts": c["ts"], "date": index.fmt_ts(c["ts"], tz),
-                 "sender": c["sender"], "author_id": c["author_id"], "text": index.clip(self.text_of(c), a.width),
-                 "deleted": bool(c["deleted"]), "gone": bool(c["gone"]), "hit": c["id"] == r["id"]}
-                for c in self.neighbours(con, r, n, "" if a.include_deleted else " AND deleted = 0")]
+def hit(r, tz, marks, width):
+    return {"id": r["id"], "key": rec_key(r["chat_id"], r["log_id"]), "chat_id": r["chat_id"], "log_id": r["log_id"],
+            "ts": r["ts"], "date": s.fmt_ts(r["ts"], tz), "room": r["room"], "sender": r["sender"],
+            "author_id": r["author_id"], "type": r["type"], "type_name": type_name(r["type"]),
+            "origins": origin_names(r["origins"]), "source": r["source"], "deleted": bool(r["deleted"]),
+            "gone": bool(r["gone"]), "edited": bool(r["edited"]), "cursor": f"{r['ts']}.{r['log_no']}.{r['id']}",
+            "snippet": text_of(r, marks, width), "text": r["message"]}
 
-    def placeholder(self, r):
-        return "(" + (type_name(r["type"]) or "no type") + ", no text)"
 
-    def list_all(self, con, a, tz):
-        where, params = [], []
-        drv.Filters.like_any(where, params, "title", a.room, "chat_id = ?", str.strip)
-        w = (" WHERE " + where[0]) if where else ""
-        total = con.execute(f"SELECT count(*) FROM rooms{w}", params).fetchone()[0]
-        rows = con.execute(f"SELECT * FROM rooms{w} ORDER BY n DESC, chat_id LIMIT ?", params + [a.limit]).fetchall()
-        return {"mode": "list", "total": total, "rows": [
-            {"chat_id": r["chat_id"], "label": r["title"] or "(untitled)", "title": r["title"], "n": r["n"],
-             "senders": r["senders"], "n_deleted": r["n_deleted"], "n_gone": r["n_gone"],
-             **index.day_span(r["first_ts"], r["last_ts"], tz)} for r in rows]}
+def context_row(c, a, tz):
+    return {"id": c["id"], "log_id": c["log_id"], "ts": c["ts"], "date": s.fmt_ts(c["ts"], tz), "sender": c["sender"],
+            "author_id": c["author_id"], "text": s.clip(text_of(c), a.width), "deleted": bool(c["deleted"]),
+            "gone": bool(c["gone"])}
 
-DRIVER = KakaoSearch(SPEC)
+
+def filters(a, where, params):
+    s.like_any(where, params, "t.room", a.places, "t.chat_id = ?", str.strip)
+    s.like_any(where, params, "t.sender", [a.sender] if a.sender else [], "t.author_id = ?", str.strip)
+    return bool(a.places)
+
+
+def list_rooms(con, a, tz, flt):
+    where, params = [], []
+    s.like_any(where, params, "title", a.places, "chat_id = ?", str.strip)
+    w = (" WHERE " + where[0]) if where else ""
+    total = con.execute(f"SELECT count(*) FROM rooms{w}", params).fetchone()[0]
+    rows = con.execute(f"SELECT * FROM rooms{w} ORDER BY n DESC, chat_id LIMIT ?", params + [a.limit]).fetchall()
+    return {"mode": "list", "total": total, "rows": [
+        {"chat_id": r["chat_id"], "label": r["title"] or "(untitled)", "title": r["title"], "n": r["n"],
+         "senders": r["senders"], "n_deleted": r["n_deleted"], "n_gone": r["n_gone"],
+         **s.day_span(r["first_ts"], r["last_ts"], tz)} for r in rows]}
+
+
+def chunk_units(con, container):
+    """(label, [(key, ts, text, brk)]) of one room for collect: no deleted, empty, system (type 0) or join/leave
+    (type 52) rows; a NULL type is kept (unknown, not known-system). The label is the room's title ('' untitled)."""
+    rows = con.execute(
+        "SELECT chat_id, log_id, ts, sender, author_id, message FROM kakao WHERE chat_id=? AND deleted=0 "
+        f"AND message!='' AND (type IS NULL OR (type & {~DELETE_ALL}) NOT IN (0, 52)) ORDER BY ts, log_no, id",
+        (container,)).fetchall()
+    t = con.execute("SELECT title FROM rooms WHERE chat_id=?", (container,)).fetchone()
+    return (t[0] if t else ""), [
+        (rec_key(r["chat_id"], r["log_id"]), r["ts"], f"{r['sender'] or r['author_id'] or ''}: {r['message']}", False)
+        for r in rows]
+
+
+APP = {
+    "name": "kakaotalk", "origins": tuple(RANK), "schema": SCHEMA, "table": "kakao",
+    "schema_version": "kakao-4",        # kakao-4: the kakatok exports (merged_out/live_out/decrypted_live) left
+    "extractor_version": "kakao-4",     # kakao-4: names from the client's TalkUserDB (edb, backup_decrypted)
+    "state": lambda: {"touched": set(), "title_chats": set(), "authors_changed": set()},
+    "fold": fold, "derive": derive, "finish": finish, "changed": changed_rooms,
+    "doc": __doc__.split("\n\n")[0], "when": ("ts", 1),
+    "sort_cols": ("ts", "log_no", "id"),    # the row id: rows can share (ts, log_no)
+    "cursor": cursor, "context_col": "chat_id",
+    "fields": ("date", "room", "sender", "text", "deleted", "edited", "gone"),
+    "shared": ("room",), "also": ("date", "room", "sender"), "place": "room",
+    "groups": {"senders": {"col": "t.author_id", "key": "author_id", "table": "authors", "label": "name",
+                           "fallback": "?"},
+               "places": {"col": "t.chat_id", "key": "chat_id", "table": "rooms", "label": "title",
+                          "untitled": "(untitled)"}},
+    "filters": filters, "summary": lambda a, flt: {"room": list(a.places), **s.summary(a, flt)},
+    "hit": hit, "context_row": context_row, "list": list_rooms,
+    "browse_hint": "give a query, or --in / --sender / --since / --until to browse, or --list",
+    "chunk_units": chunk_units,
+}
+
+SPEC = s.old_driver(APP).SPEC       # coexistence: kakaotalk/admin.py's --room reads SPEC.name; goes with the old engine

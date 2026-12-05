@@ -20,6 +20,7 @@ object on stdout, {"error": usage|busy|ledger_defect|error, "message", "rc"}, so
 APP, the app contract ([default]; a key without one is required):
   name                 the app label: the index file, its "source" stamp, the envelope's source
   origin               the origin whose records the index folds
+  origins              the origins whose records fold into one index, for an app with several [(origin,)]
   schema               CREATE statements of the content table and its helper tables (no FTS table, no trigger)
   table                the content table; <table>_fts indexes its ng column
   title                <table>_fts also indexes its tng column (fts.title_ng), ranked higher [false]
@@ -27,12 +28,15 @@ APP, the app contract ([default]; a key without one is required):
   fold(con, rec, seq, st)  one record into the tables; odd values counted in st["counts"], never raised
   finish(con)          a rebuild's derived rows, once after the last manifest
   derive(con, st)      a catch-up's derived rows, after each manifest
+  changed(con, seq)    the containers with a change folded after ledger seq (every one for 0), which collect renders
+                       [those with a row of seq > seq in query_table]
   state()              the fold's own keys of st, besides full and counts [none]
   deleted_count        SQL aggregate over table, the rebuild report's deleted [coalesce(sum(deleted), 0)]
   doc                  the description of `search <name> --help`
   query_table          what a search reads as t [table]
   text_col             what a verified term is checked against: a column of t or an expression over t [message]
   deleted_sql          hides a deleted row unless --include-deleted [t.deleted = 0]
+  when                 (column of t, its units per second): what --since/--until compare [(ts_ms, 1000)]
   hide(a)              " AND ..." on the rows of the default neighbours [" AND <deleted_sql>" unless --include-deleted]
   sort_cols            the keyset sort key, outermost first: the browse order and the --before/--after cursor
   cursor(value, flag)  a cursor -> its sort key values (a usage() failure when it is malformed)
@@ -46,10 +50,11 @@ APP, the app contract ([default]; a key without one is required):
   also                 the keys of a folded row that --dedup's also names, in this order [date, sender]
   cut                  the keys of a row whose strings --max-text cuts [text]
   place                the key of a row's place in --format lines (a context row without one: its hit's) [none]
-  groups               {mode: {col, key, table, label, extra, fallback}}: the group modes of --mode; a row per col
-                       value, under key, labelled from table's label column (also its extra (key, column) pairs);
-                       a group with no label takes its id, else fallback. A mode the app counts itself:
-                       {aggregate(con, a, sql, params, tz)} -> its result, sql the matching rows' FROM ... WHERE
+  groups               {mode: {col, key, table, label, extra, untitled, fallback}}: the group modes of --mode; a row
+                       per col value, under key, labelled from table's label column (also its extra (key, column)
+                       pairs); a group with no label takes untitled, else its id, else fallback. A mode the app
+                       counts itself: {aggregate(con, a, sql, params, tz)} -> its result, sql the matching rows'
+                       FROM ... WHERE
   arguments            [(flag, add_argument keywords)], the app's own options [none]
   check(a)             the app's own usage errors [none]
   filters(a, where, params)  appends the app's WHERE parts on t -> true when they select rows
@@ -117,8 +122,11 @@ def complete(app):
            "text_col": "message", "deleted_sql": "t.deleted = 0", "arguments": (), "check": lambda a: None,
            "unit": None, "sender_help": "substring of the sender name (or an exact user id)", "hits_noun": "messages",
            "shared": (), "also": ("date", "sender"), "cut": ("text",), "place": None, "title": False, "list": None,
-           **app}
+           "when": ("ts_ms", 1000), **app}
+    if "origin" in out:
+        out.setdefault("origins", (out["origin"],))
     out.setdefault("container", out.get("context_col"))
+    out.setdefault("changed", lambda con, seq: changed_containers(con, out, seq))
     out.setdefault("hide", lambda a: "" if a.include_deleted else " AND " + out["deleted_sql"])
     out.setdefault("neighbours", lambda con, r, n, a: neighbours(con, out, r, n, out["hide"](a)))
     out.setdefault("context_row", lambda c, a, tz: out["hit"](c, tz, [], a.width))
@@ -185,10 +193,10 @@ def commit_state(raw, man):
     return state
 
 
-def records(raw, man, origin):
-    """The records of the manifest's segments of this origin, in ledger order."""
+def records(raw, man, origins):
+    """The records of the manifest's segments of these origins, in ledger order."""
     for s in man["segments"]:
-        if s["origin"] != origin:
+        if s["origin"] not in origins:
             continue
         try:
             with gzip.open(seg_path(raw, s), "rb") as fh:
@@ -307,7 +315,7 @@ def plan_catch_up(raw, refs, head, app):
             break
         if man.get("type") != "capture":
             return {"reason": "manifest_type"}
-        pending += sum(s["records"] for s in man["segments"] if s["origin"] == app["origin"]
+        pending += sum(s["records"] for s in man["segments"] if s["origin"] in app["origins"]
                        and type(s.get("records")) is int)
         todo.append((ref, {"seq": man["seq"], "segments": man["segments"]}, sha))   # not the large per-container facts
     if pending > FULL_REBUILD_RECORDS:
@@ -319,7 +327,7 @@ def fold_manifest(con, raw, app, man, seq, st):
     """Fold one manifest's records; its counters go to the counts table and a catch-up derives what they touched.
     -> the number of records."""
     n = 0
-    for rec in records(raw, man, app["origin"]):
+    for rec in records(raw, man, app["origins"]):
         app["fold"](con, rec, seq, st)
         n += 1
     for k, c in sorted(st["counts"].items()):
@@ -808,17 +816,17 @@ def loosen(query, literal, made=()):
 
 def filters(app, a, tz):
     """{where, params, since, until, selector}: --since/--until, the hidden deleted rows, then the app's own."""
-    where, params = [], []
+    where, params, (col, scale) = [], [], app["when"]
     since = parse_when(a.since, tz) if a.since else None
     until = parse_when(a.until, tz, end=True) if a.until else None
     if since is not None or until is not None:
-        where.append("t.ts_ms > 0")
+        where.append(f"t.{col} > 0")
     if since is not None:
-        where.append("t.ts_ms >= ?")
-        params.append(since * 1000)
-    if until is not None:
-        where.append("t.ts_ms <= ?")
-        params.append(until * 1000 + 999)
+        where.append(f"t.{col} >= ?")
+        params.append(since * scale)
+    if until is not None:                   # its last unit: --until is inclusive
+        where.append(f"t.{col} <= ?")
+        params.append(until * scale + scale - 1)
     if not a.include_deleted:
         where.append(app["deleted_sql"])
     own = app["filters"](a, where, params)
@@ -869,6 +877,12 @@ def rows_by_id(con, app, ids):
         got.update((r["id"], r) for r in con.execute(
             f"SELECT t.* FROM {app['query_table']} t WHERE t.id IN ({','.join('?' * len(part))})", part))
     return [got[i] for i in ids if i in got]
+
+
+def changed_containers(con, app, seq):
+    """The containers with a row folded after ledger seq: APP's changed when the content table has a seq column."""
+    return [r[0] for r in con.execute(f"SELECT DISTINCT {app['container']} FROM {app['query_table']} WHERE seq > ?",
+                                      (seq,))]
 
 
 def neighbours(con, app, r, n, hide):
@@ -947,7 +961,7 @@ def aggregate(con, app, a, q, flt, tz):
         extra = g.get("extra", ())
         found = con.execute(f"SELECT {', '.join([g['label'], *(c for _, c in extra)])} FROM {g['table']} "
                             f"WHERE {g['key']}=?", (r["gid"],)).fetchone() if g.get("table") else None
-        label = (found[0] if found else None) or r["gid"] or g.get("fallback", r["gid"])
+        label = (found[0] if found else None) or g.get("untitled") or r["gid"] or g.get("fallback", r["gid"])
         out.append({g["key"]: r["gid"], "label": label, **{k: found[c] if found else "" for k, c in extra},
                     "n": r["n"], **day_span(r["f"], r["l"], tz)})
     return {"mode": a.mode, "total": rows[0]["total"] if rows else 0, "rows": out}
@@ -1147,8 +1161,7 @@ def old_driver(app):
     core: what the registry, check and collect read. Coexistence: goes when they read APP, with the last app's move."""
     full = complete(app)
     spec = SimpleNamespace(name=app.get("name"), stamp=lambda: stamp(full))
-    drv = SimpleNamespace(spec=spec, changed_containers=lambda con, seq: [r[0] for r in con.execute(
-        f"SELECT DISTINCT {full['container']} FROM {full['query_table']} WHERE seq > ?", (seq,))])
+    drv = SimpleNamespace(spec=spec, changed_containers=full["changed"])
     if "chunk_units" in app:
         drv.chunk_units = app["chunk_units"]
     return SimpleNamespace(APP=app, SPEC=spec, DRIVER=drv)

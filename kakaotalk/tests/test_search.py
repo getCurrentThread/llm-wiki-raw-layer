@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
-"""kakaotalk's search index built from a real three-round capture ledger: incremental == rebuild, hidden / never-indexed
-rows, hit fields, the fold's purge and origin bits. Not covered, on purpose: source precedence (kakao.derive), filter/mode variants (core)."""
+"""kakaotalk on rawlayer/core/search.py, built from a real three-round capture ledger: incremental == rebuild, hidden /
+never-indexed rows, hit fields, the fold's purge and origin bits. Not covered, on purpose: source precedence
+(kakao.merge), filter/mode variants (core)."""
 import json
 import sqlite3
 import unittest
 from contextlib import closing
+from unittest import mock
 
-from rawlayer.search import index
+from rawlayer.core import search as s
+from rawlayer.search import fts
 from kakaotalk import search as kakao
 from kakaotalk.tests import edbfix as E
 from kakaotalk.tests.fixtures import BIG, Fixture, make_room, make_user_db
@@ -78,26 +81,38 @@ def dump(con):
     return out
 
 
-def fold(runs, full):
-    """An in-memory index folded from `runs` (catch-up runs of manifests of records) as index.update does: a run per
-    applier when catching up, one applier then finish() and the FTS rebuild when `full`."""
+def empty(full):
+    """An empty index in memory, as a rebuild (full: no FTS triggers yet) or a catch-up finds it."""
     con = sqlite3.connect(":memory:", isolation_level=None)
-    con.executescript(index.META_DDL)
-    kakao.SPEC.create_tables(con)
-    if not full:
-        kakao.SPEC.create_triggers(con)
-    seq = 0
+    con.executescript(s.META_DDL)
+    con.executescript(kakao.APP["schema"])
+    con.execute(fts.fts_ddl("kakao"))
+    for stmt in () if full else s.fts_triggers("kakao"):
+        con.execute(stmt)
+    return con
+
+
+def fold_manifest(con, st, seq, recs):
+    """recs as the records of manifest seq, through the core's fold_manifest (the ledger read left out)."""
+    with mock.patch.object(s, "records", lambda raw, man, origins: iter(recs)):
+        s.fold_manifest(con, None, s.complete(kakao.APP), {"seq": seq}, seq, st)
+
+
+def fold(runs, full):
+    """An in-memory index folded from `runs` (catch-up runs of manifests of records) as the core's update does: a
+    state per run when catching up, one state then finish() and the FTS rebuild when `full`."""
+    con = empty(full)
+    seq, st = 0, None
     for run in runs:
-        app = kakao.SPEC.applier(con, full) if not full or seq == 0 else app
+        st = s.new_state(kakao.APP, full) if not full or seq == 0 else st
         for manifest in run:
             seq += 1
-            for rec in manifest:
-                app.record(rec, seq)
-            app.end_manifest(seq)
+            fold_manifest(con, st, seq, manifest)
     if full:
-        app.finish()
+        kakao.APP["finish"](con)
         con.execute("INSERT INTO kakao_fts(kakao_fts) VALUES('rebuild')")
-        kakao.SPEC.create_triggers(con)
+        for stmt in s.fts_triggers("kakao"):
+            con.execute(stmt)
     return con
 
 
@@ -124,7 +139,7 @@ class Scenario(unittest.TestCase):
         cls.cfg = cls.sc.fx.config_path
         for _rnd in (1, 2, 3):
             assert cls.sc.next_round() == 0
-            rc, _out, err = rs("index", "--config", cls.cfg, "--source", "kakaotalk", "--json")
+            rc, _out, err = rs("index", "--config", cls.cfg, "--json")
             assert rc == 0, err
         cls.records = appfix.records(cls.sc.fx)
 
@@ -195,12 +210,9 @@ class TestApplier(unittest.TestCase):
     """The fold on hand-made records."""
 
     def setUp(self):
-        self.con = sqlite3.connect(":memory:", isolation_level=None)
+        self.con = empty(full=False)
         self.addCleanup(self.con.close)
-        self.con.executescript(index.META_DDL)
-        kakao.SPEC.create_tables(self.con)
-        kakao.SPEC.create_triggers(self.con)
-        self.app = kakao.SPEC.applier(self.con, full=False)
+        self.st = s.new_state(kakao.APP, False)
 
     def rec(self, origin, key, rev, op="put", native=None):
         return {"v": 1, "kind": "msg", "origin": origin, "key": key, "rev": rev, "op": op, "native": native, "derived": None, "ts_ms": None}
@@ -216,16 +228,13 @@ class TestApplier(unittest.TestCase):
 
     def test_purge_stale_and_bad_records(self):
         key = "kakao:9:msg:1"
-        self.app.record(self.rec("backup_decrypted", key, 1, native={"message": "원문 텍스트", "type": 1}), 1)
-        self.app.end_manifest(1)
+        fold_manifest(self.con, self.st, 1, [self.rec("backup_decrypted", key, 1, native={"message": "원문 텍스트", "type": 1})])
         self.assertEqual(self.con.execute("SELECT origins, gone, message, deleted FROM kakao").fetchone(), (BACKUP, 0, "원문 텍스트", 0))
-        self.app.record(self.rec("backup_decrypted", key, 1, native={"message": "다른 것"}), 2)  # stale rev
-        self.app.record(None, 2)                                                                     # a record of no shape
-        self.app.end_manifest(2)
-        counts = index.read_counts(self.con)
+        fold_manifest(self.con, self.st, 2, [self.rec("backup_decrypted", key, 1, native={"message": "다른 것"}),   # stale rev
+                                             None])                                                              # no shape
+        counts = dict(self.con.execute("SELECT k, n FROM counts"))
         self.assertEqual((counts["stale_rev"], counts["bad_record"]), (1, 1))
-        self.app.record(self.rec("backup_decrypted", key, 2, op="purged"), 3)
-        self.app.end_manifest(3)
+        fold_manifest(self.con, self.st, 3, [self.rec("backup_decrypted", key, 2, op="purged")])
         origins, _gone, message, _d = self.con.execute("SELECT origins, gone, message, deleted FROM kakao").fetchone()
         self.assertEqual((origins & BACKUP, message), (0, ""))
 

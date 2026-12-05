@@ -138,8 +138,8 @@ def fresh(case, full=False):
 
 def fold(con, st, seq, recs):
     """recs as the records of manifest seq, through the core's fold_manifest (the ledger read left out)."""
-    with mock.patch.object(s, "records", lambda raw, man, origin: iter(recs)):
-        s.fold_manifest(con, None, APP, {"seq": seq}, seq, st)
+    with mock.patch.object(s, "records", lambda raw, man, origins: iter(recs)):
+        s.fold_manifest(con, None, s.complete(APP), {"seq": seq}, seq, st)
 
 
 class TestApplier(unittest.TestCase):
