@@ -6,12 +6,14 @@ import json
 import sqlite3
 import unittest
 from unittest.mock import patch
+from rawlayer import collect, registry
 from rawlayer.capture.config import Config
+from rawlayer.core import search as s
 from rawlayer.search import index
 from config.apps import APPS
 from gmail.fetch import sync
-from gmail.search import SPEC
-from .fixtures import Fixture, Server, LABEL, MID, OTHER, raw_message
+from gmail.search import APP
+from .fixtures import Fixture, Server, LABEL, MID, OTHER, THREAD, raw_message
 from tests.core import appfix as h
 
 
@@ -24,7 +26,7 @@ class IntegrationTests(unittest.TestCase):
 
     def build(self):
         self.assertEqual(h.capture(self.fx), 0)
-        index.update(self.fx.data_root, SPEC)
+        s.update(self.fx.data_root, APP)
 
     def query(self, *args):
         rc, out, err = h.run_rawsearch(["gmail", "--config", self.fx.config_path, "--json", "--fields", "all", *args])
@@ -32,7 +34,7 @@ class IntegrationTests(unittest.TestCase):
         return json.loads(out)
 
     def snapshot(self):
-        with contextlib.closing(sqlite3.connect(index.index_path(self.fx.data_root, SPEC))) as con:
+        with contextlib.closing(sqlite3.connect(s.index_path(self.fx.data_root, APP))) as con:
             return {t: con.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall()
                     for t in ("msgs", "states", "labels", "membership", "counts")}
 
@@ -48,8 +50,26 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.query("deployment")["total"], 0)
         self.assertEqual(self.query("deployment", "--include-deleted")["total"], 2)
         incremental = self.snapshot()
-        index.update(self.fx.data_root, SPEC, rebuild=True)
+        s.update(self.fx.data_root, APP, rebuild=True)
         self.assertEqual(incremental, self.snapshot())
+
+    def test_labels_thread_and_collect(self):
+        """--mode places counts the mails per label (the total each mail once), --thread selects a thread by its hex
+        id, there is no --list, and collect reads the registry's old-shape view, whose containers are mails (the two
+        of one month: one file)."""
+        self.build()
+        env = self.query("deployment", "--mode", "places")
+        self.assertEqual((env["total"], sorted((r["label"], r["n"]) for r in env["rows"])),
+                         (2, [("INBOX", 2), (LABEL, 1)]))
+        self.assertEqual(self.query("--thread", THREAD)["total"], 2)
+        for bad in (["--thread", "xyz"], ["--list"]):
+            self.assertEqual(h.run_rawsearch(["gmail", "--config", self.fx.config_path, *bad])[0], 2)
+        drv = registry.search_modules()["gmail"].DRIVER
+        con, _meta, fresh = index.open_search(self.fx.data_root, drv.spec)
+        self.addCleanup(con.close)
+        self.assertEqual(sorted(drv.changed_containers(con, 0)), [MID, OTHER])
+        rep = collect.export("gmail", "mail", drv, con, self.fx.base / "vault", dry_run=True)
+        self.assertEqual((rep["files"], rep["written"], fresh["stale"]), (1, 1, False))
 
     def test_schedule_credential_checks(self):
         """For all of gm_sync on or off, an empty or set user, and an app password path that is fine, missing, in a

@@ -335,8 +335,8 @@ class TestSearch(Scenario):
                     self.assertEqual((len(keys), len(set(keys))), (5, 5))
 
 
-KEYS = ("date", "channel", "team", "guild", "page_title", "page_id", "project", "session_id", "sender", "role", "text",
-        "tools", "snippet", "cut", "root")
+KEYS = ("date", "channel", "team", "guild", "page_title", "page_id", "subject", "thread_id", "project", "session_id",
+        "sender", "role", "text", "tools", "recipients", "snippet", "cut", "root")
 CELLS = ("plain", "a\nb", "a | b", "", "넓은 한글 칸 " * 4, "x" * 30, None, "@m 같은 공지가 여기 있습니다 " * 2)
 
 
@@ -370,10 +370,11 @@ class TestOutputForms(unittest.TestCase):
             env = self.env(rng)
             fields, width = rng.choice(((), ("date", "text"), ("text", "tools", "channel"))), rng.choice((0, 10, 140))
             with self.subTest(case=case):
-                for w, place in itertools.product((20, 140), ("channel", "page_title", "project")):
+                for w, place in itertools.product((20, 140), ("channel", "page_title", "subject", "project")):
                     with mock.patch.object(drv, "PLACE_KEYS", (place,)):
                         self.assertEqual(s.lines(env, w, place), drv.lines(env, w))
-                for f, old in ((lambda rows: s.cut_texts(rows, 5), lambda rows: drv.cut_texts(rows, 5)),
+                for f, old in ((lambda rows: s.cut_texts(rows, 5, ("text", "tools", "recipients")),
+                                lambda rows: drv.cut_texts(rows, 5)),
                                (lambda rows: s.dedup(rows, drv.ALSO_KEYS), drv.dedup)):
                     a, b = copy.deepcopy(env["rows"]), copy.deepcopy(env["rows"])
                     self.assertEqual((f(a), a), (old(b), b))

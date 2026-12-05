@@ -6,10 +6,10 @@ import unittest
 from unittest.mock import patch
 from rawlayer.capture import fsio, publicout
 from rawlayer.capture.model import ContainerError
-from rawlayer.search import index
+from rawlayer.core import search as s
 from gmail.fetch import sync, main
 from gmail.origins import MAX_MS, containers, safe_rel
-from gmail.search import SPEC
+from gmail.search import APP
 from appkit.archive import FetchError, load
 from .fixtures import Fixture, Server, MID
 from tests.core import appfix as h
@@ -104,7 +104,7 @@ class HardeningTests(unittest.TestCase):
         self.assertEqual(h.manifests(fx)[-1]["origins"]["gm_archive"]["notes"],
                          {"pk_bad": len(BAD_RECORDS) - ts_bad, "ts_bad": ts_bad})
         self.assertEqual(h.invariants(fx)[0], {})
-        index.update(fx.data_root, SPEC)
+        s.update(fx.data_root, APP)
 
     def test_fetch_cli_exit_codes_and_no_private_value_in_output(self):
         for result, expected in (({"status": "ok", "errors": 0}, 0), ({"status": "ok", "errors": 1}, 75),

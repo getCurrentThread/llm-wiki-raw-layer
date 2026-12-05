@@ -36,24 +36,27 @@ APP, the app contract ([default]; a key without one is required):
   hide(a)              " AND ..." on the rows of the default neighbours [" AND <deleted_sql>" unless --include-deleted]
   sort_cols            the keyset sort key, outermost first: the browse order and the --before/--after cursor
   cursor(value, flag)  a cursor -> its sort key values (a usage() failure when it is malformed)
-  context_col          the column --context's neighbours share; collect's containers
+  context_col          the column --context's neighbours share
+  container            the column of collect's containers, which chunk_units takes [context_col]
   neighbours(con, r, n, a)  a hit's --context rows, r among them [the n rows before r in its context_col by the sort
                        key, r, then the n after]
   fields               the keys of a hit row the compact JSON keeps
   shared               the keys of a row's container: a compact row leaves out those its envelope (a context row:
                        its hit) holds with the same value [none]
   also                 the keys of a folded row that --dedup's also names, in this order [date, sender]
+  cut                  the keys of a row whose strings --max-text cuts [text]
   place                the key of a row's place in --format lines (a context row without one: its hit's) [none]
   groups               {mode: {col, key, table, label, extra, fallback}}: the group modes of --mode; a row per col
                        value, under key, labelled from table's label column (also its extra (key, column) pairs);
-                       a group with no label takes its id, else fallback
+                       a group with no label takes its id, else fallback. A mode the app counts itself:
+                       {aggregate(con, a, sql, params, tz)} -> its result, sql the matching rows' FROM ... WHERE
   arguments            [(flag, add_argument keywords)], the app's own options [none]
   check(a)             the app's own usage errors [none]
   filters(a, where, params)  appends the app's WHERE parts on t -> true when they select rows
   summary(a, flt)      the envelope's filters
   hit(r, tz, marks, width)   a row of the envelope; context_row(c, a, tz): a --context row [hit, no marks]
   unit, unit_rows(con, a, query, tz)  the attribute of the whole-unit option (--session, --thread) and its rows [none]
-  list(con, a, tz, flt)  the --list rows
+  list(con, a, tz, flt)  the --list rows [none: no --list]
   sender_help, hits_noun, browse_hint  --sender's help [of a sender name], the cursor error's noun [messages], the
                        error of a search with no query and no selection
   chunk_units(con, container)  a container's units for collect (rawlayer/collect.py)"""
@@ -113,7 +116,9 @@ def complete(app):
     out = {"state": dict, "deleted_count": "coalesce(sum(deleted), 0)", "query_table": app.get("table"),
            "text_col": "message", "deleted_sql": "t.deleted = 0", "arguments": (), "check": lambda a: None,
            "unit": None, "sender_help": "substring of the sender name (or an exact user id)", "hits_noun": "messages",
-           "shared": (), "also": ("date", "sender"), "place": None, "title": False, **app}
+           "shared": (), "also": ("date", "sender"), "cut": ("text",), "place": None, "title": False, "list": None,
+           **app}
+    out.setdefault("container", out.get("context_col"))
     out.setdefault("hide", lambda a: "" if a.include_deleted else " AND " + out["deleted_sql"])
     out.setdefault("neighbours", lambda con, r, n, a: neighbours(con, out, r, n, out["hide"](a)))
     out.setdefault("context_row", lambda c, a, tz: out["hit"](c, tz, [], a.width))
@@ -676,7 +681,8 @@ def parser(prog, **kw):
 
 
 def search_parser(app):
-    """`search <name>`'s arguments: the shared ones, --in and --list, the app's own, then the cursors."""
+    """`search <name>`'s arguments: the shared ones, --in and --list (an app that lists), the app's own, then the
+    cursors."""
     p = parser("manage.py search " + app["name"], description=app["doc"], epilog=EPILOG)
     add = p.add_argument
     add("--config", help="config file, only data_root is read (manage.py passes the app's own)")
@@ -716,8 +722,9 @@ def search_parser(app):
     add("--in", dest="places", action="append", default=[], metavar="NAME",
         help="only the rooms, channels, labels, pages or projects whose name holds this, or the one "
              "with this exact id (repeat for several)")
-    add("--list", action="store_true",
-        help="the rooms, channels, pages or sessions by message count, most first (with --in: the matching ones)")
+    if app["list"]:
+        add("--list", action="store_true",
+            help="the rooms, channels, pages or sessions by message count, most first (with --in: the matching ones)")
     for flag, kw in app["arguments"]:
         add(flag, **kw)
     add("--before", metavar="CURSOR", help="browse: the page older than this cursor (a cursor is printed with each page)")
@@ -929,6 +936,8 @@ def aggregate(con, app, a, q, flt, tz):
         cut = len(kept) - a.limit if 0 < a.limit < len(kept) else 0       # the newest --limit months
         return {"mode": "timeline", "total": sum(r["n"] for r in rows), "rows": kept[cut:], "omitted_buckets": cut}
     g = app["groups"][a.mode]
+    if "aggregate" in g:
+        return g["aggregate"](con, a, sql, params, tz)
     # the total is the sum over every group (the window runs before LIMIT): one pass over the matches
     rows = con.execute(f"SELECT {g['col']} AS gid, count(*) AS n, MIN(CASE WHEN t.ts > 0 THEN t.ts END) AS f, "
                        f"MAX(CASE WHEN t.ts > 0 THEN t.ts END) AS l, sum(count(*)) OVER () AS total {sql} "
@@ -985,7 +994,7 @@ def search(app, argv):
         flt = filters(app, a, tz)
         if unit:
             res = app["unit_rows"](con, a, query, tz)
-        elif a.list:
+        elif app["list"] and a.list:
             res = app["list"](con, a, tz, flt)
         else:
             if q is None and not flt["selector"]:
@@ -1013,7 +1022,7 @@ def search(app, argv):
             note(f"nothing matched: not proof of absence (index seq {fresh['seq']} of ledger seq "
                  f"{fresh['ledger_seq']}) -- widen the terms or drop a filter before concluding")
         folded = a.dedup and dedup(res["rows"], app["also"])    # whole texts: two that differ past --max-text differ
-        if a.max_text and (cut := cut_texts(res["rows"], a.max_text)):
+        if a.max_text and (cut := cut_texts(res["rows"], a.max_text, app["cut"])):
             note(f"{cut} text(s) longer than --max-text {a.max_text} were cut there (cut: true); "
                  f"--max-text 0 prints them whole")
         if res["mode"] == "hits" and res["total"] > shown:
@@ -1037,24 +1046,22 @@ def search(app, argv):
 
 
 # ------------------------------------------------------------------------------------------------ output
-# the row keys CUT names are those of the apps on this core (rawlayer/search/driver.py's name every app's)
 
-CUT = ("text", "tools")                                     # what --max-text cuts
 DEDUP_MIN = 20          # shorter texts ("네", "확인했습니다") are separate events, not copies of a notice
 MARKS = ("snippet", "cut", "hit", "root", "context", "also")    # what a mode adds to a hit row
 QUIET = ("normalized_query", "relaxed", "window", "filters", "notes")   # in the envelope only when they say something
 
 
-def cut_texts(rows, n):
-    """Cut the CUT strings of rows (and of their context rows) longer than n + 1 characters to n + "…" (one of n + 1
-    would lose a character and save none), marking the row cut: true -> how many were cut."""
+def cut_texts(rows, n, keys):
+    """Cut the strings under keys of rows (and of their context rows) longer than n + 1 characters to n + "…" (one of
+    n + 1 would lose a character and save none), marking the row cut: true -> how many were cut."""
     cut = 0
     for row in rows:
-        for k in CUT:
+        for k in keys:
             if isinstance(row.get(k), str) and len(row[k]) > n + 1:
                 row[k], row["cut"] = row[k][:n] + "…", True
                 cut += 1
-        cut += cut_texts(row["context"] if isinstance(row.get("context"), list) else (), n)
+        cut += cut_texts(row["context"] if isinstance(row.get("context"), list) else (), n, keys)
     return cut
 
 
@@ -1141,7 +1148,7 @@ def old_driver(app):
     full = complete(app)
     spec = SimpleNamespace(name=app.get("name"), stamp=lambda: stamp(full))
     drv = SimpleNamespace(spec=spec, changed_containers=lambda con, seq: [r[0] for r in con.execute(
-        f"SELECT DISTINCT {full['context_col']} FROM {full['query_table']} WHERE seq > ?", (seq,))])
+        f"SELECT DISTINCT {full['container']} FROM {full['query_table']} WHERE seq > ?", (seq,))])
     if "chunk_units" in app:
         drv.chunk_units = app["chunk_units"]
     return SimpleNamespace(APP=app, SPEC=spec, DRIVER=drv)
