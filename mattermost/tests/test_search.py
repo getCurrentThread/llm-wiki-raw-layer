@@ -1,16 +1,20 @@
 # -*- coding: utf-8 -*-
-"""rawsearch mattermost on a real capture ledger (two rounds: an edit, a deleted reply, a rename, a moved channel file):
-incremental index == full rebuild, hidden and kept text, hit fields, and the fold of a purge on hand-made records."""
+"""mattermost on rawlayer/core/search.py, on a real capture ledger (two rounds: an edit, a deleted reply, a rename, a
+moved channel file): incremental index == full rebuild, hidden and kept text, hit fields, collect through the registry's
+old-shape view, and the fold of a purge on hand-made records."""
 import json
 import random
 import shutil
 import sqlite3
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from rawlayer import collect, registry
 from rawlayer.capture import fsio
+from rawlayer.core import search as s
 from rawlayer.search import fts, index
-from mattermost import search as matter
+from mattermost.search import APP
 from mattermost.tests.fixtures import TEST_PARENT, Fixture, post
 from tests.core import appfix as h
 from tests.core import test_fts as tf
@@ -72,7 +76,7 @@ class TestSearch(unittest.TestCase):
             shutil.rmtree(cls.fx.mm / "posts", ignore_errors=True)       # a moved channel file leaves no copy
             cls.fx.mm_write(channels(rnd), USERS)
             assert h.capture(cls.fx, ["mm_archive"]) == 0
-            rc, _out, err = rs("index", "--config", cls.fx.config_path, "--source", "mattermost", "--json")
+            rc, _out, err = rs("index", "--config", cls.fx.config_path, "--json")
             assert rc == 0, err
         cls.cfg = cls.fx.config_path
 
@@ -82,7 +86,7 @@ class TestSearch(unittest.TestCase):
                                for q in ("10월", "수정", "배포", "3시", "joined", "답글")}
         base, cfg, dr = h.clone_data_root(self.fx.data_root, TEST_PARENT)
         self.addCleanup(h.force_rmtree, base)
-        rc, out, _err = rs("index", "--config", cfg, "--source", "mattermost", "--json", "--rebuild")
+        rc, out, _err = rs("index", "--config", cfg, "--json", "--rebuild")
         rep = json.loads(out)["mattermost"]
         self.assertEqual((rc, rep["action"], rep["seq"], rep["manifests"]), (0, "rebuilt", 2, 2))
         self.assertEqual(dump(dr), dump(self.fx.data_root))
@@ -104,36 +108,54 @@ class TestSearch(unittest.TestCase):
                          ("mm:post:p5", "cb", "공지 이전", "bravo", "2024-10-07 15:00", f"{ms(7, 15)}.p5"))
         self.assertEqual(search(self.cfg, "배포 답글", "--include-deleted")["rows"][0]["root_id"], "p2")
 
+    def test_collect_reads_the_old_shape(self):
+        """collect's path (rawlayer/commands/collect.py) on the registry's view of APP: open, stamp check, export."""
+        drv = registry.search_modules()["mattermost"].DRIVER
+        con, _meta, fresh = index.open_search(self.fx.data_root, drv.spec)
+        self.addCleanup(con.close)
+        self.assertEqual(sorted(drv.changed_containers(con, 0)), ["ca", "cb"])
+        rep = collect.export("mattermost", "chat", drv, con, self.fx.base / "vault", dry_run=True)
+        self.assertEqual((rep["files"], rep["written"], fresh["stale"]), (2, 2, False))
+
 
 def rec(key, rev, op="put", native=None):
     return {"v": 1, "kind": key.split(":")[1], "origin": "mm_archive", "key": key, "rev": rev, "op": op,
             "native": native, "derived": {} if op == "put" else None, "ts_ms": None}
 
 
+def fresh(case, full=False):
+    """An empty index in memory, as a rebuild (full: no FTS triggers yet) or a catch-up finds it."""
+    con = sqlite3.connect(":memory:", isolation_level=None)
+    case.addCleanup(con.close)
+    fts.register_functions(con)
+    con.executescript(s.META_DDL)
+    con.executescript(APP["schema"])
+    con.execute(fts.fts_ddl("matter"))
+    for stmt in () if full else s.fts_triggers("matter"):
+        con.execute(stmt)
+    return con
+
+
+def fold(con, st, seq, recs):
+    """recs as the records of manifest seq, through the core's fold_manifest (the ledger read left out)."""
+    with mock.patch.object(s, "records", lambda raw, man, origin: iter(recs)):
+        s.fold_manifest(con, None, APP, {"seq": seq}, seq, st)
+
+
 class TestApplier(unittest.TestCase):
     """The fold on hand-made records."""
 
-    def fresh(self, full=False):
-        con = sqlite3.connect(":memory:", isolation_level=None)
-        con.executescript(index.META_DDL)
-        matter.SPEC.create_tables(con)
-        if not full:
-            matter.SPEC.create_triggers(con)
-        self.addCleanup(con.close)
-        return con
-
     def test_stale_absent_and_purged(self):
-        con = self.fresh()
-        app, key = matter.SPEC.applier(con, full=False), "mm:post:p1"
+        con = fresh(self)
+        st, key = s.new_state(APP, False), "mm:post:p1"
         row = lambda: con.execute("SELECT held, gone, message, channel_id FROM matter").fetchone()   # noqa: E731
         for seq, r in ((1, rec(key, 1, native={"message": "원문 텍스트", "channel_id": "c1", "create_at": 1})),
                        (2, rec(key, 1, native={"message": "다른 것"}))):     # a stale rev changes nothing
-            app.record(r, seq)
-            app.end_manifest(seq)
-        self.assertEqual((row(), index.read_counts(con)["stale_rev"]), ((1, 0, "원문 텍스트", "c1"), 1))
+            fold(con, st, seq, [r])
+        self.assertEqual((row(), dict(con.execute("SELECT k, n FROM counts"))["stale_rev"]),
+                         ((1, 0, "원문 텍스트", "c1"), 1))
         for seq, op, expected in ((3, "absent", (0, 1, "원문 텍스트", "c1")), (4, "purged", (0, 1, "", "c1"))):
-            app.record(rec(key, seq - 1, op=op), seq)
-            app.end_manifest(seq)
+            fold(con, st, seq, [rec(key, seq - 1, op=op)])
             self.assertEqual(row(), expected)
         self.assertEqual(con.execute("SELECT n, n_gone FROM channels WHERE channel_id='c1'").fetchone(), (1, 1))
 
@@ -142,15 +164,12 @@ class TestApplier(unittest.TestCase):
                 (1, rec("mm:post:p2", 1, native={"message": "남는 글", "channel_id": "cy"})),
                 (2, rec("mm:post:p1", 2, native={"message": "옮길 글", "channel_id": "cy"})),
                 (2, rec("mm:user:u1", 1, native={"username": "kilo"}))]
-        inc, full = self.fresh(), self.fresh(full=True)
-        apps = (matter.SPEC.applier(inc, full=False), matter.SPEC.applier(full, full=True))
-        for app in apps:
+        inc, full = fresh(self), fresh(self, full=True)
+        for con, is_full in ((inc, False), (full, True)):
+            st = s.new_state(APP, is_full)
             for seq in (1, 2):
-                for s, r in recs:
-                    if s == seq:
-                        app.record(r, seq)
-                app.end_manifest(seq)
-        apps[1].finish()
+                fold(con, st, seq, [r for at, r in recs if at == seq])
+        APP["finish"](full)
         for t in ("channels", "users", "ch_src"):
             self.assertEqual(sorted(inc.execute(f"SELECT * FROM {t}")), sorted(full.execute(f"SELECT * FROM {t}")), t)
         self.assertEqual(sorted(inc.execute(f"SELECT {COLS} FROM matter")), sorted(full.execute(f"SELECT {COLS} FROM matter")))
@@ -167,23 +186,17 @@ class FileNameProperty(unittest.TestCase):
         seen = dict.fromkeys(("files_body", "junction_hit", "name_only_hit", "exclude", "nonempty"), 0)
         for seed in range(self.CORPORA):
             rng = random.Random(seed)
-            con = sqlite3.connect(":memory:", isolation_level=None)
-            self.addCleanup(con.close)
-            con.executescript(index.META_DDL)
-            matter.SPEC.create_tables(con)
-            matter.SPEC.create_triggers(con)
-            fts.register_functions(con)
-            app, truth = matter.SPEC.applier(con, full=False), {}
+            con, recs, truth = fresh(self), [], {}
             for i in range(rng.randint(5, 20)):
                 msg = tf.gen_body(rng) if rng.random() < 0.7 else ""
                 names = [n for n in (tf.gen_body(rng).strip() for _ in range(rng.randint(0, 3))) if n]
                 native = {"message": msg, "channel_id": "c1", "create_at": 1,
                           "metadata": {"files": [{"id": f"f{j}", "name": n} for j, n in enumerate(names)]}}
-                app.record(rec(f"mm:post:p{i}", 1, native=native), 1)
+                recs.append(rec(f"mm:post:p{i}", 1, native=native))
                 text = msg.strip()
                 truth[f"p{i}"] = text + "\n" + " ".join(names) if text and names else text or " ".join(names)
                 seen["files_body"] += bool(names and not text)
-            app.end_manifest(1)
+            fold(con, s.new_state(APP, False), 1, recs)
             # terms come from the message, a file name, and the junction of the two
             pool = list(truth.values()) + [t[max(0, t.find("\n") - 2):t.find("\n") + 3] for t in truth.values() if "\n" in t]
             for _ in range(25):
@@ -192,7 +205,7 @@ class FileNameProperty(unittest.TestCase):
                     q = fts.build_fts_query(tf.render_query(items))
                 except fts.QueryError:
                     continue
-                frm, where, params = fts.sql_parts(q, "matter", "matter_fts", text_col=matter.DRIVER.text_col)
+                frm, where, params = fts.sql_parts(q, "matter", "matter_fts", text_col=APP["text_col"])
                 got = {r[0] for r in con.execute(f"SELECT t.post_id FROM {frm} WHERE {' AND '.join(where) or '1'}", params)}
                 want = {p for p, body in truth.items() if tf.t_query_matches(body, items)}
                 self.assertEqual(got, want, f"seed={seed} query={tf.render_query(items)!r} truth={truth!r}")

@@ -91,5 +91,5 @@ class OddRecordProperty(unittest.TestCase):
         self.assertIn(capture(fx), (0, 75))
         self.assertIn("mm:post:p0", by_key(records(fx)))
         self.assertEqual(invariants(fx)[0], {})
-        rc, _out, err = run_rawsearch(["index", "--config", fx.config_path, "--source", "mattermost", "--json"])
+        rc, _out, err = run_rawsearch(["index", "--config", fx.config_path, "--json"])
         self.assertEqual(rc, 0, err)

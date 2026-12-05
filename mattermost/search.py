@@ -48,15 +48,12 @@ import re
 
 from rawlayer.capture.canon import as_int
 from rawlayer.capture.model import OPS
-from rawlayer.search import index
-from rawlayer.search import driver as drv
-from rawlayer.search import fts
-from rawlayer.search.index import UsageError
+from rawlayer.core import search as s
+from rawlayer.search import fts as tx
 
-NAME = "mattermost"
 ORIGIN = "mm_archive"
-_I64 = 2 ** 63
-_KEY = re.compile(r"^mm:(post|file|ch|user|blob):(.+)$", re.S)
+I64 = 2 ** 63
+KEY = re.compile(r"^mm:(post|file|ch|user|blob):(.+)$", re.S)
 
 SCHEMA = """
 CREATE TABLE matter(
@@ -107,21 +104,27 @@ CREATE TABLE channels(
 """
 
 # labels of a row from the user / channel records as they are now (both build modes use exactly this)
-_LABELS = ("sender = coalesce((SELECT u.username FROM users u WHERE u.user_id = matter.user_id), ''), "
-           "channel = coalesce((SELECT c.label FROM ch_src c WHERE c.channel_id = matter.channel_id), ''), "
-           "team = coalesce((SELECT c.team FROM ch_src c WHERE c.channel_id = matter.channel_id), ''), "
-           "stored = coalesce((SELECT json_group_object(b.file_id, b.path) FROM blobs b "
-           "WHERE b.post_id = matter.post_id AND b.held = 1 HAVING count(*) > 0), '')")
-_POST_COLS = ("rev", "seq", "held", "channel_id", "ts", "ts_ms", "user_id", "type", "body_from", "root_id",
-              "reply_count", "file_ids", "files", "edited", "deleted", "system", "gone")
+LABELS = ("sender = coalesce((SELECT u.username FROM users u WHERE u.user_id = matter.user_id), ''), "
+          "channel = coalesce((SELECT c.label FROM ch_src c WHERE c.channel_id = matter.channel_id), ''), "
+          "team = coalesce((SELECT c.team FROM ch_src c WHERE c.channel_id = matter.channel_id), ''), "
+          "stored = coalesce((SELECT json_group_object(b.file_id, b.path) FROM blobs b "
+          "WHERE b.post_id = matter.post_id AND b.held = 1 HAVING count(*) > 0), '')")
+POST_COLS = ("rev", "seq", "held", "channel_id", "ts", "ts_ms", "user_id", "type", "body_from", "root_id",
+             "reply_count", "file_ids", "files", "edited", "deleted", "system", "gone")
+
 
 def _s(v):
     """A stripped str, or '' for anything that is not a str."""
-    return index.clean(v.strip()) if isinstance(v, str) else ""
+    return s.clean(v.strip()) if isinstance(v, str) else ""
+
+
+def ident(v):
+    """An id field (channel_id, user_id, root_id): a str, else ''."""
+    return s.clean(v) if isinstance(v, str) else ""
 
 
 def file_names(native):
-    """File names of a post: metadata.files[].name, else (mattertok's slim format) _files[].name."""
+    """metadata.files[].name, else (mattertok's slim format) _files[].name."""
     md = native.get("metadata")
     files = md.get("files") if isinstance(md, dict) else None
     if not isinstance(files, list) or not files:
@@ -131,14 +134,14 @@ def file_names(native):
     return [n for n in (_s(f.get("name")) for f in files if isinstance(f, dict)) if n]
 
 
-def post_text(native, counts=None):
-    """(text, body_from) of a post -- the knowledge-base corpus rule (build_corpus.post_text), made total:
-    values of the wrong type are skipped (a non-str message is counted as body_other)."""
+def post_text(native, counts):
+    """(text, body_from): the message, else the attachment texts, else the file names (a non-str message is counted
+    as body_other)."""
     msg = native.get("message")
     if isinstance(msg, str):
         if msg.strip():
-            return index.clean(msg.strip()), "message"
-    elif msg is not None and counts is not None:
+            return s.clean(msg.strip()), "message"
+    elif msg is not None:
         counts["body_other"] += 1
     parts = []
     props = native.get("props")
@@ -155,423 +158,375 @@ def post_text(native, counts=None):
             if isinstance(fld, dict):
                 v = " ".join(str(fld.get(k) or "").strip() for k in ("title", "value")).strip()
                 if v:
-                    parts.append(index.clean(v))
+                    parts.append(s.clean(v))
     if parts:
         return "\n".join(parts), "attachment"
     names = file_names(native)
-    if names:
-        return " ".join(names), "files"
-    return "", ""
+    return (" ".join(names), "files") if names else ("", "")
 
 
-def _ts_ms(ts_ms, create_at):
+def ts_ms_of(ts_ms, create_at):
     """create_at in ms when it is a plausible epoch (2001..2286), else 0."""
     for v in (ts_ms, as_int(create_at)):
-        if index.is_int(v) and 1_000_000_000_000 <= v < 10_000_000_000_000:
+        if s.is_int(v) and 1_000_000_000_000 <= v < 10_000_000_000_000:
             return v
     return 0
 
 
-def _ident(v):
-    """An id field (channel_id, user_id, root_id): a str, else ''."""
-    return index.clean(v) if isinstance(v, str) else ""
-
-
-def _jlist(items):
+def jlist(items):
     return json.dumps(items, ensure_ascii=False) if items else ""
 
 
-def _ng(msg, body_from, names):
+def ng(msg, body_from, names):
     """The n-gram shadow: the text, plus the file names (a JSON list) when the text is not made of them."""
     extra = " ".join(json.loads(names)) if names and body_from != "files" else ""
-    return fts.ng_text(msg + "\n" + extra if extra else msg)
+    return tx.ng_text(msg + "\n" + extra if extra else msg)
 
 
-class MatterApplier(index.SimpleApplier):
-    origin = ORIGIN
+def native(rec, counts):
+    n = rec.get("native")
+    if not isinstance(n, dict):
+        counts["bad_native"] += 1
+        return {}
+    return n
 
-    def __init__(self, con, full):
-        super().__init__(con, full)
-        self.touched = set()            # matter.id of posts a record changed (incremental mode)
-        self.channels = set()           # channel ids whose facet may have changed
-        self.relabel_users = set()
-        self.relabel_channels = set()
-        self.blob_posts = set()         # post ids a blob record named (their stored column may have changed)
 
-    # ---- fold
-    def record(self, rec, seq):
-        if not isinstance(rec, dict):
-            self.counts["bad_record"] += 1
-            return
-        origin, op, rev, key = rec.get("origin"), rec.get("op"), rec.get("rev"), rec.get("key")
-        if origin != ORIGIN or op not in OPS or not index.is_int(rev) or not isinstance(key, str):
-            self.counts["bad_record"] += 1
-            return
-        m = _KEY.fullmatch(key)
-        if m is None or rec.get("kind") != m.group(1):
-            self.counts["bad_key"] += 1
-            return
-        kind, ident = m.group(1), index.clean(m.group(2))
-        if kind == "post":
-            self._post(rec, seq, op, rev, ident)
-        elif kind == "ch":
-            self._ch(rec, seq, op, rev, ident)
-        elif kind == "user":
-            self._user(rec, seq, op, rev, ident)
-        elif kind == "blob":
-            self._blob(rec, seq, op, rev, ident)
-        else:
-            self.counts["skipped_file"] += 1
+def fold(con, rec, seq, st):
+    """One ledger record into matter, ch_src, users or blobs; odd values are counted, never raised."""
+    c = st["counts"]
+    if not isinstance(rec, dict):
+        c["bad_record"] += 1
+        return
+    op, rev, key = rec.get("op"), rec.get("rev"), rec.get("key")
+    if rec.get("origin") != ORIGIN or op not in OPS or not s.is_int(rev) or not isinstance(key, str):
+        c["bad_record"] += 1
+        return
+    m = KEY.fullmatch(key)
+    if m is None or rec.get("kind") != m[1]:
+        c["bad_key"] += 1
+    elif m[1] == "file":
+        c["skipped_file"] += 1
+    else:
+        {"post": fold_post, "ch": fold_ch, "user": fold_user, "blob": fold_blob}[m[1]](
+            con, rec, seq, op, rev, s.clean(m[2]), st)
 
-    @staticmethod
-    def _native(rec, counts):
-        native = rec.get("native")
-        if not isinstance(native, dict):
-            counts["bad_native"] += 1
-            return {}
-        return native
 
-    def _post(self, rec, seq, op, rev, pid):
-        con = self.con
-        cur = con.execute("SELECT id, rev, channel_id, message, edited, ts_ms, user_id, type, body_from, root_id, "
-                          "reply_count, file_ids, files, deleted, system FROM matter WHERE post_id=?",
-                          (pid,)).fetchone()
-        if cur is not None and rev <= cur[1]:
-            self.counts["stale_rev"] += 1
-            return
-        if cur is None:
-            mid = con.execute("INSERT INTO matter(post_id) VALUES(?)", (pid,)).lastrowid
-            old_ch, old_msg, edited = "", "", 0
-            keep = (0, "", "", "", "", 0, "", "", 0, 0)
-        else:
-            mid, _rev, old_ch, old_msg, edited = cur[:5]
-            keep = cur[5:]
-        msg = old_msg
-        if op == "put":
-            native = self._native(rec, self.counts)
-            text, body_from = post_text(native, self.counts)
-            ts_ms = _ts_ms(rec.get("ts_ms"), native.get("create_at"))
-            if ts_ms == 0:
-                self.counts["ts_unknown"] += 1
-            channel_id = _ident(native.get("channel_id"))
-            if not channel_id:
-                self.counts["no_channel"] += 1
-            typ = _s(native.get("type"))
-            rc = as_int(native.get("reply_count"))
-            rc = rc if rc is not None and 0 <= rc < _I64 else 0
-            fids = native.get("file_ids")
-            fids = [index.clean(f) for f in fids if isinstance(f, str)] if isinstance(fids, list) else []
-            names = file_names(native)
-            edit_at, delete_at = as_int(native.get("edit_at")), as_int(native.get("delete_at"))
-            if edit_at is not None and edit_at > 0:
+def fold_post(con, rec, seq, op, rev, pid, st):
+    c = st["counts"]
+    cur = con.execute("SELECT id, rev, channel_id, message, edited, ts_ms, user_id, type, body_from, root_id, "
+                      "reply_count, file_ids, files, deleted, system FROM matter WHERE post_id=?", (pid,)).fetchone()
+    if cur is not None and rev <= cur[1]:
+        c["stale_rev"] += 1
+        return
+    if cur is None:
+        mid = con.execute("INSERT INTO matter(post_id) VALUES(?)", (pid,)).lastrowid
+        old_ch, old_msg, edited = "", "", 0
+        keep = (0, "", "", "", "", 0, "", "", 0, 0)
+    else:
+        mid, _rev, old_ch, old_msg, edited = cur[:5]
+        keep = cur[5:]
+    msg = old_msg
+    if op == "put":
+        n = native(rec, c)
+        text, body_from = post_text(n, c)
+        ts_ms = ts_ms_of(rec.get("ts_ms"), n.get("create_at"))
+        if ts_ms == 0:
+            c["ts_unknown"] += 1
+        channel_id = ident(n.get("channel_id"))
+        if not channel_id:
+            c["no_channel"] += 1
+        typ = _s(n.get("type"))
+        replies = as_int(n.get("reply_count"))
+        replies = replies if replies is not None and 0 <= replies < I64 else 0
+        fids = n.get("file_ids")
+        fids = [s.clean(f) for f in fids if isinstance(f, str)] if isinstance(fids, list) else []
+        edit_at, delete_at = as_int(n.get("edit_at")), as_int(n.get("delete_at"))
+        if edit_at is not None and edit_at > 0:
+            edited = 1
+        if text:
+            if old_msg and old_msg != text:
                 edited = 1
-            if text:
-                if old_msg and old_msg != text:
-                    edited = 1
-                msg = text
-            else:
-                body_from = keep[3]          # the kept text's origin
-            vals = (rev, seq, 1, channel_id, ts_ms // 1000, ts_ms, _ident(native.get("user_id")), typ, body_from,
-                    _ident(native.get("root_id")), rc, _jlist(fids), _jlist(names), edited,
-                    int(delete_at is not None and delete_at > 0), int(typ.startswith("system_")), 0)
+            msg = text
         else:
-            ts_ms, user_id, typ, body_from, root_id, rc, fids, names, deleted, system = keep
-            if op == "purged":
-                msg, body_from, names = "", "", ""
-            channel_id = old_ch
-            vals = (rev, seq, 0, channel_id, ts_ms // 1000, ts_ms, user_id, typ, body_from, root_id, rc, fids, names,
-                    edited, deleted, system, 1)
-        sets = ", ".join(c + "=?" for c in _POST_COLS)
-        if msg != old_msg or vals[12] != keep[7] or vals[8] != keep[3]:
-            con.execute(f"UPDATE matter SET {sets}, message=?, ng=? WHERE id=?",
-                        vals + (msg, _ng(msg, vals[8], vals[12]), mid))
-        else:
-            con.execute(f"UPDATE matter SET {sets} WHERE id=?", vals + (mid,))
-        if not self.full:
-            self.touched.add(mid)
-            self.channels.update((old_ch, channel_id) if cur is not None else (channel_id,))
-
-    def _ch(self, rec, seq, op, rev, cid):
-        con = self.con
-        cur = con.execute("SELECT rev, label, name, team, ch_type FROM ch_src WHERE channel_id=?", (cid,)).fetchone()
-        if cur is not None and rev <= cur[0]:
-            self.counts["stale_rev"] += 1
-            return
-        label, name, team, ch_type = cur[1:] if cur else ("", "", "", "")
-        if op == "put":
-            native = self._native(rec, self.counts)
-            name, team, ch_type = _s(native.get("channel_name")), _s(native.get("team_name")), _s(native.get("type"))
-            label = _s(native.get("display")) or name
-        elif op == "purged":
-            label = name = team = ch_type = ""
-        con.execute("INSERT OR REPLACE INTO ch_src(channel_id, rev, seq, held, label, name, team, ch_type) "
-                    "VALUES(?,?,?,?,?,?,?,?)", (cid, rev, seq, 1 if op == "put" else 0, label, name, team, ch_type))
-        if not self.full:
-            self.channels.add(cid)
-            if cur is None or (cur[1], cur[3]) != (label, team):
-                self.relabel_channels.add(cid)
-
-    def _user(self, rec, seq, op, rev, uid):
-        con = self.con
-        cur = con.execute("SELECT rev, username, name, nickname FROM users WHERE user_id=?", (uid,)).fetchone()
-        if cur is not None and rev <= cur[0]:
-            self.counts["stale_rev"] += 1
-            return
-        username, name, nickname = cur[1:] if cur else ("", "", "")
-        if op == "put":
-            native = self._native(rec, self.counts)
-            username, nickname = _s(native.get("username")), _s(native.get("nickname"))
-            name = " ".join(p for p in (_s(native.get("first_name")), _s(native.get("last_name"))) if p)
-        elif op == "purged":
-            username = name = nickname = ""
-        con.execute("INSERT OR REPLACE INTO users(user_id, rev, seq, held, username, name, nickname) "
-                    "VALUES(?,?,?,?,?,?,?)", (uid, rev, seq, 1 if op == "put" else 0, username, name, nickname))
-        if not self.full and (cur is None or cur[1] != username):
-            self.relabel_users.add(uid)
-
-    def _blob(self, rec, seq, op, rev, fid):
-        con = self.con
-        cur = con.execute("SELECT rev, post_id, sha256, size, path FROM blobs WHERE file_id=?", (fid,)).fetchone()
-        if cur is not None and rev <= cur[0]:
-            self.counts["stale_rev"] += 1
-            return
-        post_id, sha256, size, path = cur[1:] if cur else ("", "", 0, "")
-        if op == "put":
-            native = self._native(rec, self.counts)
-            post_id, sha256, path = _ident(native.get("post_id")), _s(native.get("sha256")), _s(native.get("path"))
-            size = as_int(native.get("size"))
-            size = size if size is not None and 0 <= size < _I64 else 0
-        elif op == "purged":
-            sha256, size, path = "", 0, ""
-        con.execute("INSERT OR REPLACE INTO blobs(file_id, rev, seq, held, post_id, sha256, size, path) "
-                    "VALUES(?,?,?,?,?,?,?,?)", (fid, rev, seq, 1 if op == "put" else 0, post_id, sha256, size, path))
-        if not self.full:
-            self.blob_posts.update(p for p in (cur[1] if cur else "", post_id) if p)
-
-    # ---- derive
-    def derive(self):
-        """A catch-up: the labels and facets of what the manifest touched."""
-        con = self.con
-        # one pass: the labels of a row a user or channel record renamed are the only ones not yet current
-        con.execute(f"UPDATE matter SET {_LABELS} WHERE " + " OR ".join(
-            f"{col} IN (SELECT value FROM json_each(?))" for col in ("id", "post_id", "user_id", "channel_id")),
-            [json.dumps(sorted(s)) for s in (self.touched, self.blob_posts, self.relabel_users, self.relabel_channels)])
-        for cid in sorted(self.channels):
-            self._facet(cid)
-        self.touched.clear()
-        self.channels.clear()
-        self.relabel_users.clear()
-        self.relabel_channels.clear()
-        self.blob_posts.clear()
-
-    def finish(self):
-        con = self.con
-        con.execute(f"UPDATE matter SET {_LABELS}")
-        chans = {r[0] for r in con.execute("SELECT DISTINCT channel_id FROM matter")}
-        chans |= {r[0] for r in con.execute("SELECT channel_id FROM ch_src")}
-        for cid in sorted(chans):
-            self._facet(cid)
-
-    def _facet(self, cid):
-        con = self.con
-        rows, nd, nsys, ngone, n, senders, first, last = con.execute(   # live: neither deleted nor system (1 or NULL)
-            "SELECT count(*), coalesce(sum(deleted), 0), coalesce(sum(system), 0), coalesce(sum(gone), 0), "
-            "count(live), count(DISTINCT CASE WHEN live THEN user_id END), "
-            "MIN(CASE WHEN live AND ts > 0 THEN ts END), MAX(CASE WHEN live AND ts > 0 THEN ts END) "
-            "FROM (SELECT deleted, system, gone, user_id, ts, (deleted=0 AND system=0) OR NULL AS live "
-            "FROM matter WHERE channel_id=?)", (cid,)).fetchone()
-        src = con.execute("SELECT label, name, team, ch_type FROM ch_src WHERE channel_id=?", (cid,)).fetchone()
-        if rows == 0 and src is None:          # every post moved away and no channel record: as a rebuild has it
-            con.execute("DELETE FROM channels WHERE channel_id=?", (cid,))
-            return
-        label, name, team, ch_type = src if src else ("", "", "", "")
-        con.execute("INSERT OR REPLACE INTO channels(channel_id, label, name, team, ch_type, n, senders, first_ts, "
-                    "last_ts, n_deleted, n_system, n_gone) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (cid, label, name, team, ch_type, n, senders, first, last, nd, nsys, ngone))
+            body_from = keep[3]          # the kept text's origin
+        vals = (rev, seq, 1, channel_id, ts_ms // 1000, ts_ms, ident(n.get("user_id")), typ, body_from,
+                ident(n.get("root_id")), replies, jlist(fids), jlist(file_names(n)), edited,
+                int(delete_at is not None and delete_at > 0), int(typ.startswith("system_")), 0)
+    else:
+        ts_ms, user_id, typ, body_from, root_id, replies, fids, names, deleted, system = keep
+        if op == "purged":
+            msg, body_from, names = "", "", ""
+        channel_id = old_ch
+        vals = (rev, seq, 0, channel_id, ts_ms // 1000, ts_ms, user_id, typ, body_from, root_id, replies, fids, names,
+                edited, deleted, system, 1)
+    sets = ", ".join(col + "=?" for col in POST_COLS)
+    if msg != old_msg or vals[12] != keep[7] or vals[8] != keep[3]:
+        con.execute(f"UPDATE matter SET {sets}, message=?, ng=? WHERE id=?",
+                    vals + (msg, ng(msg, vals[8], vals[12]), mid))
+    else:
+        con.execute(f"UPDATE matter SET {sets} WHERE id=?", vals + (mid,))
+    if not st["full"]:
+        st["touched"].add(mid)
+        st["channels"].update((old_ch, channel_id) if cur is not None else (channel_id,))
 
 
-class MatterIndex(index.SimpleIndex):
-    name = NAME
-    schema_version = "matter-2"
-    extractor_version = "matter-2"
-    schema, table, applier_class = SCHEMA, "matter", MatterApplier
+def fold_ch(con, rec, seq, op, rev, cid, st):
+    cur = con.execute("SELECT rev, label, name, team, ch_type FROM ch_src WHERE channel_id=?", (cid,)).fetchone()
+    if cur is not None and rev <= cur[0]:
+        st["counts"]["stale_rev"] += 1
+        return
+    label, name, team, ch_type = cur[1:] if cur else ("", "", "", "")
+    if op == "put":
+        n = native(rec, st["counts"])
+        name, team, ch_type = _s(n.get("channel_name")), _s(n.get("team_name")), _s(n.get("type"))
+        label = _s(n.get("display")) or name
+    elif op == "purged":
+        label = name = team = ch_type = ""
+    con.execute("INSERT OR REPLACE INTO ch_src(channel_id, rev, seq, held, label, name, team, ch_type) "
+                "VALUES(?,?,?,?,?,?,?,?)", (cid, rev, seq, 1 if op == "put" else 0, label, name, team, ch_type))
+    if not st["full"]:
+        st["channels"].add(cid)
+        if cur is None or (cur[1], cur[3]) != (label, team):
+            st["relabel_channels"].add(cid)
 
 
-SPEC = MatterIndex()
+def fold_user(con, rec, seq, op, rev, uid, st):
+    cur = con.execute("SELECT rev, username, name, nickname FROM users WHERE user_id=?", (uid,)).fetchone()
+    if cur is not None and rev <= cur[0]:
+        st["counts"]["stale_rev"] += 1
+        return
+    username, name, nickname = cur[1:] if cur else ("", "", "")
+    if op == "put":
+        n = native(rec, st["counts"])
+        username, nickname = _s(n.get("username")), _s(n.get("nickname"))
+        name = " ".join(p for p in (_s(n.get("first_name")), _s(n.get("last_name"))) if p)
+    elif op == "purged":
+        username = name = nickname = ""
+    con.execute("INSERT OR REPLACE INTO users(user_id, rev, seq, held, username, name, nickname) VALUES(?,?,?,?,?,?,?)",
+                (uid, rev, seq, 1 if op == "put" else 0, username, name, nickname))
+    if not st["full"] and (cur is None or cur[1] != username):
+        st["relabel_users"].add(uid)
 
 
-# ================================================================================================ search
+def fold_blob(con, rec, seq, op, rev, fid, st):
+    cur = con.execute("SELECT rev, post_id, sha256, size, path FROM blobs WHERE file_id=?", (fid,)).fetchone()
+    if cur is not None and rev <= cur[0]:
+        st["counts"]["stale_rev"] += 1
+        return
+    post_id, sha256, size, path = cur[1:] if cur else ("", "", 0, "")
+    if op == "put":
+        n = native(rec, st["counts"])
+        post_id, sha256, path = ident(n.get("post_id")), _s(n.get("sha256")), _s(n.get("path"))
+        size = as_int(n.get("size"))
+        size = size if size is not None and 0 <= size < I64 else 0
+    elif op == "purged":
+        sha256, size, path = "", 0, ""
+    con.execute("INSERT OR REPLACE INTO blobs(file_id, rev, seq, held, post_id, sha256, size, path) "
+                "VALUES(?,?,?,?,?,?,?,?)", (fid, rev, seq, 1 if op == "put" else 0, post_id, sha256, size, path))
+    if not st["full"]:
+        st["blob_posts"].update(p for p in (cur[1] if cur else "", post_id) if p)
 
-def _json(s, empty):
-    """A JSON column of a row: its value when it is the type of `empty` (a list or a dict), else `empty`."""
+
+def derive(con, st):
+    """A catch-up: the labels and facets of what the manifest touched."""
+    # one pass: the labels of a row a user or channel record renamed are the only ones not yet current
+    con.execute(f"UPDATE matter SET {LABELS} WHERE " + " OR ".join(
+        f"{col} IN (SELECT value FROM json_each(?))" for col in ("id", "post_id", "user_id", "channel_id")),
+        [json.dumps(sorted(st[k])) for k in ("touched", "blob_posts", "relabel_users", "relabel_channels")])
+    for cid in sorted(st["channels"]):
+        facet(con, cid)
+    for k in ("touched", "channels", "relabel_users", "relabel_channels", "blob_posts"):
+        st[k].clear()
+
+
+def finish(con):
+    con.execute(f"UPDATE matter SET {LABELS}")
+    chans = {r[0] for r in con.execute("SELECT DISTINCT channel_id FROM matter")}
+    chans |= {r[0] for r in con.execute("SELECT channel_id FROM ch_src")}
+    for cid in sorted(chans):
+        facet(con, cid)
+
+
+def facet(con, cid):
+    rows, nd, nsys, ngone, n, senders, first, last = con.execute(   # live: neither deleted nor system (1 or NULL)
+        "SELECT count(*), coalesce(sum(deleted), 0), coalesce(sum(system), 0), coalesce(sum(gone), 0), "
+        "count(live), count(DISTINCT CASE WHEN live THEN user_id END), "
+        "MIN(CASE WHEN live AND ts > 0 THEN ts END), MAX(CASE WHEN live AND ts > 0 THEN ts END) "
+        "FROM (SELECT deleted, system, gone, user_id, ts, (deleted=0 AND system=0) OR NULL AS live "
+        "FROM matter WHERE channel_id=?)", (cid,)).fetchone()
+    src = con.execute("SELECT label, name, team, ch_type FROM ch_src WHERE channel_id=?", (cid,)).fetchone()
+    if rows == 0 and src is None:          # every post moved away and no channel record: as a rebuild has it
+        con.execute("DELETE FROM channels WHERE channel_id=?", (cid,))
+        return
+    label, name, team, ch_type = src if src else ("", "", "", "")
+    con.execute("INSERT OR REPLACE INTO channels(channel_id, label, name, team, ch_type, n, senders, first_ts, "
+                "last_ts, n_deleted, n_system, n_gone) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (cid, label, name, team, ch_type, n, senders, first, last, nd, nsys, ngone))
+
+
+# ------------------------------------------------------------------------------------------------ search
+
+def jcol(v, empty):
+    """A JSON column: its value when it is the type of empty (a list or a dict), else empty."""
     try:
-        v = json.loads(s) if s else empty
+        v = json.loads(v) if v else empty
     except ValueError:
         return empty
     return v if isinstance(v, type(empty)) else empty
 
 
-def _hide_sql(a):
+def placeholder(r):
+    return "(" + (r["type"] + ", " if r["type"] else "") + "no text)"
+
+
+def text_of(r, marks=None, width=None):
+    """A post's text, highlighted (marks, width) or flattened, or its placeholder when it has none."""
+    if marks is None:
+        return s.flat(r["message"]) or placeholder(r)
+    return tx.highlight(r["message"], marks, width) if r["message"] else placeholder(r)
+
+
+def hit(r, tz, marks, width):
+    return {"id": r["id"], "key": f"mm:post:{r['post_id']}", "post_id": r["post_id"], "channel_id": r["channel_id"],
+            "channel": r["channel"], "team": r["team"], "ts": r["ts"], "ts_ms": r["ts_ms"],
+            "date": s.fmt_ts(r["ts"], tz), "sender": r["sender"], "user_id": r["user_id"], "type": r["type"],
+            "body_from": r["body_from"], "root_id": r["root_id"], "reply_count": r["reply_count"],
+            "files": jcol(r["files"], []), "file_ids": jcol(r["file_ids"], []), "stored": jcol(r["stored"], {}),
+            "edited": bool(r["edited"]), "deleted": bool(r["deleted"]), "system": bool(r["system"]),
+            "gone": bool(r["gone"]), "cursor": f"{r['ts_ms']}.{r['post_id']}", "snippet": text_of(r, marks, width),
+            "text": r["message"]}
+
+
+def context_row(c, a, tz):
+    return {"id": c["id"], "post_id": c["post_id"], "ts": c["ts"], "date": s.fmt_ts(c["ts"], tz), "sender": c["sender"],
+            "user_id": c["user_id"], "root_id": c["root_id"], "text": s.clip(text_of(c), a.width),
+            "deleted": bool(c["deleted"]), "system": bool(c["system"]), "gone": bool(c["gone"]),
+            "edited": bool(c["edited"])}
+
+
+def hide(a):
     return ("" if a.include_deleted else " AND deleted = 0") + ("" if a.include_system else " AND system = 0")
 
 
-class _Filters(drv.Filters):
-    def __init__(self, a, tz):
-        super().__init__(a, tz)
-        self.selector = self.selector or bool(a.channel or a.team)
-        if a.channel:
-            ors = []
-            for c in a.channel:
-                lab, p1 = index.like("t.channel", c)
-                nam, p2 = index.like("name", c)
-                ors.append(f"({lab} OR t.channel_id = ? OR "
-                           f"t.channel_id IN (SELECT channel_id FROM channels WHERE {nam}))")
-                self.params += p1 + [c.strip()] + p2
-            self.where.append("(" + " OR ".join(ors) + ")")
-        self.like_any(self.where, self.params, "t.team", [a.team] if a.team else [])
-        if a.sender:
-            snd, p1 = index.like("t.sender", a.sender)
-            nam, p2 = index.like("name", a.sender)
-            nick, p3 = index.like("nickname", a.sender)
-            self.where.append(f"({snd} OR t.user_id = ? OR "
-                              f"t.user_id IN (SELECT user_id FROM users WHERE {nam} OR {nick}))")
-            self.params += p1 + [a.sender.strip()] + p2 + p3
-        if not a.include_system:
-            self.where.append("t.system = 0")
-
-    def summary(self, a):
-        out = {"channel": list(a.channel), "team": a.team}
-        out.update(super().summary(a))
-        out["include_system"] = bool(a.include_system)
-        return out
+def filters(a, where, params):
+    if a.places:
+        ors = []
+        for c in a.places:
+            lab, p1 = s.like("t.channel", c)
+            nam, p2 = s.like("name", c)
+            ors.append(f"({lab} OR t.channel_id = ? OR t.channel_id IN (SELECT channel_id FROM channels WHERE {nam}))")
+            params += p1 + [c.strip()] + p2
+        where.append("(" + " OR ".join(ors) + ")")
+    s.like_any(where, params, "t.team", [a.team] if a.team else [])
+    if a.sender:
+        snd, p1 = s.like("t.sender", a.sender)
+        nam, p2 = s.like("name", a.sender)
+        nick, p3 = s.like("nickname", a.sender)
+        where.append(f"({snd} OR t.user_id = ? OR t.user_id IN (SELECT user_id FROM users WHERE {nam} OR {nick}))")
+        params += p1 + [a.sender.strip()] + p2 + p3
+    if not a.include_system:
+        where.append("t.system = 0")
+    return bool(a.places or a.team)
 
 
-class MatterSearch(drv.SearchDriver):
-    name = NAME
-    fields = ("date", "team", "channel", "sender", "text", "files", "post_id", "root_id", "reply_count", "deleted",
-              "edited", "system", "gone")
-    table = "matter"
-    fts_table = "matter_fts"
-    sort_cols = ("ts_ms", "post_id")
-    group_modes = {"senders": drv.Group("t.user_id", "user_id", "users", "username",
-                                        extra=(("name", "name"), ("nickname", "nickname")), fallback=(None, "?")),
-                   "places": drv.Group("t.channel_id", "channel_id", "channels", "label",
-                                         extra=(("team", "team"),), fallback=(None, "?"))}
-    cursor_form = "<ts_ms>.<post_id>"
-    place_flag, list_flag = "channel", "list_channels"
-    hits_noun = "posts"
-    browse_hint = "give a query, or --in / --team / --sender / --since / --until to browse, or --thread / --list"
-    Filters = _Filters
-    container_col, container_src = "channel_id", "ch_src"
-    context_col = "channel_id"
-    # what _ng() tokenises: the text, plus the file names when the text is not made of them
-    text_col = ("(t.message || CASE WHEN t.files != '' AND t.body_from != 'files' THEN char(10) || "
-                "coalesce((SELECT group_concat(value, ' ') FROM json_each(t.files)), '') ELSE '' END)")
-
-    def arguments(self, p):
-        p.add_argument("--team", help="substring of the team name")
-        p.add_argument("--include-system", action="store_true",
-                       help="also show system posts (joins, leaves, header changes; hidden by default)")
-        p.add_argument("--thread", metavar="ID", help=drv.THREAD_HELP)
-
-    def chunk_units(self, con, container):
-        rows = con.execute("SELECT post_id, ts, team, channel, sender, user_id, message FROM matter WHERE channel_id=? "
-                           "AND deleted=0 AND system=0 AND message!='' ORDER BY ts_ms, post_id", (container,)).fetchall()
-        label = " › ".join(p for p in (rows[-1]["team"], rows[-1]["channel"] or container) if p) if rows else ""
-        return label, [(r["post_id"], r["ts"], f"{r['sender'] or r['user_id']}: {r['message']}", False) for r in rows]
-
-    def check_args(self, a):
-        if a.thread is not None and a.list_channels:
-            raise UsageError("give --thread or --list, not both")
-        if a.thread is not None and not a.thread.strip():
-            raise UsageError("--thread needs a post id")
-        return "thread" if a.thread is not None else None
-
-    def parse_cursor(self, s, flag, before=True):
-        """'<ts_ms>.<post_id>' keyset cursor -> (ts_ms, post_id)."""
-        return index.cursor_parts((s or "").strip(), flag, self.cursor_form, 2, 1,
-                                  lambda rest: re.fullmatch(r"\S{1,128}", rest[0]))
-
-    def hit(self, r, tz, marks, width):
-        return {"id": r["id"], "key": f"mm:post:{r['post_id']}", "post_id": r["post_id"],
-                "channel_id": r["channel_id"],
-                "channel": r["channel"], "team": r["team"], "ts": r["ts"], "ts_ms": r["ts_ms"],
-                "date": index.fmt_ts(r["ts"], tz), "sender": r["sender"], "user_id": r["user_id"],
-                "type": r["type"],
-                "body_from": r["body_from"], "root_id": r["root_id"], "reply_count": r["reply_count"],
-                "files": _json(r["files"], []), "file_ids": _json(r["file_ids"], []), "stored": _json(r["stored"], {}),
-                "edited": bool(r["edited"]),
-                "deleted": bool(r["deleted"]), "system": bool(r["system"]), "gone": bool(r["gone"]),
-                "cursor": self.cursor(r), "snippet": self.text_of(r, marks, width), "text": r["message"]}
-
-    def context(self, con, r, n, a, tz):
-        return [{"id": c["id"], "post_id": c["post_id"], "ts": c["ts"], "date": index.fmt_ts(c["ts"], tz),
-                 "sender": c["sender"], "user_id": c["user_id"], "root_id": c["root_id"],
-                 "text": index.clip(self.text_of(c), a.width), "deleted": bool(c["deleted"]),
-                 "system": bool(c["system"]), "gone": bool(c["gone"]), "edited": bool(c["edited"]),
-                 "hit": c["id"] == r["id"]} for c in self.neighbours(con, r, n, _hide_sql(a))]
-
-    def placeholder(self, r):
-        return "(" + (r["type"] + ", " if r["type"] else "") + "no text)"
+def check(a):
+    if a.thread is not None and a.list:
+        raise s.usage("give --thread or --list, not both")
+    if a.thread is not None and not a.thread.strip():
+        raise s.usage("--thread needs a post id")
 
 
-    def list_all(self, con, a, tz):
-        where, params = [], []
-        if a.channel:
-            ors = []
-            for c in a.channel:
-                lab, p1 = index.like("label", c)
-                nam, p2 = index.like("name", c)
-                ors.append(f"({lab} OR {nam} OR channel_id = ?)")
-                params += p1 + p2 + [c.strip()]
-            where.append("(" + " OR ".join(ors) + ")")
-        _Filters.like_any(where, params, "team", [a.team] if a.team else [])
-        w = (" WHERE " + " AND ".join(where)) if where else ""
-        total = con.execute(f"SELECT count(*) FROM channels{w}", params).fetchone()[0]
-        rows = con.execute(f"SELECT * FROM channels{w} ORDER BY n DESC, channel_id LIMIT ?",
-                           params + [a.limit]).fetchall()
-        return {"mode": "list", "total": total, "rows": [
-            {"channel_id": r["channel_id"], "label": r["label"] or r["channel_id"] or "?", "name": r["name"],
-             "team": r["team"], "type": r["ch_type"], "n": r["n"], "senders": r["senders"],
-             "n_deleted": r["n_deleted"],
-             "n_system": r["n_system"], "n_gone": r["n_gone"],
-             **index.day_span(r["first_ts"], r["last_ts"], tz)} for r in rows]}
+def list_channels(con, a, tz, flt):
+    where, params = [], []
+    if a.places:
+        ors = []
+        for c in a.places:
+            lab, p1 = s.like("label", c)
+            nam, p2 = s.like("name", c)
+            ors.append(f"({lab} OR {nam} OR channel_id = ?)")
+            params += p1 + p2 + [c.strip()]
+        where.append("(" + " OR ".join(ors) + ")")
+    s.like_any(where, params, "team", [a.team] if a.team else [])
+    w = (" WHERE " + " AND ".join(where)) if where else ""
+    total = con.execute(f"SELECT count(*) FROM channels{w}", params).fetchone()[0]
+    rows = con.execute(f"SELECT * FROM channels{w} ORDER BY n DESC, channel_id LIMIT ?", params + [a.limit]).fetchall()
+    return {"mode": "list", "total": total, "rows": [
+        {"channel_id": r["channel_id"], "label": r["label"] or r["channel_id"] or "?", "name": r["name"],
+         "team": r["team"], "type": r["ch_type"], "n": r["n"], "senders": r["senders"], "n_deleted": r["n_deleted"],
+         "n_system": r["n_system"], "n_gone": r["n_gone"], **s.day_span(r["first_ts"], r["last_ts"], tz)}
+        for r in rows]}
 
-    def extra_result(self, con, a, extra, query, tz):
-        """The thread holding post a.thread: its root first, then every reply by (create_at, post_id). Selection
-        filters do not apply (a thread cut down to one sender or one window reads like another conversation); they
-        are reported in a note. Deleted and system posts follow the usual hide convention, with a count."""
-        self.unit_note(a, query, "--thread", ("channel", "team", "context"))
-        pid = a.thread.strip()
-        seed = con.execute("SELECT * FROM matter WHERE post_id = ?", (pid,)).fetchone()   # deleted or not: it was named
-        if seed is None:
-            raise UsageError(f"no post {pid!r} in the {NAME} index")
-        root = seed["root_id"] or seed["post_id"]
-        rows = con.execute("SELECT * FROM matter WHERE post_id = ? OR root_id = ? "
-                           "ORDER BY (post_id = ?) DESC, ts_ms, post_id", (root, root, root)).fetchall()
-        root_found = any(r["post_id"] == root for r in rows)
-        kept, hid_d, hid_s = [], 0, 0
-        for r in rows:
-            if r["deleted"] and not a.include_deleted:
-                hid_d += 1
-            elif r["system"] and not a.include_system:
-                hid_s += 1
-            else:
-                kept.append(r)
-        if hid_d:
-            index.note(f"{hid_d} deleted post(s) hidden from this thread; --include-deleted shows them")
-        if hid_s:
-            index.note(f"{hid_s} system post(s) hidden from this thread; --include-system shows them")
-        if not root_found:
-            index.note("the thread's root post is not in the index (never archived); showing the replies")
-        out = []
-        for r in kept:
-            h = self.hit(r, tz, [], a.width)
-            h["snippet"] = index.clip(self.text_of(r), a.width)
-            h["root"] = r["post_id"] == root
-            out.append(h)
-        return {"mode": "thread", "root_id": root, "root_found": root_found, "channel_id": seed["channel_id"],
-                "channel": seed["channel"], "total": len(out), "hidden_deleted": hid_d, "hidden_system": hid_s,
-                "rows": out}
 
-DRIVER = MatterSearch(SPEC)
+def thread(con, a, query, tz):
+    """--thread: the root of the thread holding the post, then every reply by (create_at, post_id). Selection
+    filters do not apply; deleted and system posts are hidden as usual, with a count."""
+    s.unit_note(a, query, "--thread", ("places", "team", "context"))
+    pid = a.thread.strip()
+    seed = con.execute("SELECT * FROM matter WHERE post_id = ?", (pid,)).fetchone()   # deleted or not: it was named
+    if seed is None:
+        raise s.usage(f"no post {pid!r} in the mattermost index")
+    root = seed["root_id"] or seed["post_id"]
+    rows = con.execute("SELECT * FROM matter WHERE post_id = ? OR root_id = ? ORDER BY (post_id = ?) DESC, ts_ms, "
+                       "post_id", (root, root, root)).fetchall()
+    root_found = any(r["post_id"] == root for r in rows)
+    kept, hid_d, hid_s = [], 0, 0
+    for r in rows:
+        if r["deleted"] and not a.include_deleted:
+            hid_d += 1
+        elif r["system"] and not a.include_system:
+            hid_s += 1
+        else:
+            kept.append(r)
+    if hid_d:
+        s.note(f"{hid_d} deleted post(s) hidden from this thread; --include-deleted shows them")
+    if hid_s:
+        s.note(f"{hid_s} system post(s) hidden from this thread; --include-system shows them")
+    if not root_found:
+        s.note("the thread's root post is not in the index (never archived); showing the replies")
+    out = [{**hit(r, tz, [], a.width), "snippet": s.clip(text_of(r), a.width), "root": r["post_id"] == root}
+           for r in kept]
+    return {"mode": "thread", "root_id": root, "root_found": root_found, "channel_id": seed["channel_id"],
+            "channel": seed["channel"], "total": len(out), "hidden_deleted": hid_d, "hidden_system": hid_s, "rows": out}
+
+
+def chunk_units(con, container):
+    """(label, [(key, ts, text, brk)]) of one channel for collect: no deleted, system or empty posts."""
+    rows = con.execute("SELECT post_id, ts, team, channel, sender, user_id, message FROM matter WHERE channel_id=? "
+                       "AND deleted=0 AND system=0 AND message!='' ORDER BY ts_ms, post_id", (container,)).fetchall()
+    label = " › ".join(p for p in (rows[-1]["team"], rows[-1]["channel"] or container) if p) if rows else ""
+    return label, [(r["post_id"], r["ts"], f"{r['sender'] or r['user_id']}: {r['message']}", False) for r in rows]
+
+
+APP = {
+    "name": "mattermost", "origin": ORIGIN, "schema": SCHEMA, "table": "matter",
+    "schema_version": "matter-2", "extractor_version": "matter-2",
+    "state": lambda: {k: set() for k in ("touched", "channels", "relabel_users", "relabel_channels", "blob_posts")},
+    "fold": fold, "derive": derive, "finish": finish,
+    "doc": __doc__.split("\n\n")[0],
+    # what ng() tokenises: the text, plus the file names when the text is not made of them
+    "text_col": ("(t.message || CASE WHEN t.files != '' AND t.body_from != 'files' THEN char(10) || "
+                 "coalesce((SELECT group_concat(value, ' ') FROM json_each(t.files)), '') ELSE '' END)"),
+    "hide": hide, "sort_cols": ("ts_ms", "post_id"),
+    "cursor": lambda v, flag: s.cursor_parts((v or "").strip(), flag, "<ts_ms>.<post_id>", 2, 1,
+                                             lambda rest: re.fullmatch(r"\S{1,128}", rest[0])),
+    "context_col": "channel_id",
+    "fields": ("date", "team", "channel", "sender", "text", "files", "post_id", "root_id", "reply_count", "deleted",
+               "edited", "system", "gone"),
+    "groups": {"senders": {"col": "t.user_id", "key": "user_id", "table": "users", "label": "username",
+                           "extra": (("name", "name"), ("nickname", "nickname")), "fallback": "?"},
+               "places": {"col": "t.channel_id", "key": "channel_id", "table": "channels", "label": "label",
+                          "extra": (("team", "team"),), "fallback": "?"}},
+    "arguments": [("--team", {"help": "substring of the team name"}),
+                  ("--include-system", {"action": "store_true",
+                                        "help": "also show system posts (joins, leaves, header changes; hidden by "
+                                                "default)"}),
+                  ("--thread", {"metavar": "ID", "help": "the whole thread containing this message: the root, then "
+                                "every reply in time order (query and selection filters do not apply)"})],
+    "check": check, "filters": filters,
+    "summary": lambda a, flt: {"channel": list(a.places), "team": a.team, **s.summary(a, flt),
+                               "include_system": bool(a.include_system)},
+    "hit": hit, "context_row": context_row, "unit": "thread", "unit_rows": thread, "list": list_channels,
+    "hits_noun": "posts",
+    "browse_hint": "give a query, or --in / --team / --sender / --since / --until to browse, or --thread / --list",
+    "chunk_units": chunk_units,
+}
