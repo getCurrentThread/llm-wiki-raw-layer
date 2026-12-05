@@ -16,7 +16,8 @@ manifests with the rules the removed checks used:
                     equal the fold's heads (pending.add keys of that run excluded; suspect origins and containers not
                     read completely skipped, Q2/Q5)
 
-The rules of each origin come from the installed Origin (rawlayer.registry), so the same checks serve every app.
+The rules of each origin come from the installed origin (rawlayer.registry: a Policy of the capture core or an Origin
+of the old engine), so the same checks serve every app.
 check(raw_dir) returns ({category: count} for every non-zero category, {"containers_checked": n,
 "containers_skipped": n}); a sound ledger gives ({}, ...). Everything is read into memory: test ledgers are small.
 """
@@ -29,6 +30,7 @@ import stat
 import zlib
 from collections import Counter, defaultdict
 from pathlib import Path
+from typing import NamedTuple
 
 from rawlayer import registry
 from rawlayer.capture import canon
@@ -37,11 +39,31 @@ from rawlayer.capture.origins import MultiVersionMixin, Origin, PendingAbsentMix
 FIELDS = frozenset(("v", "kind", "origin", "key", "rev", "op", "run", "seq", "src", "observed_at_s",
                     "src_asof_s", "ts_ms", "native", "derived", "h"))
 OPS = ("put", "absent", "purged")
-_UNKNOWN = Origin()                     # an origin no installed app declares: no kinds, no absent
+
+
+class Rules(NamedTuple):
+    """What the checks read of an origin: two_phase = pending and absent behind a guard, moves = versions kept
+    (the same h under another container is a new put)."""
+    name: str
+    kinds: frozenset
+    day_kinds: frozenset
+    complete_status: str
+    two_phase: bool
+    moves: bool
 
 
 def _spec(origin):
-    return registry.origin(origin) or _UNKNOWN
+    o = registry.origin(origin)
+    if o is None:                       # an origin no installed app declares: no kinds, no absent
+        return Rules(origin, frozenset(), frozenset(), "ok", False, False)
+    if isinstance(o, Origin):           # coexistence: the old engine's origins go when the last app moves
+        return Rules(origin, frozenset(o.kinds), frozenset(o.day_kinds), o.complete_status,
+                     isinstance(o, PendingAbsentMixin), isinstance(o, MultiVersionMixin))
+    from rawlayer.core import capture  # noqa: PLC0415
+    return Rules(origin, frozenset(o.kinds), frozenset(o.day_kinds), capture.read_ok(o)[0], o.guard is not None,
+                 o.versions)
+
+
 _MAN = re.compile(r"^([0-9]{8})-([0-9]{13}-[0-9a-f]{4})\.json$")
 
 
@@ -154,7 +176,7 @@ def pending_fold_violations(mans, absent_by_seq, origin):
 
 
 def _absent_allowed(by_seq, spec, seq, rec):
-    if not isinstance(spec, PendingAbsentMixin):
+    if not spec.two_phase:
         return False
     o = ((by_seq.get(seq) or {}).get("origins") or {}).get(spec.name) or {}
     if o.get("status") == "suspect":
@@ -167,7 +189,7 @@ def policy(chains, mans, bad):
     absent = defaultdict(lambda: defaultdict(set))      # two-phase origin -> seq -> absent keys
     for (origin, key), items in chains.items():
         spec = _spec(origin)
-        moves = isinstance(spec, MultiVersionMixin)     # the same h under another container is a new put (a move)
+        moves = spec.moves                              # the same h under another container is a new put (a move)
         if [r for r, _s, _x in items] != list(range(1, len(items) + 1)):
             bad["rev_gap"] += 1
         kind0 = items[0][2].get("kind")
@@ -199,7 +221,7 @@ def policy(chains, mans, bad):
             elif op == "absent":
                 if any(rec[f] is not None for f in ("native", "derived", "h")):
                     bad["shape"] += 1
-                if isinstance(spec, PendingAbsentMixin):
+                if spec.two_phase:
                     absent[origin][seq].add(key)
                 if not _absent_allowed(by_seq, spec, seq, rec):
                     bad["absent_not_allowed"] += 1
@@ -211,8 +233,8 @@ def policy(chains, mans, bad):
             else:
                 bad["op_bad"] += 1
             prev = rec
-    for spec in registry.origins():
-        if isinstance(spec, PendingAbsentMixin):
+    for spec in map(_spec, registry.origin_order()):
+        if spec.two_phase:
             for cat, _key in pending_fold_violations(mans, absent[spec.name], spec.name):
                 bad[cat] += 1
 

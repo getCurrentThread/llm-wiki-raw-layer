@@ -173,37 +173,46 @@ class ArchivePass:
                 self.container(rel, "error")
 
     def partitions(self, files, safe, within, items, count, owner, mismatch, project=list):
-        """(failure note or None, [(rel, path, project(items))]) of one container's partition list."""
-        if not all(safe(r) for r in files):
-            return "bad_file", []
-        if files != sorted(files) or len(set(files)) != len(files):
-            return "order_bad", []
-        bounds, parsed = [Path(p).resolve() for p in within], []
-        for rel in files:
-            try:
-                path = self.root / rel
-                if not all(path.resolve().is_relative_to(b) for b in bounds):
-                    raise ValueError("path")
-                obj = strict_json(fsio.read_shared(path))
-                values = obj.get(items)
-                if not isinstance(values, list) or len(values) > 10000 or not all(isinstance(v, dict) for v in values):
-                    raise ValueError(items)
-                if type(obj.get(count)) is not int or obj[count] != len(values):
-                    return "count_mismatch", []
-                if not owner(obj):
-                    return mismatch, []
-                parsed.append((rel, path, project(values)))
-            except (OSError, ValueError, AttributeError):
-                return "bad_file", []
-        return None, parsed
+        return partitions(self.root, files, safe, within, items, count, owner, mismatch, project)
 
     def finish(self):
-        for path in (self.root / "exports").rglob("*.json"):
-            if path.relative_to(self.root).as_posix() not in self.referenced:
-                self.rd.notes["orphan_file"] += 1
+        self.rd.notes["orphan_file"] += orphans(self.root, self.referenced)
         if fsio.read_shared(self.manifest) != self.before:
             raise Unstable()
         return self.rd
+
+
+def partitions(root, files, safe, within, items, count, owner, mismatch, project=list):
+    """(failure note or None, [(rel, path, project(items))]) of one container's partition list under an archive whose
+    manifest.json lists immutable exports/ partitions (claudecode, discord)."""
+    if not all(safe(r) for r in files):
+        return "bad_file", []
+    if files != sorted(files) or len(set(files)) != len(files):
+        return "order_bad", []
+    bounds, parsed = [Path(p).resolve() for p in within], []
+    for rel in files:
+        try:
+            path = Path(root) / rel
+            if not all(path.resolve().is_relative_to(b) for b in bounds):
+                raise ValueError("path")
+            obj = strict_json(fsio.read_shared(path))
+            values = obj.get(items)
+            if not isinstance(values, list) or len(values) > 10000 or not all(isinstance(v, dict) for v in values):
+                raise ValueError(items)
+            if type(obj.get(count)) is not int or obj[count] != len(values):
+                return "count_mismatch", []
+            if not owner(obj):
+                return mismatch, []
+            parsed.append((rel, path, project(values)))
+        except (OSError, ValueError, AttributeError):
+            return "bad_file", []
+    return None, parsed
+
+
+def orphans(root, referenced):
+    """How many files of the archive's exports/ its manifest does not list."""
+    return sum(1 for path in (Path(root) / "exports").rglob("*.json")
+               if path.relative_to(root).as_posix() not in referenced)
 
 
 @contextlib.contextmanager

@@ -5,8 +5,6 @@ import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from appkit.archive import FetchError
-from claudecode.origins import CcArchive
 from .fixtures import Fixture, CID, MID, row
 from tests.core import appfix as h
 
@@ -40,20 +38,23 @@ class CaptureTests(unittest.TestCase):
                 self.assertEqual(h.capture(self.fx), 75)
                 self.assertEqual([r["key"] for r in h.records(self.fx)], ["cc:msg:session-two:other"])
 
-    def test_capture_ready_never_collects(self):      # ArchiveOrigin.fetch: a failed collection stops the read, nothing half-fetched
-        ctx = SimpleNamespace(cfg=SimpleNamespace(cc_sync=True), inputs=SimpleNamespace(cc_archive=self.fx.root),
-                              denylist=frozenset())
+    def test_capture_ready_never_collects(self):      # the fetch step: a failed collection stops the read, nothing half-fetched
+        cfg = json.loads(self.fx.config_path.read_text(encoding="utf-8"))
+        self.fx.config_path.write_text(json.dumps({**cfg, "cc_sync": True}), encoding="utf-8")
         for ready, collects in (("1", False), ("0", True)):
             with self.subTest(ready=ready):
                 sync = Mock(return_value={"errors": 0})
                 with patch.dict(sys.modules, {"claudecode.fetch": SimpleNamespace(sync_config=sync)}), \
                         patch.dict(os.environ, {"RAWLAYER_ARCHIVE_READY": ready}), patch("rawlayer.capture.precheck.check"):
-                    CcArchive().read_once(ctx)
+                    self.assertEqual(h.capture(self.fx), 0)
                     self.assertEqual(sync.called, collects)
                     if collects:
                         sync.return_value = {"errors": 1}
-                        with self.assertRaisesRegex(FetchError, "collection_incomplete"):
-                            CcArchive().read_once(ctx)
+                        self.fx.write({CID: [[row()], [row("message-two")]]})
+                        self.assertEqual(h.capture(self.fx), 75)
+                        doc = h.manifests(self.fx)[-1]["origins"]["cc_archive"]
+                        self.assertEqual((doc["status"], doc["notes"], doc["containers"]), ("error", {"read_error": 1}, {}))
+                        self.assertEqual(len(h.records(self.fx)), 1)
 
     def test_removed_row_is_suspect_and_commits_nothing(self):
         self.assertEqual(h.capture(self.fx), 0)

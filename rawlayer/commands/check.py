@@ -40,7 +40,7 @@ def describe(app, show_traceback=False):
         ok = True
     except schedule.ScheduleError as e:
         when, ok = f"malformed ({e})", False
-    return (f"{app}: origins={','.join(o.name for o in a.origins) or '-'} search={'yes' if a.search else 'no'} "
+    return (f"{app}: origins={','.join(reg.origin_order) or '-'} search={'yes' if a.search else 'no'} "
             f"schedule={when}"), ok
 
 
@@ -221,7 +221,10 @@ class Check:
         """The folded state against the ledger: replay --check folded in (the old replay command), a full replay
         with rebuild=True. A busy
         ledger (a capture is running) is a note, not a problem: there is nothing to verify against yet."""
-        from ..capture import run  # noqa: PLC0415
+        if registry.on_core():          # coexistence: the old engine's branch goes when the last app moves
+            from ..core import capture as run  # noqa: PLC0415
+        else:
+            from ..capture import run  # noqa: PLC0415
         rc = run.main("replay", str(path), check=not rebuild)
         if rc == run.EXIT_BUSY:
             self.note("ledger busy (a capture holds it); the folded state was not verified")

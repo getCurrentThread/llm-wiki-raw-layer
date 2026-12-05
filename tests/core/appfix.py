@@ -57,12 +57,19 @@ def no_git():
     return mock.patch.object(run, "repo_info", return_value=("0" * 40, False))
 
 
+def engine():
+    """The capture module of the selected app: the capture core, or the old engine for an app still on it
+    (coexistence: goes when the last app moves)."""
+    from rawlayer.core import capture as core  # noqa: PLC0415
+    return core if registry.on_core() else run
+
+
 def capture(fx, origins=None):
     """One capture run (input set live, precheck skipped as in the capture tests) of `origins`, by default every
     origin of the selected app. Returns its exit code."""
     with preserved_env(), no_git(), contextlib.redirect_stdout(io.StringIO()):
-        return run.capture(Config(fx.config_path),
-                           list(registry.origin_order() if origins is None else origins), skip_precheck=True)
+        return engine().capture(Config(fx.config_path),
+                                list(registry.origin_order() if origins is None else origins), skip_precheck=True)
 
 
 def rounds(fx, writes):
@@ -110,6 +117,16 @@ def invariants(fx):
 
 def replay_diff(fx):
     cfg = Config(fx.config_path)
+    if registry.on_core():      # coexistence: the old engine's fold goes when the last app moves
+        from rawlayer.core import ledger  # noqa: PLC0415
+        tmp = Path(fx.base) / "replay.sqlite"
+        ledger.rebuild(cfg.raw, tmp).close()
+        con = ledger.open_state(Path(cfg.raw, ".state", "state.sqlite"))
+        try:
+            return sum(ledger.compare(con, tmp).values())
+        finally:
+            con.close()
+            tmp.unlink()
     lg = Ledger(cfg.raw)
     tmp = Path(fx.base) / "replay.sqlite"
     state.rebuild(lg, tmp).close()

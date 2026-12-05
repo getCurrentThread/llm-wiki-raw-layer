@@ -3,7 +3,8 @@
 
 One app owns one ledger, so a process works on ONE app: every command that opens a data root calls select(app)
 before anything reads the app's code, and select() refuses a second app. select() imports the app's origins.py
-(ORIGINS, in processing and commit order; optionally resolve(cfg) -> {InputSet attribute: Path}, WORDS and PATTERNS,
+(ORIGINS, in processing and commit order: {name: Policy} of the capture core, rawlayer/core/capture.py, or a tuple of
+the old engine's Origin classes; optionally resolve(cfg) -> {InputSet attribute: Path}, WORDS and PATTERNS,
 the strings its readers put in manifests and console lines) and its search.py if it has one. get() and the
 functions after it answer for the selected app. load() also builds several apps together: check's collision test
 and the core tests' toy apps (use()). Looked up at call time, never bound at import, so tests can swap the apps."""
@@ -164,37 +165,65 @@ def load_app(app):
         from . import collect  # noqa: PLC0415 -- collect reads the registry
         options += collect.options(app.wiki)
     origins = importlib.import_module(name + ".origins")
+    decl = origins.ORIGINS
     return app._replace(
         name=name, options=options,
         source_keys=((f"{app.archive}_archive",) if app.archive is not None else ()) + tuple(app.source_keys),
-        origins=tuple(cls() for cls in origins.ORIGINS),
+        # coexistence: a tuple of Origin classes is the old engine's shape; it goes when the last app moves
+        origins=dict(decl) if isinstance(decl, dict) else tuple(cls() for cls in decl),
         inputs=origins if hasattr(origins, "resolve") else _archive_inputs(app.archive),
         words=tuple(getattr(origins, "WORDS", ())), patterns=tuple(getattr(origins, "PATTERNS", ())),
         search=_optional(name + ".search"))
 
 
+def named(app):
+    """(origin name, origin) of a loaded app, in ORIGINS order: a capture core Policy, or an Origin of the old engine
+    (coexistence: goes with the old engine)."""
+    return tuple(app.origins.items()) if isinstance(app.origins, dict) else tuple((o.name, o) for o in app.origins)
+
+
+def on_core():
+    """True when the selected app's ORIGINS is data: the capture core (rawlayer/core/capture.py) captures and
+    replays it, else the old engine (coexistence: goes when the last app moves)."""
+    return all(isinstance(a.origins, dict) for a in get().apps)
+
+
+def _spec(o):
+    """(kinds, statuses, state tables) of an origin of either shape (coexistence: the Origin branch goes with the old
+    engine)."""
+    from .core import capture  # noqa: PLC0415 -- the core imports the registry
+    if isinstance(o, capture.Policy):
+        return o.kinds, capture.statuses(o), capture.tables(o)
+    return o.kinds, o.statuses, o.state_tables
+
+
 def load(names):
     """Installed of the named apps (rows of config/apps.py, or toy packages), loaded and checked, not installed."""
     from .capture.origins import Origin    # noqa: PLC0415 -- the origins module imports the engine
+    from .core import capture as core      # noqa: PLC0415 -- the core imports the registry
     apps = tuple(load_app(row(n)) for n in names)
-    origins = tuple(o for a in apps for o in a.origins)
-    for o in origins:                       # before anything is derived from them
-        if not isinstance(o, Origin) or not isinstance(o.name, str) or not _ORIGIN.fullmatch(o.name):
+    pairs = tuple(p for a in apps for p in named(a))
+    for n, o in pairs:                      # before anything is derived from them
+        if not isinstance(o, (Origin, core.Policy)) or not isinstance(n, str) or not _ORIGIN.fullmatch(n):
             raise RegistryError("origin name")
+        if isinstance(o, core.Policy) and (why := core.contract(o)):
+            raise RegistryError(f"{n}: {why}")
+    specs = {n: _spec(o) for n, o in pairs}
     tables = {}
-    for o in origins:
-        for t, ddl in o.state_tables:
+    for n, _o in pairs:
+        for t, ddl in specs[n][2]:
             if t in CORE_TABLES or (t in tables and tables[t] != ddl):
                 raise RegistryError(f"state table {t} declared twice")
             tables.setdefault(t, ddl)
     words = {conf.settings().IMPL_NAME}
     for a in apps:
-        for o in a.origins:
-            words.update((o.name, *o.kinds, *o.statuses))
+        for n, _o in named(a):
+            words.update((n, *specs[n][0], *specs[n][1]))
         words.update(a.words)
-    extra = sorted({s for o in origins for s in o.statuses} - set(CORE_STATUSES))
-    reg = Installed(names=tuple(names), apps=apps, origins=origins, by_name={o.name: o for o in origins},
-                    origin_order=tuple(o.name for o in origins), statuses=CORE_STATUSES + tuple(extra),
+    extra = sorted({s for n, _o in pairs for s in specs[n][1]} - set(CORE_STATUSES))
+    origins = tuple(o for _n, o in pairs)
+    reg = Installed(names=tuple(names), apps=apps, origins=origins, by_name=dict(pairs),
+                    origin_order=tuple(n for n, _o in pairs), statuses=CORE_STATUSES + tuple(extra),
                     state_tables=tuple(tables.items()), source_keys=tuple(k for a in apps for k in a.source_keys),
                     options=tuple(op for a in apps for op in a.options),
                     search={a.label: a.search for a in apps if a.search is not None}, words=frozenset(words),
@@ -210,7 +239,9 @@ def _check(reg, Origin):
         raise RegistryError("app labels must be unique")
     if len(set(reg.origin_order)) != len(reg.origin_order):
         raise RegistryError("origin installed twice")
-    for o in reg.origins:
+    for o in reg.origins:                   # coexistence: these checks of an Origin go with the old engine
+        if not isinstance(o, Origin):
+            continue                        # a Policy: checked by load()
         if not set(o.day_kinds) <= set(o.kinds):
             raise RegistryError(f"{o.name}: day_kinds outside kinds")
         if o.complete_status not in o.ok_statuses:
