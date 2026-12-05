@@ -1,15 +1,21 @@
 # -*- coding: utf-8 -*-
-"""discord's capture side: ORIGINS (the registry's contract, rawlayer/registry.py), the strings its
+"""discord's capture side: ORIGINS (the capture core's contract, rawlayer/core/capture.py), the strings its
 reader puts in manifests (WORDS, PATTERNS) and the reader itself.
 
-DCE JSON partitions, observed in manifest order within one stable pass."""
+dc_archive: DiscordChatExporter JSON partitions under exports/, listed per channel by the archive's manifest.json and
+read in its order in one stable pass (versions). Containers, in this order: per channel (id order)
+"manifest.json#ch/<id>" (its ch record) and its partitions (msg records); per guild of a channel read,
+"manifest.json#g/<id>" (its guild record); users.json (user records). A channel whose guild name, category and name,
+LF-joined and casefolded, hold a dc_exclude pattern is not read; a channel whose listing or partitions cannot be
+trusted is an error with all its safe partitions. Partitions are immutable refresh copies: a message version keeps
+the partition it was first seen in during the pass, and the version seen last is still the head (A -> B -> A)."""
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
-from appkit.archive import strict_json
+
+from appkit.archive import orphans, partitions, strict_json
 from rawlayer.capture import canon, fsio
-from rawlayer.capture.model import Obs
 from rawlayer.capture.canon import str_key as dc_id
-from appkit.archive import ArchiveOrigin, ArchivePass
-from rawlayer.capture.origins import MultiVersionMixin
+from rawlayer.core.capture import Policy, size, stable
 
 
 def snowflake_ms(value):
@@ -78,100 +84,109 @@ def _project(messages):
     return projected
 
 
-def read_once(root, patterns, denylist, origin):
-    ap = ArchivePass(root, denylist, origin)
-    man, rd, container = ap.man, ap.rd, ap.container
+def _listed(path, rel, rows):
+    """An ok container whose records carry no source time; path is stat'ed as the old reader did, so a file gone by
+    then fails here (OSError)."""
+    fsio.mtime_s(path)
+    return {"sid": canon.source_id(rel), "status": "ok", "asof": None, "rows": rows}
+
+
+def _msgs(cid, sid, messages, first, notes):
+    for msg in messages:
+        if msg is None:
+            notes["pk_bad"] += 1
+            continue
+        mid, ts_ms, native = msg
+        key = f"dc:msg:{cid}:{mid}"
+        # a refresh copy names the partition its version was first seen in: no source-only churn
+        yield "msg", key, native, {}, ts_ms, first.setdefault((key, canon.record_h(native, {})), sid)
+
+
+def _users(users, notes):
+    for uid, user in sorted(users.items()):
+        if dc_id(uid) is None or not isinstance(user, dict) or user.get("id") != uid:
+            notes["pk_bad"] += 1
+            continue
+        yield "user", "dc:user:" + uid, {k: user[k] for k in ("id", "name", "isBot", "nicks") if k in user}, {}, None
+
+
+def containers(root, data, notes, patterns=()):
+    """The containers of one pass over the archive at root whose manifest.json holds data; patterns: the casefolded
+    channel exclusions."""
+    root = Path(root)
+    manifest, man = root / "manifest.json", strict_json(data)
     if not isinstance(man, dict) or man.get("version") != 1 or not isinstance(man.get("channels"), dict) \
             or not isinstance(man.get("guilds"), dict):
         raise ValueError("manifest")
-    guilds, first_sources = set(), {}
+    guilds, first, referenced = set(), {}, set()
     for cid, ch in sorted(man["channels"].items()):
         if not isinstance(ch, dict):
             raise ValueError("channel")
         files = ch.get("files")
-        if not isinstance(files, list):
+        malformed = not isinstance(files, list)
+        if malformed:
             files = []
-            malformed = True
-        else:
-            malformed = False
-        ap.referenced.update(r for r in files if isinstance(r, str))
+        referenced.update(r for r in files if isinstance(r, str))
         gid = dc_id(ch.get("guild_id"))
         guild = man["guilds"].get(gid, {})
         if not isinstance(guild, dict):
             raise ValueError("guild")
         label = "\n".join(str(v or "") for v in (guild.get("name"), ch.get("category"), ch.get("name"))).casefold()
         if any(p in label for p in patterns):
-            rd.notes["excluded"] += 1
+            notes["excluded"] += 1
             continue
         if dc_id(cid) is None:          # no key can sit under an id that cannot be a key part: no container
-            rd.notes["pk_bad"] += 1
+            notes["pk_bad"] += 1
             continue
+        head = "manifest.json#ch/" + cid
         if ch.get("id") != cid or gid is None:
-            rd.notes["pk_bad"] += 1
-            container("manifest.json#ch/" + cid, "error")
+            notes["pk_bad"] += 1
+            yield {"sid": canon.source_id(head), "status": "error"}
             continue
-        # A failed partition invalidates every observation of this channel, including metadata.
-        failure, parsed = ("bad_file", []) if malformed else ap.partitions(
-            files, _safe_rel, (ap.root / "exports",), "messages", "messageCount",
+        # a failed partition fails every container of the channel, its ch record included
+        failure, parsed = ("bad_file", []) if malformed else partitions(
+            root, files, _safe_rel, (root / "exports",), "messages", "messageCount",
             lambda o, cid=cid: isinstance(o.get("channel"), dict) and o["channel"].get("id") == cid,
             "channel_mismatch", _project)
         if failure:
-            ap.failed(failure, "manifest.json#ch/" + cid, files, _safe_rel)
+            notes[failure] += 1
+            for rel in [head] + [r for r in files if _safe_rel(r)]:
+                yield {"sid": canon.source_id(rel), "status": "error"}
             continue
-        sid = container("manifest.json#ch/" + cid)
-        rd.add(Obs("ch", "dc:ch:" + cid, {k: ch[k] for k in CH_FIELDS if k in ch}, {}), sid)
+        yield _listed(manifest, head, [("ch", "dc:ch:" + cid, {k: ch[k] for k in CH_FIELDS if k in ch}, {}, None)])
         guilds.add(gid)
         for rel, path, messages in parsed:
-            sid = container(rel, path=path)
-            for msg in messages:
-                if msg is None:
-                    rd.notes["pk_bad"] += 1
-                    continue
-                mid, ts_ms, native = msg
-                ob = Obs("msg", f"dc:msg:{cid}:{mid}", native, {}, ts_ms, rd.asof[sid])
-                rd.add(ob, sid)
-                # Immutable refresh copies keep the first source of this signature. The last
-                # observation still selects the head (A -> B -> A), without source-only churn.
-                signature = canon.record_h(ob.native, ob.derived)
-                if ob.key in rd.keys:
-                    source = first_sources.setdefault((ob.key, signature), sid)
-                    rd.keys[ob.key][signature].src = source
+            sid = canon.source_id(rel)
+            yield {"sid": sid, "status": "ok", "asof": fsio.mtime_s(path),
+                   "rows": _msgs(cid, sid, messages, first, notes)}
     for gid in sorted(guilds):
-        guild = man["guilds"].get(gid)
+        guild, head = man["guilds"].get(gid), "manifest.json#g/" + gid
         if not isinstance(guild, dict) or guild.get("id") != gid:
-            container("manifest.json#g/" + gid, "error")
-            rd.notes["pk_bad"] += 1
+            notes["pk_bad"] += 1
+            yield {"sid": canon.source_id(head), "status": "error"}
             continue
-        sid = container("manifest.json#g/" + gid)
-        rd.add(Obs("guild", "dc:guild:" + gid, {k: guild[k] for k in ("id", "name") if k in guild}, {}), sid)
-    sid = canon.source_id("users.json")
+        yield _listed(manifest, head, [("guild", "dc:guild:" + gid, {k: guild[k] for k in ("id", "name") if k in guild},
+                                        {}, None)])
+    path = root / "users.json"
     try:
-        path = ap.root / "users.json"
         users = strict_json(fsio.read_shared(path))
         if not isinstance(users, dict):
             raise ValueError("users")
-        container("users.json", path=path)
-        for uid, user in sorted(users.items()):
-            if dc_id(uid) is None or not isinstance(user, dict) or user.get("id") != uid:
-                rd.notes["pk_bad"] += 1
-                continue
-            rd.add(Obs("user", "dc:user:" + uid, {k: user[k] for k in ("id", "name", "isBot", "nicks") if k in user}, {}), sid)
+        c = _listed(path, "users.json", _users(users, notes))
     except (OSError, ValueError):
-        container("users.json", "error")
-        rd.notes["bad_file"] += 1
-    return ap.finish()
+        notes["bad_file"] += 1
+        c = {"sid": canon.source_id("users.json"), "status": "error"}
+    yield c
+    notes["orphan_file"] += orphans(root, referenced)
 
 
-class DcArchive(MultiVersionMixin, ArchiveOrigin):
-    name = "dc_archive"
-    kinds = frozenset({"guild", "ch", "msg", "user"})
-    day_kinds = frozenset({"msg"})
-    peak = (("exports", "**/*.json"),)
-
-    def read_once(self, ctx):
-        self.fetch(ctx)
-        return read_once(ctx.inputs.dc_archive, [p.casefold() for p in ctx.cfg.dc_exclude],
-                                 ctx.denylist, self.name)
+def read(ctx):
+    root = Path(ctx.inputs.dc_archive)
+    patterns = [p.casefold() for p in ctx.cfg.dc_exclude]
+    return stable(root / "manifest.json", lambda data: containers(root, data, ctx.notes, patterns))
 
 
-ORIGINS = (DcArchive,)
+ORIGINS = {
+    "dc_archive": Policy(read=read, kinds=("guild", "ch", "msg", "user"), day_kinds=("msg",), versions=True,
+                         peak=lambda inputs: size(inputs.dc_archive, "exports/**/*.json")),
+}

@@ -3,9 +3,10 @@ projection failure."""
 import itertools
 import json
 import unittest
+from collections import Counter
 from rawlayer.capture import canon
 from rawlayer.core import search as s
-from discord.origins import _safe_rel, msg_native, read_once
+from discord.origins import _safe_rel, containers, msg_native
 from discord.search import APP
 from .fixtures import Fixture, CID, MID, UID, message
 from tests.core import appfix as h
@@ -23,6 +24,25 @@ class CaptureTests(unittest.TestCase):
                                       mentions=[{"id": "201"}], reactions=[{"count": 12}])]]})
         self.assertEqual(h.capture(self.fx), 0)
         self.assertEqual(len(h.records(self.fx)), n)                # no revision: the capture is genesis plus a no-op
+        self.assertFalse(h.invariants(self.fx)[0])
+        self.assertEqual(h.replay_diff(self.fx), 0)
+
+    def test_refresh_copies_keep_the_first_source(self):
+        """A message seen again in a later refresh copy is no new record; A -> B -> A puts B, then A again under the
+        copy A was first seen in (no source-only churn)."""
+        self.assertEqual(h.capture(self.fx), 0)
+        n = len(h.records(self.fx))
+        self.fx.write({CID: [[message()], [message()]]})
+        self.assertEqual(h.capture(self.fx), 0)
+        self.assertEqual(len(h.records(self.fx)), n)
+        a, b = message(text="a"), message(text="b")
+        self.fx.write({CID: [[a], [b], [a]]})
+        self.assertEqual(h.capture(self.fx), 0)
+        part = [canon.source_id(f"exports/300/{CID}/20241001T000000{i:06d}Z.json") for i in range(3)]
+        self.assertEqual([(r["rev"], r["native"]["content"], r["src"]) for r in h.records(self.fx)[n:]],
+                         [(2, "b", part[1]), (3, "a", part[0])])
+        self.assertEqual(h.capture(self.fx), 0)
+        self.assertEqual(h.manifests(self.fx)[-1]["segments"], [])
         self.assertFalse(h.invariants(self.fx)[0])
         self.assertEqual(h.replay_diff(self.fx), 0)
 
@@ -102,9 +122,10 @@ class CaptureTests(unittest.TestCase):
         before = len(h.records(self.fx))
         self.fx.write({CID: [[message(text="healthy changed")]],
                        MID: [[message(), message(text="bad", embeds=[{"url": "http://["}])]]}, parents={MID: CID})
-        rd = read_once(self.fx.root, [], set(), "dc_archive")
-        self.assertEqual(rd.notes["bad_file"], 1)
-        self.assertNotIn(f"dc:msg:{MID}:{MID}", rd.keys)
+        notes = Counter()
+        found = list(containers(self.fx.root, (self.fx.root / "manifest.json").read_bytes(), notes))
+        self.assertEqual(notes["bad_file"], 1)
+        self.assertNotIn(f"dc:msg:{MID}:{MID}", {row[1] for c in found for row in c.get("rows", ())})
         self.assertEqual(h.capture(self.fx), 75)
         self.assertEqual([r["key"] for r in h.records(self.fx)[before:]], [f"dc:msg:{CID}:{MID}"])
         self.assertFalse(h.invariants(self.fx)[0])

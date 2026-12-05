@@ -35,6 +35,11 @@ def item(i, v):
     return t.item(i, v)
 
 
+def first(i, v):
+    """A toy_m line of a refresh copy: its version keeps the container it was first seen in."""
+    return {**t.item(i, v), "first": 1}
+
+
 def _stamps(root):
     n = [0]
 
@@ -98,6 +103,13 @@ STEPS = (
                                               json.dumps(item(8, None)), json.dumps(item("8:x", 1))])),
     ("origins toy_a", lambda fx: fx.a_put("c5", [item(8, None), item(9, "only a")])),
     ("all again", lambda fx: None),
+    # A -> B -> A over refresh copies: the head is the version seen last, under the copy it was first seen in
+    ("m refresh copies", lambda fx: (fx.m_put("c4", [first(50, "a"), first(51, "x")]),
+                                     fx.m_put("c5", [first(51, "y"), item(52, "p")]),
+                                     fx.m_put("c6", [first(50, "a"), first(51, "x"), first(52, "p")]),
+                                     fx.m_list(["c1", "c2", "c4", "c5", "c6"]))),
+    ("m refresh copies again", lambda fx: None),
+    ("m first copy gone", lambda fx: fx.m_list(["c1", "c2", "c5", "c6"])),
 )
 UNSTABLE, ORIGINS_STEP, SWITCH = "m unstable", "origins toy_a", 14
 

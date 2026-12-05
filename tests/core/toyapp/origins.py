@@ -10,7 +10,9 @@ The toy sources: one directory per origin (a, b, m), every container a file <nam
   a line that is not a JSON object              note bad_line, skipped
 
 m: list.json names the containers (["c1", ...]); a listed container without its file is 'missing'. One pass reads
-   STAMP before and after; a changed STAMP is Unstable. `between` (tests) runs after the pass's first file."""
+   STAMP before and after; a changed STAMP is Unstable. `between` (tests) runs after the pass's first file. A line
+   with "first": 1 is a refresh copy: its version keeps the container it was first seen in during the pass (the old
+   discord reader's rule)."""
 from pathlib import Path
 import json
 from rawlayer.capture import canon, fsio
@@ -97,6 +99,7 @@ def read_versions(origin, root, denylist):
     """One pass of a multi-version origin (MultiVersionMixin.read_once)."""
     root = Path(root)
     rd = OriginRead(origin, denylist)
+    first = {}
     stamp = _stamp(root)
     listed = json.loads((root / "list.json").read_bytes())
     if not isinstance(listed, list):
@@ -114,6 +117,10 @@ def read_versions(origin, root, denylist):
             ob = _obs(o, origin, "rec", asof, rd.notes)
             if ob is not None:
                 rd.add(ob, sid)
+                if o.get("first"):
+                    h = canon.record_h(ob.native, ob.derived)
+                    if ob.key in rd.keys:
+                        rd.keys[ob.key][h].src = first.setdefault((ob.key, h), sid)
         if i == 0 and between is not None:
             between(root)
     if _stamp(root) != stamp:

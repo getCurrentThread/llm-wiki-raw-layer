@@ -15,10 +15,10 @@ denylist.json is skipped (note denied), so is a row whose value has no canonical
   versions   the origin is read whole in one stable pass (a reader that raises Unstable is read again: 3 passes,
              else the origin is unstable). Every version of a key the pass saw that its hist lacks is put once, in
              the order first seen; then the version seen last is the head, put unless the head already is that h
-             under that container. A key put before and seen nowhere is vanished when its container read ok (the
-             origin is suspect and commits nothing), and the container is gone (room_gone) when the pass has no such
-             container. Facts of a container: kinds and days of the keys last seen there, versions = how many
-             distinct (key, h) were seen there.
+             under that source (the container it was seen in last, or the one its row names). A key put before and
+             seen nowhere is vanished when its container read ok (the origin is suspect and commits nothing), and
+             the container is gone (room_gone) when the pass has no such container. Facts of a container: kinds and
+             days of the keys whose head names it, versions = how many distinct (key, h) were seen there.
   otherwise  container by container, in the order the reader lists them (all listed before any is read): a key
              whose h differs from its head's, or that has none, is put at rev + 1; a key repeated in its container,
              or recorded by an earlier container of the run, fails the container (dup_key). A container whose rows
@@ -39,7 +39,9 @@ What an app declares per origin (ORIGINS = {name: Policy}: [a-z_]+, its ledger f
   read(ctx)      the containers of one pass: dicts {sid, status, asof, rows, facts, cleanup}. sid:
                  canon.source_id(relpath); status: "ok" ("clean" or "partial" with guard) when its rows are diffed,
                  else why not; asof: the source's mtime (s), each record's src_asof_s as its row is read; rows:
-                 iterable of (kind, key, native, derived, ts_ms); facts: more manifest facts (tables, wal) [none];
+                 iterable of (kind, key, native, derived, ts_ms), with versions optionally + src: the sid of an
+                 earlier container of the pass its record names instead (a copy keeps the source it was first
+                 seen in); facts: more manifest facts (tables, wal) [none];
                  cleanup(): run after its rows [none]. A reader may set status, asof and facts while its rows are
                  read. ctx: cfg, inputs (InputSet), state (state.sqlite: read only), work_dir (raw/.work/<run>),
                  notes (the origin's Counter of note words), scratch (a dict the run's origins share). A read that
@@ -189,16 +191,17 @@ def facts(status, extra, rows, days=None, versions=0, always=False):
 
 def gather(con, origin, pol, found, notes, denied):
     """One pass of an origin with versions. A row is hashed as it is read; its body is kept only when its key
-    changed earlier in the pass or the row is not the head as it stands (h, container, kind), so memory follows
-    what changed. -> containers {sid: (status, facts)}, seen {key: KST day of its last row, or None}, vers {key: {h:
-    (first sighting, sid, body)}} of the changed keys, last {key: h of its last row}, versions {sid: distinct (key,
-    h)}."""
+    changed earlier in the pass, the row names another container or it is not the head as it stands (h, container,
+    kind), so memory follows what changed. -> containers {sid: (status, facts)}, seen {key: KST day of its last
+    row, or None}, vers {key: {h: (first sighting, source, body)}} of the changed keys, last {key: h of its last
+    row}, versions {sid: distinct (key, h)}."""
     p = {"containers": {}, "seen": {}, "vers": {}, "last": {}, "versions": Counter()}
     seen, vers, last, nver, pairs, i = p["seen"], p["vers"], p["last"], p["versions"], {}, 0
     has_heads = con.execute("SELECT 1 FROM heads WHERE origin=? LIMIT 1", (origin,)).fetchone() is not None
     for c in found:
         sid, local = c["sid"], None
-        for kind, key, native, derived, ts_ms in (c.get("rows") or ()) if c["status"] == "ok" else ():
+        for kind, key, native, derived, ts_ms, *named in (c.get("rows") or ()) if c["status"] == "ok" else ():
+            src = named[0] if named else sid
             if (origin, key) in denied:
                 notes["denied"] += 1
                 continue
@@ -217,7 +220,7 @@ def gather(con, origin, pol, found, notes, denied):
                 hd = local.get(key)
                 if hd is None and has_heads:
                     hd = con.execute(HEAD, (origin, key)).fetchone()
-                if hd is not None and hd[1:5] == ("put", h, sid, kind):
+                if hd is not None and src == sid and hd[1:5] == ("put", h, sid, kind):
                     nver[sid] += first              # the head as it stands; seen before only here, as it is
                     continue
                 vs = vers[key] = {}
@@ -225,7 +228,7 @@ def gather(con, origin, pol, found, notes, denied):
             if (sid, h) not in pairs[key]:
                 pairs[key].add((sid, h))
                 nver[sid] += 1
-            vs[h] = (vs[h][0] if h in vs else i, sid, (kind, native, derived, ts_ms, c["asof"]))
+            vs[h] = (vs[h][0] if h in vs else i, src, (kind, native, derived, ts_ms, c["asof"]))
             last[key] = h
         if c.get("cleanup"):
             c["cleanup"]()

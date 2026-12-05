@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """toycore: the toy sources of tests/core/toyapp (see its origins.py) read by the capture core, ORIGINS as data, so
 one scenario runs through both engines and their ledgers compare: toy_a plain with the toy_last table, toy_b two-phase
-behind Guard(0.9, 3, 0.01), toy_m with versions (list.json, STAMP; between runs after the pass's first file)."""
+behind Guard(0.9, 3, 0.01), toy_m with versions (list.json, STAMP; between runs after the pass's first file; a
+"first" line's row names the container its version was first seen in)."""
 import json
 from pathlib import Path
 
@@ -33,13 +34,16 @@ def _lines(path, notes):
         yield o
 
 
-def _rows(path, origin, kind, notes):
+def _rows(path, origin, kind, notes, first=None, sid=None):
     for o in _lines(path, notes):
         ident = canon.pk_text(o.get("id"))
         if ident is None:
             notes["pk_bad"] += 1
             continue
-        yield kind, key(origin, ident), {"id": o["id"], "v": o.get("v")}, {}, o.get("t")
+        row = (kind, key(origin, ident), {"id": o["id"], "v": o.get("v")}, {}, o.get("t"))
+        if first is not None and o.get("first"):
+            row += (first.setdefault((row[1], canon.record_h(row[2], row[3])), sid),)
+        yield row
 
 
 def containers(origin, root, kind, notes, status="ok"):
@@ -59,7 +63,7 @@ def _stamp(root):
 
 def versions(origin, root, notes):
     root = Path(root)
-    stamp = _stamp(root)
+    stamp, first = _stamp(root), {}
     listed = json.loads((root / "list.json").read_bytes())
     if not isinstance(listed, list):
         raise ValueError("list.json")
@@ -68,7 +72,8 @@ def versions(origin, root, notes):
         if not path.exists():
             yield {"sid": sid, "status": "missing"}
             continue
-        yield {"sid": sid, "status": "ok", "asof": fsio.mtime_s(path), "rows": _rows(path, origin, "rec", notes)}
+        yield {"sid": sid, "status": "ok", "asof": fsio.mtime_s(path),
+               "rows": _rows(path, origin, "rec", notes, first, sid)}
         if i == 0 and between is not None:
             between(root)
     if _stamp(root) != stamp:
