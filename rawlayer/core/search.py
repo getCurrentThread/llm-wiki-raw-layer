@@ -37,6 +37,9 @@ APP, the app contract ([default]; a key without one is required):
   cursor(value, flag)  a cursor -> its sort key values (a usage() failure when it is malformed)
   context_col          the column --context's neighbours share; collect's containers
   fields               the keys of a hit row the compact JSON keeps
+  shared               the keys of a row's container: a compact row leaves out those its envelope (a context row:
+                       its hit) holds with the same value [none]
+  also                 the keys of a folded row that --dedup's also names, in this order [date, sender]
   groups               {mode: {col, key, table, label, extra, fallback}}: the group modes of --mode; a row per col
                        value, under key, labelled from table's label column (also its extra (key, column) pairs);
                        a group with no label takes its id, else fallback
@@ -106,7 +109,7 @@ def complete(app):
     out = {"state": dict, "deleted_count": "coalesce(sum(deleted), 0)", "query_table": app.get("table"),
            "text_col": "message", "deleted_sql": "t.deleted = 0", "arguments": (), "check": lambda a: None,
            "unit": None, "sender_help": "substring of the sender name (or an exact user id)", "hits_noun": "messages",
-           **app}
+           "shared": (), "also": ("date", "sender"), **app}
     out.setdefault("hide", lambda a: "" if a.include_deleted else " AND " + out["deleted_sql"])
     out.setdefault("context_row", lambda c, a, tz: out["hit"](c, tz, [], a.width))
     return out
@@ -634,13 +637,13 @@ def like(col, value):
     return f"{col} LIKE ? ESCAPE '\\'", [tx.like_pattern(value)]
 
 
-def like_any(where, params, col, values):
-    """AND to where/params: any of values a substring of col."""
+def like_any(where, params, col, values, alt="", arg=str):
+    """AND to where/params: any of values a substring of col, or with alt (an "<id col>=?") arg(value) exactly."""
     ors = []
     for value in values:
         sql, ps = like(col, value)
-        ors.append(sql)
-        params += ps
+        ors.append(f"({sql} OR {alt})" if alt else sql)
+        params += ps + [arg(value)] if alt else ps
     if ors:
         where.append("(" + " OR ".join(ors) + ")")
 
@@ -1000,7 +1003,7 @@ def search(app, argv):
         if not res["total"]:
             note(f"nothing matched: not proof of absence (index seq {fresh['seq']} of ledger seq "
                  f"{fresh['ledger_seq']}) -- widen the terms or drop a filter before concluding")
-        folded = a.dedup and dedup(res["rows"])     # the whole texts: two that differ past --max-text differ
+        folded = a.dedup and dedup(res["rows"], app["also"])    # whole texts: two that differ past --max-text differ
         if a.max_text and (cut := cut_texts(res["rows"], a.max_text)):
             note(f"{cut} text(s) longer than --max-text {a.max_text} were cut there (cut: true); "
                  f"--max-text 0 prints them whole")
@@ -1016,7 +1019,7 @@ def search(app, argv):
                **{k: v for k, v in res.items() if k != "mode"}, "updated_at": meta.get("updated_at"),
                "index": fresh, "notes": NOTES}
         if a.fields is None and a.format == "json":
-            compact_rows(env["rows"], app["fields"], a.width if q is not None else 0, env)
+            compact_rows(env["rows"], app["fields"], a.width if q is not None else 0, env, app["shared"])
             env = compact_env(env)
         print(lines(env, a.width) if a.format == "lines" else dumps(env))
     finally:
@@ -1025,13 +1028,11 @@ def search(app, argv):
 
 
 # ------------------------------------------------------------------------------------------------ output
-# the row keys these rules name are those of the apps on this core (rawlayer/search/driver.py's name every app's)
+# the row keys CUT and PLACE name are those of the apps on this core (rawlayer/search/driver.py's name every app's)
 
 CUT = ("text", "tools")                                     # what --max-text cuts
 DEDUP_MIN = 20          # shorter texts ("네", "확인했습니다") are separate events, not copies of a notice
-ALSO = ("date", "channel", "team", "sender")                # what --dedup's also names of a folded row
 MARKS = ("snippet", "cut", "hit", "root", "context", "also")    # what a mode adds to a hit row
-SHARED = ("channel", "team", "project", "session_id")       # the container a row shares with what is above it
 QUIET = ("normalized_query", "relaxed", "window", "filters", "notes")   # in the envelope only when they say something
 PLACE = ("channel", "project")                              # the place column of --format lines
 
@@ -1049,15 +1050,15 @@ def cut_texts(rows, n):
     return cut
 
 
-def dedup(rows):
+def dedup(rows, also):
     """--dedup: fold each row whose text (its whitespace and leading @mentions aside) is that of an earlier row into
-    that row, which names it in "also" -> how many were folded."""
+    that row, which names it in "also" by the keys also -> how many were folded."""
     first, out = {}, []
     for row in rows:
         text = " ".join(str(row.get("text") or "").split())
         text = text[len(re.match(r"(?:@\S+(?: |$))*", text).group()):]
         if len(text) >= DEDUP_MIN and text in first:
-            first[text].setdefault("also", []).append({k: row[k] for k in ALSO if k in row})
+            first[text].setdefault("also", []).append({k: row[k] for k in also if k in row})
             continue
         first.setdefault(text, row)
         out.append(row)
@@ -1074,20 +1075,20 @@ def keep_fields(rows, fields):
             keep_fields(rows[i]["context"], fields)
 
 
-def compact_rows(rows, fields, width, of):
+def compact_rows(rows, fields, width, of, shared):
     """The JSON rows without --fields: a hit row (one with a text) keeps the app's fields and the marks a mode adds,
-    minus every empty value, the container that of (the envelope; for a context row, its hit) already names, and a
+    minus every empty value, the shared keys that of (the envelope; for a context row, its hit) holds alike, and a
     snippet that repeats its text (a whole text of at most width characters, or any text when no query ran: width
     0). Group, list and timeline rows stay as they are."""
     for i, row in enumerate(rows):
         if "text" not in row:
             continue
         if isinstance(row.get("context"), list):
-            compact_rows(row["context"], fields, width, row)
+            compact_rows(row["context"], fields, width, row, shared)
         size = len(row["text"] or "") + len(row.get("tools") or "")
         repeats = size and (not width or (size <= width and not row.get("cut")))
         rows[i] = {k: v for k, v in row.items() if v and (not fields or k in fields or k in MARKS)
-                   and not (k == "snippet" and repeats) and not (k in SHARED and of.get(k) == v)}
+                   and not (k == "snippet" and repeats) and not (k in shared and of.get(k) == v)}
 
 
 def compact_env(env):

@@ -334,12 +334,14 @@ class TestSearch(Scenario):
                     self.assertEqual((len(keys), len(set(keys))), (5, 5))
 
 
-KEYS = ("date", "channel", "team", "project", "session_id", "sender", "role", "text", "tools", "snippet", "cut", "root")
+KEYS = ("date", "channel", "team", "guild", "project", "session_id", "sender", "role", "text", "tools", "snippet", "cut",
+        "root")
 CELLS = ("plain", "a\nb", "a | b", "", "넓은 한글 칸 " * 4, "x" * 30, None, "@m 같은 공지가 여기 있습니다 " * 2)
 
 
 class TestOutputForms(unittest.TestCase):
-    """The output forms of the core on generated envelopes with its apps' row keys: the old driver's."""
+    """The output forms of the core on generated envelopes with its apps' row keys: the old driver's, given the old
+    driver's lists of row keys (an app's APP names its own)."""
     CASES = 300
 
     @staticmethod
@@ -369,14 +371,15 @@ class TestOutputForms(unittest.TestCase):
             with self.subTest(case=case):
                 for w in (20, 140):
                     self.assertEqual(s.lines(env, w), drv.lines(env, w))
-                for f, extra in ((s.cut_texts, (5,)), (s.dedup, ())):
+                for f, old in ((lambda rows: s.cut_texts(rows, 5), lambda rows: drv.cut_texts(rows, 5)),
+                               (lambda rows: s.dedup(rows, drv.ALSO_KEYS), drv.dedup)):
                     a, b = copy.deepcopy(env["rows"]), copy.deepcopy(env["rows"])
-                    self.assertEqual((f(a, *extra), a), (getattr(drv, f.__name__)(b, *extra), b))
+                    self.assertEqual((f(a), a), (old(b), b))
                 a, b = copy.deepcopy(env["rows"]), copy.deepcopy(env["rows"])
                 s.keep_fields(a, set(fields))
                 drv.keep_fields(b, set(fields))
                 self.assertEqual(a, b)
                 a, b = copy.deepcopy(env), copy.deepcopy(env)
-                s.compact_rows(a["rows"], fields, width, a)
+                s.compact_rows(a["rows"], fields, width, a, drv.SHARED)
                 drv.compact_rows(b["rows"], fields, width, b)
                 self.assertEqual((a, s.compact_env(a)), (b, drv.compact_env(b)))

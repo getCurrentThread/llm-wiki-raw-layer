@@ -1,11 +1,22 @@
-"""Ledger-only Discord FTS5 index and search."""
+# -*- coding: utf-8 -*-
+"""discord's search on rawlayer/core/search.py (APP below): one row per message key dc:msg:<channel_id>:<msg_id> of the
+Discord archive, dated by its snowflake, the latest rev winning. A put without text keeps the text before it; edited:
+timestampEdited, or a later text that differs. A record that is not a put marks the row deleted (a purge also drops
+its text). channel (a thread under its parent's name), guild and sender are labelled from the channel, guild and user
+records as they are now; channels: per channel record its label, guild, and the count and senders of its rows that
+are not deleted."""
 import json
 import re
-from rawlayer.search import driver as drv, fts, index
+
+from rawlayer.capture.model import OPS
+from rawlayer.core import search as s
+from rawlayer.search import fts as tx
+
 from .origins import snowflake_ms
 
-NAME = "discord"
 ORIGIN = "dc_archive"
+KEY = re.compile(r"dc:(guild|ch|user):([^:]+)|dc:(msg):([^:]+):([^:]+)")
+SOURCES = {"ch": ("ch_src", "channel_id"), "guild": ("guild_src", "guild_id"), "user": ("users", "user_id")}
 SCHEMA = """
 CREATE TABLE msgs(
  id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, msg_id TEXT NOT NULL,
@@ -29,215 +40,213 @@ CREATE TABLE channels(channel_id TEXT PRIMARY KEY, label TEXT NOT NULL, guild_id
  guild TEXT NOT NULL, parent_id TEXT NOT NULL, n INTEGER NOT NULL, senders INTEGER NOT NULL,
  n_deleted INTEGER NOT NULL) WITHOUT ROWID;
 """
-_LABEL = """channel=coalesce((SELECT CASE WHEN p.name IS NOT NULL THEN p.name || ' › ' || c.name
+UPSERT = """INSERT INTO msgs(key,msg_id,sid,rev,seq,held,channel_id,user_id,ts,ts_ms,
+ reference_id,deleted,edited,body_from,message,ng) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ ON CONFLICT(key) DO UPDATE SET rev=excluded.rev,seq=excluded.seq,held=excluded.held,
+ user_id=excluded.user_id,reference_id=excluded.reference_id,deleted=excluded.deleted,
+ edited=excluded.edited,body_from=excluded.body_from,message=excluded.message,ng=excluded.ng"""
+LABELS = """channel=coalesce((SELECT CASE WHEN p.name IS NOT NULL THEN p.name || ' › ' || c.name
  ELSE c.name END FROM ch_src c LEFT JOIN ch_src p ON p.channel_id=c.parent_id
  WHERE c.channel_id=msgs.channel_id),''),
  guild_id=coalesce((SELECT guild_id FROM ch_src WHERE channel_id=msgs.channel_id),''),
  guild=coalesce((SELECT g.name FROM guild_src g JOIN ch_src c ON c.guild_id=g.guild_id
  WHERE c.channel_id=msgs.channel_id),''),
  sender=coalesce((SELECT name FROM users WHERE user_id=msgs.user_id),'')"""
+CHANNELS = """INSERT INTO channels SELECT c.channel_id,
+ CASE WHEN p.name IS NOT NULL THEN p.name || ' › ' || c.name ELSE c.name END,
+ c.guild_id,coalesce(g.name,''),c.parent_id,
+ (SELECT count(*) FROM msgs m WHERE m.channel_id=c.channel_id AND deleted=0),
+ (SELECT count(DISTINCT user_id) FROM msgs m WHERE m.channel_id=c.channel_id AND deleted=0),
+ (SELECT count(*) FROM msgs m WHERE m.channel_id=c.channel_id AND deleted=1)
+ FROM ch_src c LEFT JOIN ch_src p ON p.channel_id=c.parent_id LEFT JOIN guild_src g ON g.guild_id=c.guild_id"""
 
 
-_s = index.text
+def _s(v):
+    return s.clean(v) if isinstance(v, str) else ""
 
 
-def _texts(value):
+def texts(value):
+    """The non-empty strings of a JSON value, stripped, in order (a url left out)."""
     if isinstance(value, list):
-        return [t for v in value for t in _texts(v)]
+        return [t for v in value for t in texts(v)]
     if isinstance(value, dict):
-        return [t for k, v in value.items() if k != "url" for t in _texts(v)]
+        return [t for k, v in value.items() if k != "url" for t in texts(v)]
     return [value.strip()] if isinstance(value, str) and value.strip() else []
 
 
-def msg_text(native, counts=None):
+def msg_text(native, counts):
+    """(text, body_from): the content, else the embed texts, else the attachment names and the forwarded texts."""
     text = native.get("content")
     if isinstance(text, str) and text.strip():
         return _s(text.strip()), "content"
-    if text is not None and not isinstance(text, str) and counts is not None:
+    if text is not None and not isinstance(text, str):
         counts["body_other"] += 1
-    embeds = _texts(native.get("embeds"))
+    embeds = texts(native.get("embeds"))
     if embeds:
         return _s("\n".join(embeds)), "embeds"
     names = native.get("attachments")
     names = [_s(v.get("fileName")) for v in names if isinstance(v, dict)] if isinstance(names, list) else []
-    forward = _texts(native.get("forwardedMessage"))
-    parts = [n for n in names if n] + forward
+    parts = [n for n in names if n] + texts(native.get("forwardedMessage"))
     return (_s("\n".join(parts)), "files" if names else "forwarded") if parts else ("", "")
 
 
-class DiscordApplier(index.SimpleApplier):
-    origin = ORIGIN
-
-    def record(self, rec, seq):
-        if (head := self.header(rec)) is None:
+def fold(con, rec, seq, st):
+    """One ledger record into msgs, ch_src, guild_src or users."""
+    c = st["counts"]
+    if not isinstance(rec, dict) or rec.get("origin") != ORIGIN or rec.get("op") not in OPS \
+            or not s.is_int(rec.get("rev")) or not 0 < rec["rev"] < 2 ** 63:
+        c["bad_record"] += 1
+        return
+    key, kind, op, rev = rec.get("key"), rec.get("kind"), rec["op"], rec["rev"]
+    m = KEY.fullmatch(key) if isinstance(key, str) else None
+    if not m or kind != (m[1] or m[3]):
+        c["bad_key"] += 1
+        return
+    native = rec.get("native")
+    if op == "put" and not isinstance(native, dict):
+        c["bad_native"] += 1
+        return
+    n = native if isinstance(native, dict) else {}
+    if kind == "msg":
+        mid, ts_ms = m[5], snowflake_ms(m[5])
+        if ts_ms is None:
+            c["ts_unknown"] += 1
             return
-        key, kind, op, rev = head
-        match = re.fullmatch(r"dc:(guild|ch|user):([^:]+)|dc:(msg):([^:]+):([^:]+)", key or "") if isinstance(key, str) else None
-        if not match or kind != (match[1] or match[3]):
-            self.counts["bad_key"] += 1
+        cur = con.execute("SELECT rev,message,body_from,edited FROM msgs WHERE key=?", (key,)).fetchone()
+        if cur and rev <= cur[0]:
+            c["stale_rev"] += 1
             return
-        native = rec.get("native")
-        if op == "put" and not isinstance(native, dict):
-            self.counts["bad_native"] += 1
-            return
-        n = native if isinstance(native, dict) else {}
-        held = int(op == "put")
-        if kind == "msg":
-            cid, mid = match[4], match[5]
-            ts_ms = snowflake_ms(mid)
-            if ts_ms is None:
-                self.counts["ts_unknown"] += 1
-                return
-            cur = self.con.execute("SELECT rev,message,body_from,edited FROM msgs WHERE key=?", (key,)).fetchone()
-            if cur and rev <= cur[0]:
-                self.counts["stale_rev"] += 1
-                return
-            if op != "put":
-                self.con.execute("UPDATE msgs SET rev=?,seq=?,held=0,deleted=1 WHERE key=?", (rev, seq, key))
-                if op == "purged":
-                    self.con.execute("UPDATE msgs SET message='',ng='',body_from='' WHERE key=?", (key,))
-            else:
-                text, body = msg_text(n, self.counts)
-                edited = bool(n.get("timestampEdited")) or bool(cur and (cur[3] or (text and cur[1] and text != cur[1])))
-                if not text and cur:
-                    text, body = cur[1:3]
-                author, ref = n.get("author"), n.get("reference")
-                uid = _s(author.get("id")) if isinstance(author, dict) else ""
-                ref = _s(ref.get("messageId")) if isinstance(ref, dict) else ""
-                vals = (key, mid, int(mid), rev, seq, held, cid, uid, ts_ms // 1000, ts_ms,
-                        ref, int(bool(n.get("_removedAt"))), int(edited), body, text, fts.ng_text(text))
-                self.con.execute("""INSERT INTO msgs(key,msg_id,sid,rev,seq,held,channel_id,user_id,ts,ts_ms,
-                  reference_id,deleted,edited,body_from,message,ng) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                  ON CONFLICT(key) DO UPDATE SET rev=excluded.rev,seq=excluded.seq,held=excluded.held,
-                  user_id=excluded.user_id,reference_id=excluded.reference_id,deleted=excluded.deleted,
-                  edited=excluded.edited,body_from=excluded.body_from,message=excluded.message,ng=excluded.ng""", vals)
+        if op != "put":
+            con.execute("UPDATE msgs SET rev=?,seq=?,held=0,deleted=1 WHERE key=?", (rev, seq, key))
+            if op == "purged":
+                con.execute("UPDATE msgs SET message='',ng='',body_from='' WHERE key=?", (key,))
         else:
-            ident = match[2]
-            table, column = {"ch": ("ch_src", "channel_id"), "guild": ("guild_src", "guild_id"), "user": ("users", "user_id")}[kind]
-            cur = self.con.execute(f"SELECT rev FROM {table} WHERE {column}=?", (ident,)).fetchone()
-            if cur and rev <= cur[0]:
-                self.counts["stale_rev"] += 1
-                return
-            if op != "put":
-                self.con.execute(f"UPDATE {table} SET rev=?,seq=?,held=0 WHERE {column}=?", (rev, seq, ident))
-                if op == "purged":
-                    self.con.execute(f"UPDATE {table} SET name='' WHERE {column}=?", (ident,))
-            elif kind == "ch":
-                self.con.execute("INSERT OR REPLACE INTO ch_src VALUES(?,?,?,?,?,?,?,?)",
-                                 (ident, rev, seq, held, _s(n.get("name")), _s(n.get("parent_id")),
-                                  _s(n.get("guild_id")), _s(n.get("type"))))
-            elif kind == "guild":
-                self.con.execute("INSERT OR REPLACE INTO guild_src VALUES(?,?,?,?,?)", (ident, rev, seq, held, _s(n.get("name"))))
-            else:
-                self.con.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?,?,?)",
-                                 (ident, rev, seq, held, _s(n.get("name")), json.dumps(n.get("nicks", {}))))
-        self.dirty = True
-
-    def finish(self):
-        con = self.con
-        con.execute("UPDATE msgs SET " + _LABEL)
-        con.execute("DELETE FROM channels")
-        con.execute("""INSERT INTO channels SELECT c.channel_id,
-         CASE WHEN p.name IS NOT NULL THEN p.name || ' › ' || c.name ELSE c.name END,
-         c.guild_id,coalesce(g.name,''),c.parent_id,
-         (SELECT count(*) FROM msgs m WHERE m.channel_id=c.channel_id AND deleted=0),
-         (SELECT count(DISTINCT user_id) FROM msgs m WHERE m.channel_id=c.channel_id AND deleted=0),
-         (SELECT count(*) FROM msgs m WHERE m.channel_id=c.channel_id AND deleted=1)
-         FROM ch_src c LEFT JOIN ch_src p ON p.channel_id=c.parent_id LEFT JOIN guild_src g ON g.guild_id=c.guild_id""")
+            text, body = msg_text(n, c)
+            edited = bool(n.get("timestampEdited")) or bool(cur and (cur[3] or (text and cur[1] and text != cur[1])))
+            if not text and cur:
+                text, body = cur[1:3]
+            author, ref = n.get("author"), n.get("reference")
+            uid = _s(author.get("id")) if isinstance(author, dict) else ""
+            ref = _s(ref.get("messageId")) if isinstance(ref, dict) else ""
+            con.execute(UPSERT, (key, mid, int(mid), rev, seq, 1, m[4], uid, ts_ms // 1000, ts_ms, ref,
+                                 int(bool(n.get("_removedAt"))), int(edited), body, text, tx.ng_text(text)))
+    else:
+        ident, (table, column) = m[2], SOURCES[kind]
+        cur = con.execute(f"SELECT rev FROM {table} WHERE {column}=?", (ident,)).fetchone()
+        if cur and rev <= cur[0]:
+            c["stale_rev"] += 1
+            return
+        if op != "put":
+            con.execute(f"UPDATE {table} SET rev=?,seq=?,held=0 WHERE {column}=?", (rev, seq, ident))
+            if op == "purged":
+                con.execute(f"UPDATE {table} SET name='' WHERE {column}=?", (ident,))
+        elif kind == "ch":
+            con.execute("INSERT OR REPLACE INTO ch_src VALUES(?,?,?,?,?,?,?,?)", (
+                ident, rev, seq, 1, _s(n.get("name")), _s(n.get("parent_id")), _s(n.get("guild_id")), _s(n.get("type"))))
+        elif kind == "guild":
+            con.execute("INSERT OR REPLACE INTO guild_src VALUES(?,?,?,?,?)", (ident, rev, seq, 1, _s(n.get("name"))))
+        else:
+            con.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?,?,?)",
+                        (ident, rev, seq, 1, _s(n.get("name")), json.dumps(n.get("nicks", {}))))
+    st["dirty"] = True
 
 
-class DiscordIndex(index.SimpleIndex):
-    name = NAME
-    schema_version = extractor_version = "discord-1"
-    schema, table, applier_class = SCHEMA, "msgs", DiscordApplier
+def finish(con):
+    con.execute("UPDATE msgs SET " + LABELS)
+    con.execute("DELETE FROM channels")
+    con.execute(CHANNELS)
 
 
-SPEC = DiscordIndex()
+def derive(con, st):
+    if st["dirty"]:
+        finish(con)
+        st["dirty"] = False
 
 
-class Filters(drv.Filters):
-    def __init__(self, a, tz):
-        super().__init__(a, tz)
-        self.selector |= bool(a.channel or a.guild)
-        self.like_any(self.where, self.params, "t.channel", a.channel, "t.channel_id=?")
-        self.like_any(self.where, self.params, "t.guild", [a.guild] if a.guild else [], "t.guild_id=?")
-        if a.sender:
-            sql, ps = index.like("t.sender", a.sender)
-            nick, ns = index.like("nicks", a.sender)
-            self.where.append(f"({sql} OR t.user_id=? OR t.user_id IN (SELECT user_id FROM users WHERE {nick}))")
-            self.params += ps + [a.sender] + ns
-
-    def summary(self, a):
-        return {**super().summary(a), "channel": a.channel, "guild": a.guild}
+def hit(r, tz, marks, width):
+    return {k: r[k] for k in ("id", "key", "msg_id", "channel_id", "channel", "guild_id", "guild", "user_id", "sender",
+                              "ts", "ts_ms", "body_from")} \
+        | {"deleted": bool(r["deleted"]), "edited": bool(r["edited"]), "reference_id": r["reference_id"],
+           "text": r["message"], "snippet": tx.highlight(r["message"], marks, width), "date": s.fmt_ts(r["ts"], tz),
+           "cursor": f"{r['ts_ms']}.{r['sid']}.{r['channel_id']}"}
 
 
-class DiscordSearch(drv.SearchDriver):
-    name, table, fts_table = NAME, "msgs", "msgs_fts"
-    fields = ("date", "guild", "channel", "sender", "text", "msg_id", "deleted", "edited")
-    # Channel disambiguates duplicated parent/thread starter snowflakes for paging.
-    sort_cols = ("ts_ms", "sid", "channel_id")
-    group_modes = {"senders": drv.Group("t.user_id", "user_id", "users", "name"),
-                   "places": drv.Group("t.channel_id", "channel_id", "channels", "label")}
-    place_flag, list_flag = "channel", "list_channels"
-    hits_noun, browse_hint, Filters = "messages", "give a query or --in/--guild/--sender/--since/--until", Filters
-    container_col, container_src = "channel_id", "ch_src"
-    context_col = "channel_id"
-
-    def arguments(self, p):
-        p.add_argument("--guild", help="substring of the server (guild) name, or its exact id")
-        p.add_argument("--thread", metavar="ID", help=drv.THREAD_HELP)
-
-    def chunk_units(self, con, container):
-        rows = con.execute("SELECT key, ts, guild, channel, sender, user_id, message FROM msgs WHERE channel_id=? "
-                           "AND deleted=0 AND message!='' ORDER BY ts_ms, sid", (container,)).fetchall()
-        label = " › ".join(p for p in (rows[-1]["guild"], rows[-1]["channel"] or container) if p) if rows else ""
-        return label, [(r["key"], r["ts"], f"{r['sender'] or r['user_id']}: {r['message']}", False) for r in rows]
-
-    def check_args(self, a):
-        if a.thread is not None:
-            if a.list_channels or snowflake_ms(a.thread) is None:
-                raise index.UsageError("--thread needs a snowflake and cannot be combined with --list")
-            return "thread"
-
-    def parse_cursor(self, value, flag, before=True):
-        return index.cursor_parts(value, flag, "ts_ms.snowflake.channel_id", 3, 2,
-                                  lambda rest: len(rest[0]) <= 19 and rest[0].isascii() and rest[0].isdecimal(), "cursor out of range")
-
-    def hit(self, r, tz, marks, width):
-        return {k: r[k] for k in ("id", "key", "msg_id", "channel_id", "channel", "guild_id", "guild", "user_id", "sender", "ts", "ts_ms", "body_from")} | {
-            "deleted": bool(r["deleted"]), "edited": bool(r["edited"]), "reference_id": r["reference_id"],
-            "text": r["message"], "snippet": fts.highlight(r["message"], marks, width),
-            "date": index.fmt_ts(r["ts"], tz), "cursor": self.cursor(r)}
-
-    def list_all(self, con, a, tz):
-        where, params = [], []
-        Filters.like_any(where, params, "label", a.channel, "channel_id=?")
-        Filters.like_any(where, params, "guild", [a.guild] if a.guild else [], "guild_id=?")
-        clause = " WHERE " + " AND ".join(where) if where else ""
-        rows = con.execute("SELECT * FROM channels" + clause + " ORDER BY n DESC,channel_id LIMIT ?", params + [a.limit]).fetchall()
-        return {"mode": "list", "total": con.execute("SELECT count(*) FROM channels" + clause, params).fetchone()[0],
-                "rows": [dict(r) for r in rows]}
-
-    def extra_result(self, con, a, extra, query, tz):
-        mid = a.thread
-        seed = con.execute("SELECT * FROM msgs WHERE msg_id=? ORDER BY channel_id LIMIT 1", (mid,)).fetchone()
-        if seed is None:
-            raise index.UsageError("message not in Discord index")
-        channel = con.execute("SELECT parent_id FROM ch_src WHERE channel_id=?", (seed["channel_id"],)).fetchone()
-        root = seed["channel_id"] if channel and channel[0] else seed["reference_id"] or mid
-        seen = {mid}
-        while root not in seen:
-            seen.add(root)
-            parent = con.execute("SELECT reference_id FROM msgs WHERE msg_id=? ORDER BY channel_id LIMIT 1", (root,)).fetchone()
-            if not parent or not parent[0]:
-                break
-            root = parent[0]
-        hide = "" if a.include_deleted else " AND deleted=0"
-        rows = con.execute("SELECT * FROM msgs WHERE (msg_id=? OR channel_id=? OR reference_id=?)" + hide +
-                           " ORDER BY ts_ms,sid,channel_id", (root, root, root)).fetchall()
-        self.unit_note(a, query, "--thread", ("channel", "guild"))
-        return {"mode": "thread", "root_id": root, "total": len(rows), "rows": [self.hit(r, tz, [], a.width) for r in rows]}
+def filters(a, where, params):
+    s.like_any(where, params, "t.channel", a.places, "t.channel_id=?")
+    s.like_any(where, params, "t.guild", [a.guild] if a.guild else [], "t.guild_id=?")
+    if a.sender:
+        sql, ps = s.like("t.sender", a.sender)
+        nick, ns = s.like("nicks", a.sender)
+        where.append(f"({sql} OR t.user_id=? OR t.user_id IN (SELECT user_id FROM users WHERE {nick}))")
+        params += ps + [a.sender] + ns
+    return bool(a.places or a.guild)
 
 
+def check(a):
+    if a.thread is not None and (a.list or snowflake_ms(a.thread) is None):
+        raise s.usage("--thread needs a snowflake and cannot be combined with --list")
 
-DRIVER = DiscordSearch(SPEC)
+
+def list_channels(con, a, tz, flt):
+    where, params = [], []
+    s.like_any(where, params, "label", a.places, "channel_id=?")
+    s.like_any(where, params, "guild", [a.guild] if a.guild else [], "guild_id=?")
+    w = " WHERE " + " AND ".join(where) if where else ""
+    rows = con.execute(f"SELECT * FROM channels{w} ORDER BY n DESC,channel_id LIMIT ?", params + [a.limit]).fetchall()
+    total = con.execute(f"SELECT count(*) FROM channels{w}", params).fetchone()[0]
+    return {"mode": "list", "total": total, "rows": [dict(r) for r in rows]}
+
+
+def thread(con, a, query, tz):
+    """--thread: the root (the message's thread channel, else the first message of its reply chain), the messages of
+    the thread channel of that id and the replies to it, in order."""
+    mid = a.thread
+    seed = con.execute("SELECT * FROM msgs WHERE msg_id=? ORDER BY channel_id LIMIT 1", (mid,)).fetchone()
+    if seed is None:
+        raise s.usage("message not in Discord index")
+    channel = con.execute("SELECT parent_id FROM ch_src WHERE channel_id=?", (seed["channel_id"],)).fetchone()
+    root = seed["channel_id"] if channel and channel[0] else seed["reference_id"] or mid
+    seen = {mid}
+    while root not in seen:
+        seen.add(root)
+        parent = con.execute("SELECT reference_id FROM msgs WHERE msg_id=? ORDER BY channel_id LIMIT 1",
+                             (root,)).fetchone()
+        if not parent or not parent[0]:
+            break
+        root = parent[0]
+    rows = con.execute("SELECT * FROM msgs WHERE (msg_id=? OR channel_id=? OR reference_id=?)" +
+                       ("" if a.include_deleted else " AND deleted=0") + " ORDER BY ts_ms,sid,channel_id",
+                       (root, root, root)).fetchall()
+    s.unit_note(a, query, "--thread", ("places", "guild"))
+    return {"mode": "thread", "root_id": root, "total": len(rows), "rows": [hit(r, tz, [], a.width) for r in rows]}
+
+
+def chunk_units(con, container):
+    """(label, [(key, ts, text, brk)]) of one channel for collect: no deleted or empty rows."""
+    rows = con.execute("SELECT key, ts, guild, channel, sender, user_id, message FROM msgs WHERE channel_id=? "
+                       "AND deleted=0 AND message!='' ORDER BY ts_ms, sid", (container,)).fetchall()
+    label = " › ".join(p for p in (rows[-1]["guild"], rows[-1]["channel"] or container) if p) if rows else ""
+    return label, [(r["key"], r["ts"], f"{r['sender'] or r['user_id']}: {r['message']}", False) for r in rows]
+
+
+APP = {
+    "name": "discord", "origin": ORIGIN, "schema": SCHEMA, "table": "msgs",
+    "schema_version": "discord-1", "extractor_version": "discord-1",
+    "state": lambda: {"dirty": False}, "fold": fold, "derive": derive, "finish": finish,
+    "doc": "Ledger-only Discord FTS5 index and search.",
+    "sort_cols": ("ts_ms", "sid", "channel_id"),    # the channel: a thread shares its starter message's snowflake
+    "cursor": lambda v, flag: s.cursor_parts(v, flag, "ts_ms.snowflake.channel_id", 3, 2,
+                                             lambda rest: len(rest[0]) <= 19 and rest[0].isascii()
+                                             and rest[0].isdecimal(), "cursor out of range"),
+    "context_col": "channel_id", "fields": ("date", "guild", "channel", "sender", "text", "msg_id", "deleted", "edited"),
+    "shared": ("channel", "guild"), "also": ("date", "channel", "guild", "sender"),
+    "groups": {"senders": {"col": "t.user_id", "key": "user_id", "table": "users", "label": "name"},
+               "places": {"col": "t.channel_id", "key": "channel_id", "table": "channels", "label": "label"}},
+    "arguments": [("--guild", {"help": "substring of the server (guild) name, or its exact id"}),
+                  ("--thread", {"metavar": "ID", "help": "the whole thread containing this message: the root, then "
+                                "every reply in time order (query and selection filters do not apply)"})],
+    "check": check, "filters": filters,
+    "summary": lambda a, flt: {**s.summary(a, flt), "channel": a.places, "guild": a.guild},
+    "hit": hit, "unit": "thread", "unit_rows": thread, "list": list_channels,
+    "browse_hint": "give a query or --in/--guild/--sender/--since/--until", "chunk_units": chunk_units,
+}

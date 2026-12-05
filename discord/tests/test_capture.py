@@ -4,9 +4,9 @@ import itertools
 import json
 import unittest
 from rawlayer.capture import canon
-from rawlayer.search import index
+from rawlayer.core import search as s
 from discord.origins import _safe_rel, msg_native, read_once
-from discord.search import SPEC
+from discord.search import APP
 from .fixtures import Fixture, CID, MID, UID, message
 from tests.core import appfix as h
 
@@ -94,7 +94,7 @@ class CaptureTests(unittest.TestCase):
                 keys = {r["key"] for r in h.records(fx)}
                 self.assertIn(f"dc:msg:{CID}:{MID}", keys)
                 self.assertFalse(h.invariants(fx)[0])
-                index.update(fx.data_root, SPEC)
+                s.update(fx.data_root, APP)
 
     def test_projection_failure_rejects_only_affected_channel(self):
         self.fx.write({CID: [[message()]], MID: [[message()]]}, parents={MID: CID})
