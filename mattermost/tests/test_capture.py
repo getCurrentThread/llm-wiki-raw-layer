@@ -62,6 +62,35 @@ class TestMM(unittest.TestCase):
         self.fx.mm.joinpath("files.json").write_text("{}", encoding="utf-8")   # files.json never shrinks
         self.assertEqual(capture(self.fx), 3)
 
+    def test_container_statuses_and_a_file_in_two_channels(self):
+        """A file attached in two channels keeps both versions, its head where it was seen last; a channel file
+        not there is ok when the channel has no posts, else missing; users.json not there is missing; files.json
+        is listed only when there."""
+        ch = channels()
+        del ch["c2"]
+        ch["c3"] = {"path": "o/c3.jsonl", "posts": [post("p7", "c3", files=[mm_file("f1", "p7", "c3")])]}
+        ch["c4"] = {"path": "o/c4.jsonl", "posts": []}
+        ch["c5"] = {"path": "o/c5.jsonl", "posts": [post("p8", "c5")]}
+        self.fx.mm_write(ch)
+        for rel in ("o/c4.jsonl", "o/c5.jsonl", "../users.json"):
+            self.fx.mm.joinpath("posts", *rel.split("/")).unlink()
+        self.assertEqual(capture(self.fx), 0)
+        sid = {r: canon.source_id(r) for r in ("manifest.json", "users.json")}
+        sid.update({c: canon.source_id(f"posts/o/{c}.jsonl") for c in ("c1", "c3", "c4", "c5")})
+        f1 = by_key(records(self.fx))["mm:file:f1"]
+        self.assertEqual([(r["rev"], r["src"], r["native"]["post_id"]) for r in f1],
+                         [(1, sid["c1"], "p1"), (2, sid["c3"], "p7")])
+        got = self.origin()["containers"]
+        self.assertEqual({s: c["status"] for s, c in got.items()},
+                         {sid["manifest.json"]: "ok", sid["c1"]: "ok", sid["c3"]: "ok", sid["c4"]: "ok",
+                          sid["c5"]: "missing", sid["users.json"]: "missing"})
+        self.assertEqual(({k: v["n"] for k, v in got[sid["c1"]]["kinds"].items()}, got[sid["c1"]]["versions"]),
+                         ({"post": 4}, 5))
+        self.assertEqual({k: v["n"] for k, v in got[sid["c3"]]["kinds"].items()}, {"file": 1, "post": 1})
+        self.assertEqual(capture(self.fx), 0)
+        self.assertEqual(manifests(self.fx)[1]["segments"], [])      # both versions known, the head unchanged
+        self.assertEqual((invariants(self.fx)[0], replay_diff(self.fx)), ({}, 0))
+
 
 
 def odd_archive():

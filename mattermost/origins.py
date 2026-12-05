@@ -1,32 +1,20 @@
 # -*- coding: utf-8 -*-
-"""mattermost's capture side: ORIGINS (the registry's contract, rawlayer/registry.py), the strings its
+"""mattermost's capture side: ORIGINS (the capture core's contract, rawlayer/core/capture.py), the strings its
 reader puts in manifests (WORDS, PATTERNS) and the reader itself.
 
-Mattermost value rules (SPEC 6).
-
-Strings the Mattermost reader puts in manifests (origin names, kinds and statuses come from origins.py).
-
-mm_archive (SPEC 7.4, 10.2): mattertok's archive directory -- manifest.json (channels), posts/**.jsonl (one
-file per channel), users.json and, once the fetch step keeps attached files, files.json (their pointers: blob
-records; the files themselves are never read here).
-
-The whole origin is read in one pass between two reads of manifest.json; if the manifest changed under us the
-pass is repeated (origins.MultiVersionMixin, max 3) and otherwise the origin is `unstable`. The pass is diffed as
-a whole by the multi-version rule (rawlayer.capture.origins): a key may be observed several times (lines, files,
-posts) and its versions are judged together (Q3).
-
-The Mattermost origin: the mattertok-format archive, read in one stable pass and diffed as a whole (multi-version).
-With mm_sync, a live read runs the app's fetch step first."""
+mm_archive: mattertok's archive, read whole in one stable pass between two reads of manifest.json (versions: a key
+may be seen several times, in lines, files and posts). Containers, in this order: manifest.json (ch records of the
+channels read), posts/<path> of each such channel in path order (post and file records; a file not there is ok when
+the channel has no posts, else missing), users.json (user records; missing when not there) and, once the fetch step
+keeps attached files, files.json (blob records: their pointers, never the files). A channel whose display name + LF +
+name, casefolded, holds an mm_exclude pattern is not read; its file is no orphan. Mattermost value rules: SPEC 6."""
 import json
 import os
-from pathlib import Path
 import re
-from rawlayer.capture import canon, fsio
-from rawlayer.capture.model import Obs
-from rawlayer.capture.origins import OriginRead, Unstable
-from appkit.archive import ArchiveOrigin
-from rawlayer.capture.origins import MultiVersionMixin
+from pathlib import Path
 
+from rawlayer.capture import canon, fsio
+from rawlayer.core.capture import Policy, stable
 
 WORDS = (
     # notes
@@ -34,7 +22,6 @@ WORDS = (
 )
 
 PATTERNS = ()
-
 
 CH_WHITELIST = ("channel_id", "type", "team_name", "channel_name", "display", "inaccessible_before")
 BLOB_FIELDS = ("post_id", "sha256", "size", "path")
@@ -75,150 +62,125 @@ def _safe_rel(path):
     return all(part not in ("", ".", "..") for part in path.split("/"))
 
 
-def read_once(root, patterns, denylist, origin):
+def _posts(data, cid, notes):
+    for o in _lines(data, notes):
+        pid = canon.str_key(o.get("id"))
+        if pid is None:
+            notes["pk_bad"] += 1
+            continue
+        if o.get("channel_id") != cid:
+            notes["channel_mismatch"] += 1
+        ts = o.get("create_at")         # a positive int (never a bool), else no ts
+        yield "post", f"mm:post:{pid}", o, {}, ts if type(ts) is int and ts > 0 else None
+        if "_files" in o or "_reactions" in o:
+            notes["slim_post"] += 1
+            continue
+        md = o.get("metadata")
+        for f in (md.get("files") if isinstance(md, dict) else None) or []:
+            fid = canon.str_key(f.get("id")) if isinstance(f, dict) else None
+            if fid is None:
+                notes["pk_bad"] += 1
+                continue
+            yield "file", f"mm:file:{fid}", f, {}, None
+
+
+def _users(users, notes):
+    for uid in sorted(users):
+        k, v = canon.str_key(uid), users[uid]
+        if k is None or not isinstance(v, dict):
+            notes["pk_bad"] += 1
+            continue
+        native = {"id": uid}
+        native.update(v)
+        yield "user", f"mm:user:{k}", native, {}, None
+
+
+def _blobs(stored, notes):
+    for fid in sorted(stored):
+        k, v = canon.str_key(fid), stored[fid]
+        if k is None or not isinstance(v, dict) or v.get("path") != f"files/{fid[:2]}/{fid}" \
+                or not isinstance(v.get("sha256"), str) or not _SHA256.fullmatch(v["sha256"]) \
+                or type(v.get("size")) is not int or not isinstance(v.get("post_id"), str):
+            notes["bad_line"] += 1
+            continue
+        yield "blob", f"mm:blob:{k}", {f: v[f] for f in BLOB_FIELDS}, {}, None
+
+
+def _json_file(path, rows, notes):
+    """The container of users.json or files.json, its rows rows(value); None when the file is not there."""
+    try:
+        value = json.loads(fsio.read_shared(path))
+        if not isinstance(value, dict):
+            raise ValueError(path.name)
+        asof = fsio.mtime_s(path)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        notes["read_error"] += 1
+        return {"sid": canon.source_id(path.name), "status": "error", "asof": None}
+    return {"sid": canon.source_id(path.name), "status": "ok", "asof": asof, "rows": rows(value, notes)}
+
+
+def containers(root, data, notes, patterns=()):
+    """The containers of one pass over the archive at root whose manifest.json holds data; patterns: the casefolded
+    channel exclusions."""
     root = Path(root)
-    manifest = root / "manifest.json"
-    rd = OriginRead(origin, denylist)
-    man_bytes = fsio.read_shared(manifest)
-    man = json.loads(man_bytes)
-    channels = man.get("channels")
+    channels = json.loads(data).get("channels")
     if not isinstance(channels, dict):
         raise ValueError("manifest channels")
-    referenced = set()
-    plan = []
+    referenced, chs, files = set(), [], []
     for cid in sorted(channels):
         c = channels[cid]
         if not isinstance(c, dict):
-            rd.notes["bad_line"] += 1
+            notes["bad_line"] += 1
             continue
         if isinstance(c.get("path"), str):
             referenced.add(c["path"])       # an excluded channel's file is known, not an orphan
         if excluded(c, patterns):
-            rd.notes["excluded"] += 1
+            notes["excluded"] += 1
             continue
-        plan.append((cid, c))
-
-    obs = rd.add
-    # manifest.json container: ch records
-    man_sid = canon.source_id("manifest.json")
-    rd.containers[man_sid] = {"status": "ok"}
-    rd.asof[man_sid] = fsio.mtime_s(manifest)
-    files = []
-    for cid, c in plan:
         k = canon.str_key(c.get("channel_id"))
         if k is None:
-            rd.notes["pk_bad"] += 1
+            notes["pk_bad"] += 1
         else:
-            native = {f: c[f] for f in CH_WHITELIST if f in c}
-            obs(Obs("ch", f"mm:ch:{k}", native, {}, None, rd.asof[man_sid]), man_sid)
-        path = c.get("path")
-        if not _safe_rel(path):
-            rd.notes["bad_line"] += 1      # missing, absolute, or leaving posts/ (traversal)
+            chs.append(("ch", f"mm:ch:{k}", {f: c[f] for f in CH_WHITELIST if f in c}, {}, None))
+        if not _safe_rel(c.get("path")):
+            notes["bad_line"] += 1          # missing, absolute, or leaving posts/ (traversal)
             continue
-        files.append(("posts/" + path, cid, c))
-    # channel files in relpath order
+        files.append(("posts/" + c["path"], cid, c))
+    yield {"sid": canon.source_id("manifest.json"), "status": "ok", "asof": fsio.mtime_s(root / "manifest.json"),
+           "rows": chs}
     for rel, cid, c in sorted(files, key=lambda t: t[0]):
-        sid = canon.source_id(rel)
-        p = root.joinpath(*rel.split("/"))
+        sid, p = canon.source_id(rel), root.joinpath(*rel.split("/"))
         try:
             data = fsio.read_shared(p)
         except FileNotFoundError:
-            status = "ok" if c.get("post_count") == 0 else "missing"
-            rd.containers[sid] = {"status": status}
+            yield {"sid": sid, "status": "ok" if c.get("post_count") == 0 else "missing", "asof": None}
             continue
         except OSError:
-            rd.containers[sid] = {"status": "error"}
-            rd.notes["read_error"] += 1
+            notes["read_error"] += 1
+            yield {"sid": sid, "status": "error", "asof": None}
             continue
-        rd.containers[sid] = {"status": "ok"}
-        asof = rd.asof[sid] = fsio.mtime_s(p)
-        for o in _lines(data, rd.notes):
-            pid = canon.str_key(o.get("id"))
-            if pid is None:
-                rd.notes["pk_bad"] += 1
-                continue
-            if o.get("channel_id") != cid:
-                rd.notes["channel_mismatch"] += 1
-            ts = o.get("create_at")         # a positive int (never a bool), else no ts
-            obs(Obs("post", f"mm:post:{pid}", o, {}, ts if type(ts) is int and ts > 0 else None, asof), sid)
-            if "_files" in o or "_reactions" in o:
-                rd.notes["slim_post"] += 1
-                continue
-            md = o.get("metadata")
-            for f in (md.get("files") if isinstance(md, dict) else None) or []:
-                fid = canon.str_key(f.get("id")) if isinstance(f, dict) else None
-                if fid is None:
-                    rd.notes["pk_bad"] += 1
-                    continue
-                obs(Obs("file", f"mm:file:{fid}", f, {}, None, asof), sid)
-    # posts/**.jsonl the manifest does not point at. os.walk, not Path.walk: Path.walk lists links and junctions as
-    # files and never enters a junction, which would change the orphan count the manifest records.
-    posts_root = root / "posts"
-    for dp, _d, fs in os.walk(posts_root):
-        for f in fs:
-            if f.endswith(".jsonl"):
-                rel = Path(dp, f).relative_to(posts_root).as_posix()
-                if rel not in referenced:
-                    rd.notes["orphan_file"] += 1
-    # users.json container
-    users_sid = canon.source_id("users.json")
-    up = root / "users.json"
-    try:
-        users = json.loads(fsio.read_shared(up))
-        if not isinstance(users, dict):
-            raise ValueError("users")
-        rd.containers[users_sid] = {"status": "ok"}
-        asof = rd.asof[users_sid] = fsio.mtime_s(up)
-        for uid in sorted(users):
-            k = canon.str_key(uid)
-            v = users[uid]
-            if k is None or not isinstance(v, dict):
-                rd.notes["pk_bad"] += 1
-                continue
-            native = {"id": uid}
-            native.update(v)
-            obs(Obs("user", f"mm:user:{k}", native, {}, None, asof), users_sid)
-    except FileNotFoundError:
-        rd.containers[users_sid] = {"status": "missing"}
-    except (OSError, ValueError):
-        rd.containers[users_sid] = {"status": "error"}
-        rd.notes["read_error"] += 1
-    # files.json container, only once the fetch step wrote one: a config that keeps no files sees no change
-    files_sid = canon.source_id("files.json")
-    fp = root / "files.json"
-    try:
-        stored = json.loads(fsio.read_shared(fp))
-        if not isinstance(stored, dict):
-            raise ValueError("files")
-        rd.containers[files_sid] = {"status": "ok"}
-        asof = rd.asof[files_sid] = fsio.mtime_s(fp)
-        for fid in sorted(stored):
-            k, v = canon.str_key(fid), stored[fid]
-            if k is None or not isinstance(v, dict) or v.get("path") != f"files/{fid[:2]}/{fid}" \
-                    or not isinstance(v.get("sha256"), str) or not _SHA256.fullmatch(v["sha256"]) \
-                    or type(v.get("size")) is not int or not isinstance(v.get("post_id"), str):
-                rd.notes["bad_line"] += 1
-                continue
-            obs(Obs("blob", f"mm:blob:{k}", {f: v[f] for f in BLOB_FIELDS}, {}, None, asof), files_sid)
-    except FileNotFoundError:
-        pass
-    except (OSError, ValueError):
-        rd.containers[files_sid] = {"status": "error"}
-        rd.notes["read_error"] += 1
-    if fsio.read_shared(manifest) != man_bytes:
-        raise Unstable()
-    return rd
+        yield {"sid": sid, "status": "ok", "asof": fsio.mtime_s(p), "rows": _posts(data, cid, notes)}
+    # os.walk, not Path.walk: Path.walk lists links and junctions as files and never enters a junction, which would
+    # change the orphan count the manifest records
+    posts = root / "posts"
+    for dp, _d, fs in os.walk(posts):
+        notes["orphan_file"] += sum(f.endswith(".jsonl") and Path(dp, f).relative_to(posts).as_posix() not in referenced
+                                    for f in fs)
+    yield _json_file(root / "users.json", _users, notes) or \
+        {"sid": canon.source_id("users.json"), "status": "missing", "asof": None}
+    stored = _json_file(root / "files.json", _blobs, notes)
+    if stored is not None:              # a config that keeps no files sees no change
+        yield stored
 
 
-class MmArchive(MultiVersionMixin, ArchiveOrigin):
-    name = "mm_archive"
-    kinds = frozenset({"ch", "post", "file", "user", "blob"})
-    day_kinds = frozenset({"post"})
-
-    def read_once(self, ctx):
-        self.fetch(ctx)
-        patterns = [p.casefold() for p in ctx.cfg.mm_exclude]
-        return read_once(ctx.inputs.mm_archive, patterns, ctx.denylist, self.name)
+def read(ctx):
+    root = Path(ctx.inputs.mm_archive)
+    patterns = [p.casefold() for p in ctx.cfg.mm_exclude]
+    return stable(root / "manifest.json", lambda data: containers(root, data, ctx.notes, patterns))
 
 
-ORIGINS = (MmArchive,)
+ORIGINS = {
+    "mm_archive": Policy(read=read, kinds=("ch", "post", "file", "user", "blob"), day_kinds=("post",), versions=True),
+}

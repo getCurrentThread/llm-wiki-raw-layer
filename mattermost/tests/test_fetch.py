@@ -9,6 +9,7 @@ import os
 import random
 import shutil
 import unittest
+from collections import Counter
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import BaseHandler
@@ -27,6 +28,15 @@ ME, TEAM = "u" + "0" * 25, "t" + "1".zfill(25)
 
 def pid(n):
     return "p" + str(n).zfill(25)
+
+
+def pass_notes(root):
+    """The notes one pass of the capture reader over the archive at root leaves."""
+    notes = Counter()
+    for c in reader.containers(root, root.joinpath("manifest.json").read_bytes(), notes):
+        for _row in c.get("rows") or ():
+            pass
+    return notes
 
 
 class Server:
@@ -240,7 +250,7 @@ class TestSync(Base):
         self.sync()
         target = self.fx.mm.joinpath("posts", *self.manifest()["channels"][cid]["path"].split("/"))
         data = target.read_bytes()
-        notes = lambda: reader.read_once(self.fx.mm, [], set(), "mm_archive").notes    # noqa: E731
+        notes = lambda: pass_notes(self.fx.mm)    # noqa: E731
         target.write_bytes(data + data.splitlines(keepends=True)[0] + b'{"id": "half')
         self.assertEqual(notes()["partial_tail"], 1)
         self.srv.add(cid, 1)
