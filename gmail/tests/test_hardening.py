@@ -59,7 +59,7 @@ class HardeningTests(unittest.TestCase):
 
     def test_a_manifest_changed_by_the_end_of_the_listing_fails_the_read(self):
         """The listing ends with a second read of manifest.json: changed by then, the read fails (exit 75) and notes
-        nothing it counted, an orphan file included, as the old engine dropped the notes of its listed containers."""
+        nothing it counted, an orphan file included: orphans are noted only once the listing stands."""
         self.fx.save("exports/20000101T000000000000Z.json", {"version": 1, "messages": []})      # an orphan
         reads, original = [], fsio.read_shared
 

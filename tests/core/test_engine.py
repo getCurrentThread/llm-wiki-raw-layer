@@ -452,8 +452,8 @@ class TestModel(Case):
     def test_wedging_inputs_still_verify(self):
         """for the inputs that once wedged the ledger (the same key in two containers of one run, a key changed under
         another container, a pending key put under another container): whatever the exit code, the next captures run
-        and the ledger verifies (9611026, 7b44994). Facts are not compared: a key under two containers is the
-        engine's documented shortcut."""
+        and the ledger verifies (9611026, 7b44994). Facts are not compared: a key under two containers counts in
+        the facts of both."""
         def b_items(lo, hi, *skip):
             return [item(i, f"b{i}") for i in range(lo, hi + 1) if i not in skip]
         cases = {

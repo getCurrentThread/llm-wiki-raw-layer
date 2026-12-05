@@ -147,7 +147,7 @@ words(
     "git_head", "dirty", "python", "pycryptodome", "segments", "path", "origin", "sha256", "bytes", "records",
     "origins", "status", "counts", "notes", "pending", "add", "drop", "containers", "kinds", "n", "digest",
     "days", "tables", "versions", "wal", "state",
-    # notes of the engine and the core mixins
+    # notes of the core
     "value_bad", "dup_key", "denied", "vanished", "room_gone", "read_error", "disk_floor", "shrink_guard",
     "key_unprintable",
 )

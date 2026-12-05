@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""python -s -B manage.py schedule <action> [<app>] -- the apps' scheduled tasks (each app's AppConfig.schedule),
-registered with Windows' own schtasks.exe from a Task Scheduler XML definition built here: no script files, standard
-library only.
+"""python -s -B manage.py schedule <action> [<app>] -- the apps' scheduled tasks (the schedule of each
+app's row in config/apps.py), registered with Windows' own schtasks.exe from a Task Scheduler XML definition built
+here: no script files, standard library only.
 
   install [<app>] [--config CFG] [--python EXE] [--dry-run]   check, register (replacing), read back;
           --dry-run prints the definition and registers nothing
@@ -81,7 +81,8 @@ def _int(v, lo, hi):
 
 
 def parse(value, where="schedule"):
-    """An AppConfig.schedule -> Schedule, or None when the app has none. Raises ScheduleError when malformed."""
+    """An app's schedule (its row in config/apps.py) -> Schedule, or None when the app has none. Raises ScheduleError
+    when malformed."""
     if value is None:
         return None
     if not isinstance(value, dict) or set(value) - set(KEYS) or set(KEYS[:4]) - set(value):
@@ -102,7 +103,7 @@ def parse(value, where="schedule"):
 
 
 def _schedule_value(app):
-    """The raw AppConfig.schedule of `app` (the selected app's registry, or the app loaded on its own)."""
+    """The schedule of `app`'s App row as written (the selected app's registry, or the app loaded on its own)."""
     reg = registry.get() if registry.selected() == app else registry.app_registry(app)
     return reg.apps[0].schedule
 
@@ -349,7 +350,7 @@ def _settings_or_refuse(app):
     except Exception as e:  # noqa: BLE001 -- an app that does not import
         return None, _refuse(f"app {app} does not load (error {type(e).__name__})")
     if s is None:
-        return None, _refuse(f"{app} has no schedule (AppConfig.schedule is not set)")
+        return None, _refuse(f"{app} has no schedule (its row in config/apps.py sets none)")
     if not _windows():
         return None, _refuse("the scheduled task needs Windows Task Scheduler")
     return s, None
@@ -688,7 +689,8 @@ def _every(a, apps):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="manage.py schedule", description="The apps' scheduled tasks "
-                                 "(AppConfig.schedule): manage.py capture <app> as SYSTEM, through schtasks.exe.")
+                                 "(the schedule of each app's row in config/apps.py): manage.py capture <app> as "
+                                 "SYSTEM, through schtasks.exe.")
     sub = ap.add_subparsers(dest="action", required=True)
     p = sub.add_parser("install", help="register (or replace) the app's task, or every app's; elevated")
     p.add_argument("app", nargs="?", help="the app (default: every app that has a schedule)")

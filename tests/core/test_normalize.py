@@ -58,7 +58,7 @@ class Superset(unittest.TestCase):
                     self.assertLessEqual(made, {t for _op, _p, t in _split_terms(nq)})
                     try:
                         wide = rows(nq, made)
-                    except QueryError:      # the driver keeps the typed query
+                    except QueryError:      # compile_query keeps the typed query
                         continue
                     self.assertLessEqual(base, wide)
                     found += bool(base)

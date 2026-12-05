@@ -197,7 +197,7 @@ class TestDefects(Fresh):
 # ---------------------------------------------------------------- a crash at every file-system boundary: a property
 
 class Crash(BaseException):
-    """Raised at a file-system boundary: a BaseException, so no handler of the engine takes it for an error it knows."""
+    """Raised at a file-system boundary: a BaseException, so no handler of the core takes it for an error it knows."""
 
 
 BOUNDARIES = ((fsio, "fsync_write"), (fsio, "atomic_write"), (fsio, "replace_retry"), (fsio, "make_readonly"),

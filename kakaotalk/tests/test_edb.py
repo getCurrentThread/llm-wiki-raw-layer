@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """The edb origin on synthetic SQLCipher-style files: statuses, WAL handling, unreadable rooms, checkpoint race, a partial
-room keeping pending, a sidecar appearing mid-read, exit 75 for defective inputs; pending -> absent, the shrink guard,
-rekeyed rooms and the state tables as the old engine ran them (PendingAbsentMixin). Not covered, on purpose: flap,
-recovery (core)."""
+room keeping pending, a sidecar appearing mid-read, exit 75 for defective inputs; pending -> absent and the shrink guard
+(the core's Guard), rekeyed rooms and the state tables. Not covered, on purpose: flap, recovery (core)."""
 import hashlib
 import os
 import shutil

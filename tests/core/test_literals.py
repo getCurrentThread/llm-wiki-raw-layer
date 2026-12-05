@@ -18,12 +18,12 @@ PUBLICOUT = Path("rawlayer", "capture", "publicout.py")     # the one module all
 
 def capture_sources(apps=None):
     """The core's capture side (rawlayer/capture, rawlayer/core/capture.py and ledger.py) and that of every discovered
-    app (or of apps), without tests/, management/, search.py."""
+    app (or of apps), without tests/ and search.py."""
     out = T.py_files(T.REPO / "rawlayer" / "capture", "*.py") + [T.REPO / "rawlayer" / "core" / f
                                                                  for f in ("capture.py", "ledger.py")]
     for app in registry.discover() if apps is None else apps:
         out += [f for f in T.py_files(T.REPO / app)
-                if not f.relative_to(T.REPO / app).as_posix().startswith(("tests/", "management/", "search.py"))]
+                if not f.relative_to(T.REPO / app).as_posix().startswith(("tests/", "search.py"))]
     return out
 
 

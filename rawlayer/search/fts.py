@@ -85,7 +85,7 @@ term simply get no HEAD/TAIL token, which is what makes their outer side "open".
 fix the ngram-1 miss where "10월" emitted the lone token "월" while "10월에" held only "월에".
 The phrase is exact: no literal check is needed for these terms -- except a pair term, whose phrase also
 matches the bridged "회 의": its rows are verified with rs_contains() as well (per OR group when the query
-has OR, see Query.alt). A stem that the driver's normalization made is exempt (build_fts_query's `bridged`: every
+has OR, see Query.alt). A stem that the search's normalization made is exempt (build_fts_query's `bridged`: every
 positive term with that text, a typed one too); an excluded pair term never is.
 
 A literal term is checked with rs_contains() (see register_functions()) and, when possible,
@@ -304,8 +304,9 @@ def _phrase(toks: list, prefix: bool = False) -> str:
 
 def build_fts_query(query: str, bridged=()) -> Query:
     """Translate a user query into an index expression plus literal checks (see module docs). A term in
-    `bridged` is not held to the pair rule: the driver passes the stems its normalization made, so that the
-    rewritten query still finds every row of the typed one ("송금을" finds "송 금을", so its stem "송금" must)."""
+    `bridged` is not held to the pair rule: compile_query (rawlayer/core/search.py) passes the stems normalization
+    made, so that the rewritten query still finds every row of the typed one ("송금을" finds "송 금을", so its stem
+    "송금" must)."""
     if SEP in query:        # a needle ending in SEP is a prefix term's (contains())
         raise QueryError("U+E000 is the index's own separator character and cannot be searched for")
     terms = _split_terms(query)

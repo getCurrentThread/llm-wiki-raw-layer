@@ -4,8 +4,8 @@
 pages. Standard library only; the index is read as `search` reads it, through the hooks of the app's search APP
 (changed and chunk_units: each container's units, without deleted, system or empty rows).
 
-An app opts in with AppConfig.wiki = (prefix, layout) in its apps.py; the layout says what the containers of its
-index are, and so what the files are:
+An app opts in with wiki = (prefix, layout) in its row of config/apps.py; the layout says what the containers of
+its index are, and so what the files are:
   chat  conversations (a channel, a room, a session)
           per container  <label> (<h8>)/<YYYY-MM>.md, a "## <day>" heading per day
   mail  mails
@@ -20,7 +20,7 @@ or mail record without a date has no month: it is counted as undated and never w
 
 The config's <p>_wiki_include and <p>_wiki_exclude (substrings of the container label, casefolded; an empty include
 keeps all, an exclude wins) and <p>_wiki_since (YYYY-MM: a chat or mail file stays when its newest month is not
-before it, a page by its newest unit) narrow what is written; <p> is the prefix of AppConfig.wiki. --project,
+before it, a page by its newest unit) narrow what is written; <p> is the prefix of its wiki. --project,
 --include, --exclude and --since replace them, and are the only way to give the settings of an app whose prefix is
 None.
 
@@ -73,7 +73,7 @@ def _since(value):
 
 
 def options(wiki):
-    """The config keys an app's AppConfig.wiki = (prefix, layout) adds to its options (the registry calls this when it
+    """The config keys an app's wiki = (prefix, layout) adds to its options (the registry calls this when it
     loads the app): the project root ('' = off), the label substrings to keep and to leave out, and the first month;
     none when the prefix is None. RegistryError for a declaration of another shape."""
     if not (isinstance(wiki, tuple) and len(wiki) == 2 and wiki[1] in LAYOUTS and

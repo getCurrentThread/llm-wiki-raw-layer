@@ -667,7 +667,7 @@ def parse_value(raw, string=False):
 
 
 def _app_config(app):
-    """(the selected app's AppConfig, config path, config dict)."""
+    """(the selected app's App row, config path, config dict)."""
     from rawlayer import registry  # noqa: PLC0415
     from rawlayer.capture import fsio  # noqa: PLC0415
     from rawlayer.registry import default_config  # noqa: PLC0415

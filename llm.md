@@ -153,9 +153,10 @@ The exit codes of `search`, `setup`, `schedule` and `mattermost.fetch --login` a
   The reason lines under `step=capture`:
   - `capture done ... seq=N`: committed.
   - `<source_key> status=error`: that origin failed, for example the sync inside it. gmail and notion also print
-    a line starting `origin error <source_key>` before it; discord and mattermost do not.
-  - `<source_key> status=unstable`: the source kept changing through all three read passes, so nothing of that
-    origin was read this run (another program was writing the archive). Capture still commits and exits 75.
+    a line starting `origin error <source_key>` before it; discord, mattermost and claudecode do not.
+  - `<source_key> status=unstable` (discord, mattermost and claudecode): the source kept changing through all three
+    read passes, so nothing of that origin was read this run (another program was writing the archive). Capture
+    still commits and exits 75.
   - `capture busy`, `capture skipped disk_floor=yes`, `refused: precondition or configuration` (rc 2; it never names the
     reason), and under `step=index` rc 75 with `<app>: busy reason=another index update holds the lock`: the section 9
     rows say what they mean. `status=suspect` (with `capture done ... suspect=N`, rc 3) has its section 9 row too.
@@ -240,9 +241,8 @@ ACL.
 
 If the tool itself exits 1 (an error), stop and report; never fall back to a text edit of `<CFG>`.
 
-Gate: `config set` exits 0 with `config ok`, and
-`python -s -B manage.py check <app> --config <CFG>` exits 0 with `config: ok`. Exit 3 with `fill in:` names the
-keys still to set.
+Gate: `config set` exits 0 with `config ok` (exit 3 with `fill in:` names the keys still to set), and
+`python -s -B manage.py check <app> --config <CFG>` exits 0 with `config: ok`.
 
 **5.4 Authenticate** (apps with a fetch step). Do the app card's auth steps, then
 `python -s -B -m <app>.fetch --auth-check --config <CFG>`
@@ -725,7 +725,7 @@ run 5.9 per app and one 5.10 batch.
 | `search` exit 2, index damaged or another version | outdated or broken index | `capture <app> --config <CFG> --rebuild-index` |
 | `check` exit 1, `differing_rows>0` | folded state disagrees with the ledger | report it. With the owner's approval (it rebuilds the folded state from the ledger and changes neither the ledger nor the index), run `check <app> --config <CFG> --rebuild-state`. It prints `replay check=no differing_rows=N head_seq=N`, where N is what it found before rebuilding, and exits 0. `ledger busy` instead means nothing was rebuilt: retry after the run. A `seal` line with a count above 0 also blocks it (exit 1, nothing rebuilt): stop and report. Then `check` again: `differing_rows=0`, `head_seq` unchanged. If it still differs, stop and report |
 | capture 75 on a first run | empty archive (no manifest yet) | run the fetch step before `capture` |
-| capture 75, task.log line `capture skipped disk_floor=yes` | free space on the data drive minus the run's peak is under 10 GiB. The peak is 1 GiB plus the archive JSON that capture reads: gmail `exports` and `state`, discord and claudecode `exports`, notion every `*.json`, mattermost none | report free GiB: `[math]::Round((Get-PSDrive -Name (Split-Path '<DATA_PARENT>' -Qualifier).TrimEnd(':')).Free / 1GB, 1)`, and the GiB needed (an upper bound that prints no names; mattermost: 11): `$s = 0; foreach ($f in Get-ChildItem -LiteralPath '<DATA_ROOT>\archive' -Recurse -Filter *.json -File -ErrorAction SilentlyContinue) { $s += $f.Length }; [math]::Round(11 + $s / 1GB, 1)`. **[human]** the owner frees space on that drive until free GiB is above the GiB needed. Never delete or move files yourself, least of all under `<DATA_PARENT>`. Before any SYSTEM proof run (6.1.7 step 5), check both numbers again |
+| capture 75, task.log line `capture skipped disk_floor=yes` | free space on the data drive minus the run's peak is under 10 GiB. The peak is 1 GiB plus the archive JSON that capture reads: gmail `exports` and `state`, discord `exports`, claudecode and notion every `*.json`, mattermost none | report free GiB: `[math]::Round((Get-PSDrive -Name (Split-Path '<DATA_PARENT>' -Qualifier).TrimEnd(':')).Free / 1GB, 1)`, and the GiB needed (an upper bound that prints no names; mattermost: 11): `$s = 0; foreach ($f in Get-ChildItem -LiteralPath '<DATA_ROOT>\archive' -Recurse -Filter *.json -File -ErrorAction SilentlyContinue) { $s += $f.Length }; [math]::Round(11 + $s / 1GB, 1)`. **[human]** the owner frees space on that drive until free GiB is above the GiB needed. Never delete or move files yourself, least of all under `<DATA_PARENT>`. Before any SYSTEM proof run (6.1.7 step 5), check both numbers again |
 | capture 75 with task.log line `capture busy`, or `step=index rc=75` with `<app>: busy reason=another index update holds the lock` | another process held the ledger lock (`capture`, a fetch step's `--capture` step, `check`, or the scheduled task) or the index lock (another run's index step) | wait and retry later; the lock dies with its process, so a repeat means some process still holds it. If the next scheduled run also shows it, report it. Never list process command lines to find the holder: they hold profile paths |
 | `schedule install` exit 2, elevation | not an Administrator process | 7.2 |
 | `schedule install` exit 2, task check (e.g. `app gmail: gm_sync requires gm_imap_user`) | the sync option without what it needs | fix the config, rerun 5.7 |
