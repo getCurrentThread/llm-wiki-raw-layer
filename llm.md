@@ -757,12 +757,11 @@ Never include the items listed in rule 3.
 
 `python -s -B tools/bootstrap.py agents ...` (`tools/agentkit.py`; `--help` and its docstring give the items, states,
 options and the manifest) renders `tools/agent_templates/` into Claude Code's global configuration, so that the ledgers can
-be searched and this runbook found from any folder: the rules block of the global CLAUDE.md and the skills under
-`tools/agent_templates/skills/` (`llm-wiki-setup`, `llm-wiki-query`, `llm-wiki-ingest`, `llm-wiki-lint`; a `SKILL.md` is
+be searched and this runbook found from any folder: the skills under
+`tools/agent_templates/skills/` (`llm-wiki-raw-layer`, `llm-wiki-setup`, `llm-wiki-query`, `llm-wiki-ingest`, `llm-wiki-lint`; a `SKILL.md` is
 rendered, the scripts beside it are copied). It needs no elevation and touches no data.
 
-1. `agents status`. `project_mismatch` means the integration points at another checkout; `unreadable` (a global
-   CLAUDE.md that is not UTF-8 or whose markers are broken) is for the owner to fix by hand.
+1. `agents status`. `project_mismatch` means the integration points at another checkout; an item that is `modified` or `foreign` is for the owner to move away by hand.
 2. `agents install --dry-run`. Show the owner the diff and wait for an explicit yes: it rewrites their global
    configuration (rule 10).
 3. With that yes, the same command without `--dry-run`. `install` refuses a `modified` or `foreign` item and replaces

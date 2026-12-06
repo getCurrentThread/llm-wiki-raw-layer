@@ -13,8 +13,6 @@ from tests.core import appfix as h
 from tools import agentkit as K
 
 APPS = ["claudecode", "discord", "gmail", "kakaotalk", "mattermost", "notion"]
-FOREIGN = f"# Mine\r\n\r\n{K.BEGIN}\r\n- old rule\r\n{K.END}\r\n# Other notes\r\n\r\n- keep me\r\n"  # a block not ours
-REST = "# Mine\r\n\r\n# Other notes\r\n\r\n- keep me\r\n"                   # FOREIGN without its block
 OTHER = "\ufeff# Mine\n\n- a rule of my own"               # a BOM, no newline at the end
 
 
@@ -43,42 +41,34 @@ class InstallUninstall(Home):
                     self.put(".claude/CLAUDE.md", mine)
                 before = self.snapshot()
                 self.assertEqual(set(self.kit().status()[0].values()), {"absent"})
-                self.assertEqual(len(self.kit().install()), 1 + len(K.GLOBAL_FILES) + len(K.COPIED_FILES))   # the block, the skills
+                self.assertEqual(len(self.kit().install()), len(K.GLOBAL_FILES) + len(K.COPIED_FILES))   # the skills
                 rows, mismatch = self.kit().status()
                 self.assertEqual((set(rows.values()), mismatch), ({"current"}, False))
                 self.assertEqual(self.kit().install(), [])          # idempotent
                 if mine:
-                    self.assertTrue((self.home / ".claude/CLAUDE.md").read_bytes().startswith(mine.encode("utf-8")))
+                    self.assertEqual((self.home / ".claude/CLAUDE.md").read_bytes(), mine.encode("utf-8"))   # never touched
                 self.kit().uninstall()
                 self.assertEqual(self.snapshot(), before)           # the folders it created are gone too
 
-    def test_a_foreign_block_is_refused(self):
-        self.put(".claude/CLAUDE.md", FOREIGN)
-        before = self.snapshot()
-        with self.assertRaises(K.Refused):
-            self.kit().install()
-        self.assertEqual(self.snapshot(), before)
-        self.assertFalse((self.state / "manifest.json").exists())
-        self.put(".claude/CLAUDE.md", REST)                 # the owner takes it out by hand
+    def test_the_owners_claude_md_is_not_read_or_written(self):
+        self.put(".claude/CLAUDE.md", "# 내 규칙\r\n".encode("cp949"))      # not even UTF-8
+        before = self.snapshot()[".claude/CLAUDE.md"]
         self.kit().install()
+        self.assertEqual(set(self.kit().status()[0].values()), {"current"})
         self.kit().uninstall()
-        self.assertEqual((self.home / ".claude/CLAUDE.md").read_bytes(), REST.encode("utf-8"))
+        self.assertEqual((self.home / ".claude/CLAUDE.md").read_bytes(), before)
 
     def test_hand_changes_are_kept(self):
         self.kit().install()
         skill = self.home / ".claude/skills/llm-wiki-setup/SKILL.md"
         skill.write_bytes(skill.read_bytes() + b"\nmine\n")
-        doc = self.home / ".claude/CLAUDE.md"
-        doc.write_bytes(doc.read_bytes().replace(b"(raw ledgers)", b"(mine)"))
         with self.assertRaises(K.Refused):
             self.kit().install()
-        self.assertEqual(len(self.kit().uninstall()[1]), 2)
+        self.assertEqual(len(self.kit().uninstall()[1]), 1)
         self.assertTrue(skill.exists())
-        self.assertIn(b"(mine)", doc.read_bytes())
 
     def test_foreign_items_are_refused(self):
-        for rel, raw in ((".claude/skills/llm-wiki-setup/SKILL.md", "남의 스킬\r\n".encode("cp949")),   # not even UTF-8
-                         (".claude/CLAUDE.md", "# 내 규칙\r\n".encode("cp949"))):
+        for rel, raw in ((".claude/skills/llm-wiki-setup/SKILL.md", "남의 스킬\r\n".encode("cp949")),):   # not even UTF-8
             with self.subTest(rel=rel):
                 self.put(rel, raw)
                 before = self.snapshot()
@@ -141,7 +131,7 @@ class Cli(Home):
                 self.assertEqual(K.main(argv, kit=self.kit()), rc, argv)
                 if argv == ["install", "--dry-run"]:
                     self.assertEqual(self.snapshot(), {})
-                    self.assertIn("+++ <HOME>/.claude/CLAUDE.md", "\n".join(printed))
+                    self.assertIn("+++ <HOME>/.claude/skills/llm-wiki-raw-layer/SKILL.md", "\n".join(printed))
             self.put(".claude/skills/llm-wiki-setup/SKILL.md", "someone else's skill\n")
             self.assertEqual(K.main(["install"], kit=self.kit()), 2)
         self.assertNotIn(str(Path.home()), "\n".join(printed))

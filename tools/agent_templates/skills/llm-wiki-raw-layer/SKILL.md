@@ -1,7 +1,17 @@
+---
+name: llm-wiki-raw-layer
+description: >-
+  Search and operate the owner's raw ledgers: the private conversations and documents of gmail, discord, kakaotalk,
+  mattermost, notion and claudecode, captured append-only on this machine. Use for who/when/what-was-said questions over past messages, mails, chats, notes or
+  Claude Code sessions ("메일에서 찾아줘", "카톡/디스코드/매터모스트에서 찾아줘", "그때 누가 뭐라고 했지",
+  "search my messages"), and before running capture, collect, schedule or an admin.py. Setup, health and
+  recovery are llm-wiki-setup.
+---
+
 # llm-wiki-raw-layer (raw ledgers)
 
 Checkout: `{{PROJECT}}`. The owner's private conversations and documents (apps: {{APPS}}), captured into
-append-only ledgers that `{{RUN}} search all` (or `search <app>`) searches from any folder; `search --help` is the
+append-only ledgers that `{{RUN}} search all` (or `search <app>`) searches {{WHERE}}; `search --help` is the
 one page of every app's options. Inside the checkout, its `AGENTS.md` holds the rules.
 
 - Run `capture`, `collect`, `schedule` or an `admin.py` only when the owner asks. `collect` sends private
@@ -13,5 +23,5 @@ one page of every app's options. Inside the checkout, its `AGENTS.md` holds the 
   key. Raw data, configs and tokens stay under the data parent.
 - kakaotalk is an app like the others, its search included; its keys stay in its data root.
 - Setup, health and recovery: the `llm-wiki-setup` skill, by the checkout's `llm.md`; start with `{{BOOT}} doctor`.
-- This block and the `llm-wiki-*` skills are installed from the checkout's `tools/agent_templates/` (`{{BOOT}} agents status`,
+- The `llm-wiki-*` skills are installed from the checkout's `tools/agent_templates/` (`{{BOOT}} agents status`,
   `install`, `uninstall`): change the templates, not the installed copies.

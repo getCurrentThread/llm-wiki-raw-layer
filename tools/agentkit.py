@@ -1,12 +1,11 @@
 # -*- coding: utf-8 -*-
 """python -s -B <PROJECT>/tools/bootstrap.py agents <command> ... -- this checkout's agent integration (llm.md 11):
-tools/agent_templates/ rendered into Claude Code's global configuration, i.e. a marked block in .claude/CLAUDE.md (the
-rest of the file kept byte for byte) and the skills under tools/agent_templates/skills/ (llm-wiki-setup, -query,
--ingest, -lint), each SKILL.md rendered and the files beside it copied.
+tools/agent_templates/ rendered into Claude Code's global configuration: the skills under tools/agent_templates/skills/
+(llm-wiki-raw-layer, -setup, -query, -ingest, -lint), each SKILL.md rendered and the files beside it copied.
 Standard library only.
 
   status                              each item absent, current, stale (an older version this tool wrote), modified
-                                      (changed by hand since), foreign (not written by this tool) or unreadable,
+                                      (changed by hand since), foreign (not written by this tool),
                                       and project_mismatch; exit 0 only when every item is current
   install [--dry-run]                 writes what is absent or stale, refusing a modified or foreign item
   uninstall [--dry-run]               removes what install wrote and nobody changed since; the rest is kept, named
@@ -28,12 +27,6 @@ if str(PROJECT) not in sys.path:
     sys.path.insert(0, str(PROJECT))
 
 TEMPLATES = PROJECT / "tools" / "agent_templates"
-BEGIN = "<!-- llm-wiki-raw-layer:begin (managed by tools/bootstrap.py agents; edit tools/agent_templates/rules.md) -->"
-END = "<!-- llm-wiki-raw-layer:end -->"
-_BEGIN = re.compile(r"^<!-- llm-wiki-raw-layer:begin\b[^\n]*-->[ \t]*\r?$", re.M)
-_END = re.compile(r"^<!-- llm-wiki-raw-layer:end -->[ \t]*(?:\r?\n|\Z)", re.M)
-BOM = b"\xef\xbb\xbf"
-CLAUDE_MD = ".claude/CLAUDE.md"
 
 
 def _skills(rendered):
@@ -53,7 +46,7 @@ from tools.bootstrap import Parser, Refused, _out, guarded  # noqa: E402 -- one 
 
 
 def _sha(text):
-    # newlines are not content: CRLF or LF, or a final newline an editor dropped (the block often ends the file)
+    # newlines are not content: CRLF or LF, or a final newline an editor dropped
     return hashlib.sha256(text.replace("\r\n", "\n").rstrip("\n").encode("utf-8")).hexdigest()
 
 
@@ -90,26 +83,7 @@ def render(name, vals, _depth=0):
     return _VAR.sub(sub, text)
 
 
-def block(vals, nl="\n"):
-    """The global CLAUDE.md block, markers included, ending with a newline."""
-    body = render("rules.md", vals).rstrip("\n")
-    return f"{BEGIN}\n{body}\n{END}\n".replace("\n", nl)
-
-
 # ---------------------------------------------------------------------------------------------------- files
-
-def read_doc(path):
-    """(text, bom) of the global CLAUDE.md as it is, newlines kept; (None, False) when there is none. Refused when it
-    is not UTF-8: the rest of the file is rewritten around the block, so it is never decoded loosely."""
-    if not path.is_file():
-        return None, False
-    raw = path.read_bytes()
-    bom = raw.startswith(BOM)
-    try:
-        return raw[3 if bom else 0:].decode("utf-8"), bom
-    except UnicodeDecodeError:
-        raise Refused(f"{CLAUDE_MD} is not UTF-8 (UTF-16 or ANSI?): save it as UTF-8 and run again") from None
-
 
 def _shown(path):
     """A file's text for a diff only (never written back), or None when there is none."""
@@ -120,25 +94,6 @@ def write_raw(path, data):
     tmp = path.with_name(path.name + ".agentkit-part")
     tmp.write_bytes(data)
     tmp.replace(path)
-
-
-def write_doc(path, text, bom=False):
-    write_raw(path, (BOM if bom else b"") + text.encode("utf-8"))
-
-
-def newline_of(text):
-    return "\r\n" if text and "\r\n" in text else "\n"
-
-
-def find_block(text):
-    """(start, end) of the marked block (its last newline included); None when there is none; Refused when the
-    markers are duplicated or out of order."""
-    begins, ends = list(_BEGIN.finditer(text)), list(_END.finditer(text))
-    if not begins and not ends:
-        return None
-    if len(begins) != 1 or len(ends) != 1 or ends[0].start() < begins[0].end():
-        raise Refused(f"{CLAUDE_MD}: the llm-wiki-raw-layer markers are duplicated or out of order; fix them by hand")
-    return begins[0].start(), ends[0].end()
 
 
 # ---------------------------------------------------------------------------------------------------- the target
@@ -158,7 +113,6 @@ class Kit:
         self.found = list(found if found is not None else apps())
         self.vals = values(self.found, self.home)
         self.manifest = self._load()
-        self.problems = []              # status: why an item is unreadable
 
     # ---- the manifest
     def _load(self):
@@ -166,7 +120,7 @@ class Kit:
         try:
             m = json.loads((self.state / "manifest.json").read_text(encoding="utf-8"))
             if isinstance(m, dict) and m.get("v") == 1:
-                # an older version's keys (backups, mcp_pending, mcp) are dropped: nothing reads them any more
+                # an older version's keys (block, backups, mcp_pending, mcp) are dropped: nothing reads them any more
                 return {k: m.get(k, v) for k, v in empty.items()}
         except (OSError, ValueError):
             pass
@@ -174,8 +128,8 @@ class Kit:
 
     @staticmethod
     def _empty():
-        # files: path -> sha256 written; block: {sha256, before, after, created}; dirs: folders install created
-        return {"v": 1, "project": None, "files": {}, "block": None, "dirs": []}
+        # files: path -> sha256 written; dirs: folders install created
+        return {"v": 1, "project": None, "files": {}, "dirs": []}
 
     def _save(self):
         self.state.mkdir(parents=True, exist_ok=True)
@@ -201,30 +155,8 @@ class Kit:
             return "foreign"
         return "stale" if cur == known else "modified"
 
-    def block_state(self):
-        """(state, text, span, bom) of the global CLAUDE.md's block; Refused when the file cannot be worked on."""
-        text, bom = read_doc(self.home / CLAUDE_MD)
-        if text is None:
-            return "absent", None, None, False
-        span = find_block(text)
-        if span is None:
-            return "absent", text, None, bom
-        cur = _sha(text[span[0]:span[1]])
-        if cur == _sha(block(self.vals)):
-            return "current", text, span, bom
-        known = (self.manifest["block"] or {}).get("sha256")
-        return ("stale" if cur == known else "modified" if known else "foreign"), text, span, bom
-
     def status(self):
-        self.problems = []
-        try:
-            st = self.block_state()[0]
-        except Refused as e:
-            st = "unreadable"
-            self.problems.append(str(e))
-        rows = {f"{CLAUDE_MD} (block)": st}
-        for rel, want in self.files().items():
-            rows[rel] = self.file_state(rel, want)
+        rows = {rel: self.file_state(rel, want) for rel, want in self.files().items()}
         project = self.manifest["project"]
         mismatch = project is not None and os.path.normcase(project) != os.path.normcase(str(PROJECT))
         return rows, mismatch
@@ -234,27 +166,12 @@ class Kit:
         """[(label, old, new, apply)] -- old/new texts for the diff (None: no such file), apply() does it. Only what
         is absent or this tool's own unchanged copy (stale) is written: anything else is refused, never replaced."""
         plan, refusals = [], []
-        st, text, span, bom = self.block_state()
-        nl = newline_of(text)
-        want = block(self.vals, nl)
-        if st == "absent":
-            before = "" if not text else ("" if text.endswith(("\n", "\r")) else nl) + nl
-            new = (text or "") + before + want
-            plan.append((CLAUDE_MD, text, new, lambda new=new, before=before, created=text is None:
-                         self._write_block(new, bom, before, "", created)))
-        elif st == "stale":
-            prev = self.manifest["block"] or {}
-            new = text[:span[0]] + want + text[span[1]:]
-            plan.append((CLAUDE_MD, text, new, lambda new=new, prev=prev: self._write_block(
-                new, bom, prev.get("before", ""), prev.get("after", ""), prev.get("created", False))))
-        elif st in ("modified", "foreign"):
-            refusals.append(f"{CLAUDE_MD}: the block is {st}; change it back or take it out by hand, then install")
         for rel, body in self.files().items():
-            fst = self.file_state(rel, body)
-            if fst in ("absent", "stale"):
+            st = self.file_state(rel, body)
+            if st in ("absent", "stale"):
                 plan.append((rel, _shown(self.home / rel), body, lambda rel=rel, body=body: self._write_file(rel, body)))
-            elif fst in ("modified", "foreign"):
-                refusals.append(f"{rel}: {fst}; move it away by hand, then install")
+            elif st in ("modified", "foreign"):
+                refusals.append(f"{rel}: {st}; move it away by hand, then install")
         if refusals:
             raise Refused("; ".join(refusals))
         return plan
@@ -283,16 +200,9 @@ class Kit:
                 self.manifest["dirs"].append(r)
         self._save()
 
-    def _write_block(self, new, bom, before, after, created):
-        self._mkdirs(CLAUDE_MD)
-        write_doc(self.home / CLAUDE_MD, new, bom)
-        self.manifest["block"] = {"sha256": _sha(block(self.vals)), "before": before, "after": after,
-                                  "created": created}
-        self._save()
-
     def _write_file(self, rel, body):
         self._mkdirs(rel)
-        write_doc(self.home / rel, body)
+        write_raw(self.home / rel, body.encode("utf-8"))
         self.manifest["files"][rel] = _sha(body)
         self._save()
 
@@ -301,38 +211,15 @@ class Kit:
         """([(label, old, new, apply)], kept): what this tool wrote and nobody changed since is removed; an item
         changed by hand is kept and named."""
         plan, kept = [], []
-        st, text, span, bom = self.block_state()
-        if span is not None and st in ("current", "stale"):
-            info = self.manifest["block"] or {}
-            start, end = span
-            before, after = info.get("before", ""), info.get("after", "")
-            if before and text[max(0, start - len(before)):start] == before:
-                start -= len(before)
-            if after and text[end:end + len(after)] == after:
-                end += len(after)
-            new = text[:start] + text[end:]
-            gone = new == "" and info.get("created")
-
-            def apply_block(new=new, gone=gone):
-                p = self.home / CLAUDE_MD
-                if gone:
-                    p.unlink()
-                else:
-                    write_doc(p, new, bom)
-                self.manifest["block"] = None
-                self._save()
-            plan.append((CLAUDE_MD, text, None if gone else new, apply_block))
-        elif span is not None:
-            kept.append(f"{CLAUDE_MD} (block {st})")
         for rel, body in self.files().items():
-            fst = self.file_state(rel, body)
-            if fst in ("current", "stale"):
+            st = self.file_state(rel, body)
+            if st in ("current", "stale"):
                 def apply_file(rel=rel):
                     (self.home / rel).unlink()
                     self.manifest["files"].pop(rel, None)
                     self._save()
                 plan.append((rel, _shown(self.home / rel), None, apply_file))
-            elif fst == "modified":
+            elif st == "modified":
                 kept.append(f"{rel} (modified)")
         return plan, kept
 
@@ -344,8 +231,6 @@ class Kit:
             for _label, _old, _new, apply in plan:
                 apply()
             # what was already gone by hand leaves the manifest too
-            if self.block_state()[2] is None:
-                self.manifest["block"] = None
             for rel in [r for r in self.manifest["files"] if not (self.home / r).is_file()]:
                 self.manifest["files"].pop(rel)
             for rel in sorted(self.manifest["dirs"], key=len, reverse=True):
@@ -357,7 +242,7 @@ class Kit:
                         self.manifest["dirs"].remove(rel)
                 except OSError:
                     pass
-            if not self.manifest["files"] and not self.manifest["block"]:
+            if not self.manifest["files"]:
                 self.manifest["project"] = None
         finally:
             self._save()
@@ -397,8 +282,6 @@ def parser():
 def _status_lines(k, rows, mismatch):
     for label, st in rows.items():
         _out(f"agents: {label}: {st}")
-    for p in k.problems:
-        _out(f"agents: {p}")
     if mismatch:
         _out("agents: project_mismatch: installed from another checkout; install from this one to point the "
              "integration here")
