@@ -444,6 +444,16 @@ class TestSearch(Scenario):
                     self.assertEqual(err, "")
         self.assertEqual(got, EVERY_MODE)
 
+    def test_numbers_past_sqlite_are_usage_errors(self):
+        """For --limit, --context and a --since or --until duration of 1 to 25 digits (and past int()'s 4300): exit 0,
+        or 2 with a usage error; never the exit 1 of an OverflowError (invariant)."""
+        for n in (1, 9, 10, 18, 19, 20, 25, 4400):
+            for flag, unit in (("--limit", ""), ("--context", ""), ("--since", "w"), ("--until", "d")):
+                with self.subTest(flag=flag, digits=n):
+                    value = "9" * n + unit
+                    rc, out, _err = run_search("search", "toy", "--config", self.cfg, "--json", "회의", flag, value)
+                    self.assertEqual((rc, json.loads(out).get("error")), (0, None) if n <= 9 else (2, "usage"))
+
     def test_pages_visit_every_row_once(self):
         """Paging through every row by cursor, both ways, at limits 1 and 2, visits each of the five rows once."""
         for direction, side, more, start in (("--before", "before", "more_older", None),

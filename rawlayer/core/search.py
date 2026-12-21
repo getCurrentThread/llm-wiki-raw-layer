@@ -634,7 +634,7 @@ def stale_note(app, fresh):
 # ------------------------------------------------------------------------------------------------ time
 
 TZ_RE = re.compile(r"^(?:UTC|Z|([+-])([0-9]{1,2}):?([0-9]{2}))$", re.I)
-DUR_RE = re.compile(r"^([0-9]+)\s*([mhdw])$", re.I)
+DUR_RE = re.compile(r"^([0-9]{1,9})\s*([mhdw])$", re.I)     # nine digits: its milliseconds fit an int64
 UNIT_S = {"m": 60, "h": 3600, "d": 86400, "w": 604800}
 
 
@@ -819,11 +819,16 @@ text longer than --width. --fields all prints every key (the other ids, cursors,
 --format lines prints the rows as text, one line per row, instead of the object."""
 
 
+MAX_ROWS = 10 ** 9          # SQLite binds an int64: a larger number is a usage error, not an OverflowError
+
+
 def check_numbers(a):
     if a.limit < 0 or (a.limit == 0 and a.mode != "timeline"):
         raise usage("--limit must be at least 1 (0 = no limit is allowed with --mode timeline only)")
     if a.context < 0:
         raise usage("--context must not be negative")
+    if max(a.limit, a.context) > MAX_ROWS:
+        raise usage(f"--limit and --context must be at most {MAX_ROWS}")
     if a.width < 20:
         raise usage("--width must be at least 20")
     if a.max_text < 0:
