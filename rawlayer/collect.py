@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Feeds an app's raw ledger to the wiki vault (llm.md 13): renders the app's search index as Markdown sources under
 <project>/raw/sources/<app>/, which the vault's headless ingest (claude -p, outside this repository) turns into wiki
-pages. Standard library only; the index is read as `search` reads it, through the hooks of the app's search APP
-(changed and chunk_units: each container's units, without deleted, system or empty rows).
+pages. Standard library only; the index is read as `search` reads it, through the app's search APP
+(chunk_units: each container's units, without deleted, system or empty rows).
 
 An app opts in with wiki = (prefix, layout) in its row of config/apps.py; the layout says what the containers of
 its index are, and so what the files are:
@@ -239,7 +239,7 @@ def write(root, path, data, dry_run=False):
 def export(app, kind, search, con, project, include=(), since="", dry_run=False, prune=False, now=None, exclude=(),
            stale=False):
     """Render every container of the app's index (layout `kind`) into <project>/raw/sources/<app>/ -> the report
-    (counts); search: the app's completed APP (rawlayer.core.search.complete), whose changed and chunk_units it reads.
+    (counts); search: the app's completed APP (rawlayer.core.search.complete), whose container and chunk_units it reads.
     prune is refused before anything is deleted on a stale index (stale=True), or when no file came out while orphans
     exist."""
     if prune and not dry_run and stale:
@@ -247,7 +247,7 @@ def export(app, kind, search, con, project, include=(), since="", dry_run=False,
                       f"python -s -B manage.py capture {app}, then collect again")
     tz = core.parse_tz(TZ)
     now_month = core.fmt_ts(time.time() if now is None else now, tz, "%Y-%m")
-    items = ((c, *search["chunk_units"](con, c)) for c in search["changed"](con, 0))
+    items = ((c, *search["chunk_units"](con, c)) for c in core.containers(con, search))
     files, held, filtered, undated = plan(kind, items, tz, include, since, now_month, exclude)
     root = Path(project, "raw", "sources", app)
     rep = {"files": len(files), "written": 0, "unchanged": 0, "held": held, "filtered": filtered}

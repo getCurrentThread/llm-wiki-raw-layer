@@ -28,8 +28,6 @@ APP, the app contract ([default]; a key without one is required):
   fold(con, rec, seq, st)  one record into the tables; odd values counted in st["counts"], never raised
   finish(con)          a rebuild's derived rows, once after the last manifest
   derive(con, st)      a catch-up's derived rows, after each manifest
-  changed(con, seq)    the containers with a change folded after ledger seq (every one for 0), which collect renders
-                       [those with a row of seq > seq in query_table]
   state()              the fold's own keys of st, besides full and counts [none]
   deleted_count        SQL aggregate over table, the rebuild report's deleted [coalesce(sum(deleted), 0)]
   doc                  the description of `search <name> --help`
@@ -129,7 +127,6 @@ def complete(app):
     if "origin" in out:
         out.setdefault("origins", (out["origin"],))
     out.setdefault("container", out.get("context_col"))
-    out.setdefault("changed", lambda con, seq: changed_containers(con, out, seq))
     out.setdefault("hide", lambda a: "" if a.include_deleted else " AND " + out["deleted_sql"])
     out.setdefault("neighbours", lambda con, r, n, a: neighbours(con, out, r, n, out["hide"](a)))
     out.setdefault("context_row", lambda c, a, tz: out["hit"](c, tz, [], a.width))
@@ -138,7 +135,7 @@ def complete(app):
 
 REQUIRED = ("name", "schema", "table", "schema_version", "extractor_version", "fold", "finish", "derive", "doc",
             "sort_cols", "cursor", "context_col", "fields", "groups", "filters", "summary", "hit", "browse_hint")
-HOOKS = ("fold", "finish", "derive", "changed", "state", "hide", "cursor", "neighbours", "check", "filters", "summary",
+HOOKS = ("fold", "finish", "derive", "state", "hide", "cursor", "neighbours", "check", "filters", "summary",
          "hit", "context_row", "unit_rows", "list", "chunk_units")
 
 
@@ -950,10 +947,9 @@ def rows_by_id(con, app, ids):
     return [got[i] for i in ids if i in got]
 
 
-def changed_containers(con, app, seq):
-    """The containers with a row folded after ledger seq: APP's changed when the content table has a seq column."""
-    return [r[0] for r in con.execute(f"SELECT DISTINCT {app['container']} FROM {app['query_table']} WHERE seq > ?",
-                                      (seq,))]
+def containers(con, app):
+    """The containers of the index, which collect renders."""
+    return [r[0] for r in con.execute(f"SELECT DISTINCT {app['container']} FROM {app['query_table']}")]
 
 
 def neighbours(con, app, r, n, hide):

@@ -66,7 +66,7 @@ class IntegrationTests(unittest.TestCase):
         app = s.complete(registry.search_modules()["gmail"].APP)
         con, _meta, fresh = s.open_search(self.fx.data_root, app)
         self.addCleanup(con.close)
-        self.assertEqual(sorted(app["changed"](con, 0)), [MID, OTHER])
+        self.assertEqual(sorted(s.containers(con, app)), [MID, OTHER])
         rep = collect.export("gmail", "mail", app, con, self.fx.base / "vault", dry_run=True)
         self.assertEqual((rep["files"], rep["written"], fresh["stale"]), (1, 1, False))
 

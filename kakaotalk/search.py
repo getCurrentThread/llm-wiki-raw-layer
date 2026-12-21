@@ -378,17 +378,6 @@ def finish(con):
         facet(con, chat, title(chat))
 
 
-def changed_rooms(con, seq):
-    """The rooms with a change folded after ledger seq. kakao has no seq column (rows are updated in place), so the
-    fold stands in: ksrc.seq moves with a text, deletion or author change, room_src.seq with a retitle, and
-    authors.c_seq with a rename, which changes every room the author wrote in (a unit names its sender)."""
-    sql = ("SELECT DISTINCT k.chat_id FROM ksrc s JOIN kakao k ON k.id = s.mid WHERE s.seq > ?"
-           " UNION SELECT chat_id FROM room_src WHERE seq > ?"
-           " UNION SELECT DISTINCT chat_id FROM kakao WHERE author_id IN"
-           " (SELECT author_id FROM authors WHERE c_seq > ?)")
-    return [r[0] for r in con.execute(sql, (seq, seq, seq))]
-
-
 # ------------------------------------------------------------------------------------------------ search
 
 def origin_names(mask):
@@ -479,7 +468,7 @@ APP = {
     "schema_version": "kakao-4",        # kakao-4: the kakatok exports (merged_out/live_out/decrypted_live) left
     "extractor_version": "kakao-4",     # kakao-4: names from the client's TalkUserDB (edb, backup_decrypted)
     "state": lambda: {"touched": set(), "title_chats": set(), "authors_changed": set()},
-    "fold": fold, "derive": derive, "finish": finish, "changed": changed_rooms,
+    "fold": fold, "derive": derive, "finish": finish,
     "doc": __doc__.split("\n\n")[0], "when": ("ts", 1),
     "sort_cols": ("ts", "log_no", "id"),    # the row id: rows can share (ts, log_no)
     "cursor": cursor, "context_col": "chat_id",

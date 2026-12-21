@@ -69,6 +69,6 @@ class SearchTests(unittest.TestCase):
         app = s.complete(registry.search_modules()["notion"].APP)
         con, _meta, fresh = s.open_search(self.fx.data_root, app)
         self.addCleanup(con.close)
-        self.assertEqual(app["changed"](con, 0), [PID])
+        self.assertEqual(s.containers(con, app), [PID])
         rep = collect.export("notion", "page", app, con, self.fx.base / "vault", dry_run=True)
         self.assertEqual((rep["files"], rep["written"], fresh["stale"]), (1, 1, False))

@@ -9,6 +9,7 @@ import io
 import itertools
 import json
 import shutil
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -30,8 +31,15 @@ def ts(*a):
 
 
 def hooks(data):
-    """An APP's changed and chunk_units over {container: (label, units)}."""
-    return {"changed": lambda con, seq: list(data), "chunk_units": lambda con, c: data[c]}
+    """What collect reads of an APP, over {container: (label, units)}; its index: index(data)."""
+    return {"container": "c", "query_table": "t", "chunk_units": lambda con, c: data[c]}
+
+
+def index(data):
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE t(c TEXT)")
+    con.executemany("INSERT INTO t VALUES(?)", [(c,) for c in data for _ in range(2)])
+    return con
 
 
 CHAT = {
@@ -59,7 +67,8 @@ class Project(unittest.TestCase):
 
 class Export(Project):
     def export(self, data=CHAT, layout="chat", **kw):
-        return W.export("toy", layout, hooks(data), None, self.project, now=NOW, **kw)
+        with contextlib.closing(index(data)) as con:
+            return W.export("toy", layout, hooks(data), con, self.project, now=NOW, **kw)
 
     def test_chat_files_pack_closed_months_and_hold_the_open_one_and_a_rerun_writes_nothing(self):
         self.assertEqual((self.export(dry_run=True)["written"], (self.project / "raw").exists()), (1, False))

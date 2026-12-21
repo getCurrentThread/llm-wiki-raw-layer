@@ -113,7 +113,7 @@ class TestSearch(unittest.TestCase):
         app = s.complete(registry.search_modules()["mattermost"].APP)
         con, _meta, fresh = s.open_search(self.fx.data_root, app)
         self.addCleanup(con.close)
-        self.assertEqual(sorted(app["changed"](con, 0)), ["ca", "cb"])
+        self.assertEqual(sorted(s.containers(con, app)), ["ca", "cb"])
         rep = collect.export("mattermost", "chat", app, con, self.fx.base / "vault", dry_run=True)
         self.assertEqual((rep["files"], rep["written"], fresh["stale"]), (2, 2, False))
 

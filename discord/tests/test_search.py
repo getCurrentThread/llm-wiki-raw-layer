@@ -63,6 +63,6 @@ class SearchTests(unittest.TestCase):
         app = s.complete(registry.search_modules()["discord"].APP)
         con, _meta, fresh = s.open_search(self.fx.data_root, app)
         self.addCleanup(con.close)
-        self.assertEqual(app["changed"](con, 0), [CID])
+        self.assertEqual(s.containers(con, app), [CID])
         rep = collect.export("discord", "chat", app, con, self.fx.base / "vault", dry_run=True)
         self.assertEqual((rep["files"], rep["written"], fresh["stale"]), (1, 1, False))
