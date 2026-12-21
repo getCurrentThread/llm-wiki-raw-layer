@@ -8,8 +8,10 @@ from contextlib import closing
 from rawlayer import collect, registry
 from rawlayer.core import search as s
 from notion.search import APP
-from .fixtures import Fixture, BID, PID, UID, OTHER, page, block
+from .fixtures import Fixture, BID, PID, UID, OTHER, STAMP, page, block, rt
 from tests.core import appfix as h
+
+FOLD_CASES = 150
 
 
 class SearchTests(unittest.TestCase):
@@ -43,6 +45,21 @@ class SearchTests(unittest.TestCase):
             incremental = self.snapshot()
             s.update(self.fx.data_root, APP, rebuild=True)
             self.assertEqual(incremental, self.snapshot())
+
+    def test_catch_up_equals_rebuild(self):
+        """appfix.check_catch_up over pages (title, block order, trash), blocks, comments, and the user and data source
+        records (invariant)."""
+        def make(rng):
+            kind, text = rng.choice(("page", "page", "block", "block", "comment", "user", "ds")), rng.choice(("배포 계획", "edited", ""))
+            native = {"page": {**page(title=text)["page"], "in_trash": rng.choice((False, False, True))},
+                      "block": block(text=text, _removed_at=rng.choice((None, None, 1))),
+                      "comment": {"rich_text": rt(text), **STAMP},
+                      "user": {"name": rng.choice(("kilo", "lima"))}, "ds": {"title": rt(text), "parent": {}}}[kind]
+            pid = rng.choice((PID, "00000000-0000-0000-0000-000000000009"))
+            ident = {"page": pid, "user": UID, "ds": OTHER}.get(kind) or f"{pid}:{rng.choice((BID, OTHER))}"
+            order = [[b, rng.randint(0, 2), None] for b in rng.sample((BID, OTHER), rng.randint(0, 2))]
+            return kind, f"nt:{kind}:{ident}", native, {"order": rng.choice((order, order, order, [*order, *h.HOSTILE]))}
+        h.check_catch_up(self, APP, make, FOLD_CASES)
 
     def test_title_context_and_page_text(self):
         """The title column ranks a page and its triggers keep it; --context walks the page order; --page-text reads

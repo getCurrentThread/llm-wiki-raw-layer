@@ -15,6 +15,8 @@ from gmail.search import APP
 from .fixtures import Fixture, Server, LABEL, MID, OTHER, THREAD, raw_message
 from tests.core import appfix as h
 
+FOLD_CASES = 150
+
 
 class IntegrationTests(unittest.TestCase):
     def setUp(self):
@@ -51,6 +53,19 @@ class IntegrationTests(unittest.TestCase):
         incremental = self.snapshot()
         s.update(self.fx.data_root, APP, rebuild=True)
         self.assertEqual(incremental, self.snapshot())
+
+    def test_catch_up_equals_rebuild(self):
+        """appfix.check_catch_up over mails, their labels (SPAM and TRASH among them) and the label names (invariant)."""
+        def make(rng):
+            kind, text = rng.choice(("msg", "msg", "lbls", "lbls", "label")), rng.choice(("배포 계획", "edited", ""))
+            native = {"msg": {"internal_date_ms": rng.choice((0, 1727740800000)), "thread_id": THREAD, "subject": text,
+                              "from": "a", "to": "b", "cc": "", "body_text": rng.choice((text, "본문")),
+                              "attachments": [{"filename": text}]},
+                      "lbls": {"label_ids": rng.sample(("INBOX", "SPAM", "TRASH", "L1"), rng.randint(0, 3)),
+                               "_removedAt": rng.choice((None, None, 1))},
+                      "label": {"name": text, "_removedAt": None}}[kind]
+            return kind, f"gm:{kind}:{'L1' if kind == 'label' else rng.choice((MID, OTHER))}", native, {}
+        h.check_catch_up(self, APP, make, FOLD_CASES)
 
     def test_labels_thread_and_collect(self):
         """--mode places counts the mails per label (the total each mail once), --thread selects a thread by its hex

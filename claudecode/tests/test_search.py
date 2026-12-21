@@ -12,7 +12,7 @@ from claudecode.search import APP
 from .fixtures import Fixture, CID, MID, row
 from tests.core import appfix as h
 
-ROUND_CASES, PAGE_CASES = 3, 8
+ROUND_CASES, PAGE_CASES, FOLD_CASES = 3, 8, 150
 TS = ["2024-10-01T00:00:00.000Z", "2024-10-01T00:00:00.001Z", "1970-01-01T00:00:00.000Z", "1969-12-31T23:59:59.999Z"]
 CONTAINERS = ("history", "s1", "s1.agent-a", "s1.a.b", "s2.a.b.c")       # 0-3 dots
 # CX-D: two history prompts of one millisecond and one session (fetch.py sets n to the timestamp)
@@ -65,6 +65,16 @@ class PropertyTests(unittest.TestCase):
             s.update(fx.data_root, APP, rebuild=True)
             self.assertEqual(incremental, snapshot(fx))
         h.forall(check, ROUND_CASES)
+
+    def test_catch_up_equals_rebuild(self):
+        """appfix.check_catch_up over messages that change session, role and text (invariant)."""
+        def make(rng):
+            cid, ident = rng.choice(CONTAINERS), rng.choice(("u1", "u2", "u3"))
+            native = row(ident, session=rng.choice(("s1", "s2", "s3")), n=rng.choice((0, 5)), ts=rng.choice(TS),
+                         role=rng.choice(("user", "assistant", "prompt")), text=rng.choice(("배포 계획", "edited", "")),
+                         tools=rng.choice(([], [{"name": "Bash", "summary": "x"}])))
+            return "msg", f"cc:msg:{cid}:{ident}", native, {}
+        h.check_catch_up(self, APP, make, FOLD_CASES)
 
     def test_cursors_page_through_every_row_once(self):
         """For all indexes of rows sharing ts_ms, n and session in containers with 0-3 dots: a row's cursor parses back

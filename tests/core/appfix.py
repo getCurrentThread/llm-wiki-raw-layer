@@ -10,6 +10,7 @@ import json
 import os
 import random
 import shutil
+import sqlite3
 import stat
 import tempfile
 from pathlib import Path
@@ -17,7 +18,8 @@ from unittest import mock
 
 from rawlayer import registry
 from rawlayer.capture.config import Config
-from rawlayer.core import capture as core, ledger
+from rawlayer.core import capture as core, ledger, search
+from rawlayer.search import fts
 from tests.core import ledgercheck
 
 KST = _dt.timezone(_dt.timedelta(hours=9))
@@ -156,6 +158,93 @@ def _force(func, path, _exc):
         func(path)
     except OSError:
         pass
+
+
+# ---- an app's fold on hand-made records
+
+# values no source should send, where a record may still hold one
+HOSTILE = (None, True, -1, 7, 2 ** 70, 1.5, "", " ", "\ud800", "\x00", "9" * 5000, "-", [], {}, [[]], [None], {"a": None})
+
+
+def empty_index(app, full):
+    """An empty index in memory, as a rebuild (full: no FTS triggers yet) or a catch-up finds it."""
+    app = search.complete(app)
+    con = sqlite3.connect(":memory:", isolation_level=None)
+    fts.register_functions(con)
+    con.executescript(search.META_DDL)
+    con.executescript(app["schema"])
+    con.execute(fts.fts_ddl(app["table"], title=app["title"]))
+    for stmt in () if full else search.fts_triggers(app["table"], app["title"]):
+        con.execute(stmt)
+    return con
+
+
+def fold_manifest(con, app, st, seq, recs):
+    """recs as the records of manifest seq, through the core's fold_manifest (the ledger read left out)."""
+    with mock.patch.object(search, "records", lambda raw, man, origins: iter(recs)):
+        search.fold_manifest(con, None, search.complete(app), {"seq": seq}, seq, st)
+
+
+def fold_index(app, runs, full):
+    """An in-memory index folded from `runs` (catch-up runs of manifests of records) as the core's update does: a
+    state per run when catching up, one state then finish() and the FTS rebuild when `full`."""
+    con, table = empty_index(app, full), app["table"]
+    seq, st = 0, None
+    for run in runs:
+        st = search.new_state(app, full) if not full or seq == 0 else st
+        for manifest in run:
+            seq += 1
+            fold_manifest(con, app, st, seq, manifest)
+    if full:
+        app["finish"](con)
+        con.execute(f"INSERT INTO {table}_fts({table}_fts) VALUES('rebuild')")
+        for stmt in search.fts_triggers(table, search.complete(app)["title"]):
+            con.execute(stmt)
+    return con
+
+
+def cut_runs(rng, recs):
+    """recs cut at random into manifests, those into catch-up runs."""
+    cuts = sorted(rng.sample(range(1, len(recs)), min(len(recs) - 1, rng.randint(0, 6))))
+    manifests = [recs[a:b] for a, b in zip([0] + cuts, cuts + [len(recs)])]
+    runs = []
+    while manifests:
+        n = rng.randint(1, 3)
+        runs.append(manifests[:n])
+        manifests = manifests[n:]
+    return runs
+
+
+def index_dump(app, con):
+    """Every table of an in-memory index, row ids included; its FTS index must agree with its rows."""
+    con.execute(f"INSERT INTO {app['table']}_fts({app['table']}_fts, rank) VALUES('integrity-check', 1)")
+    tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '%\\_fts%' "
+                                        "ESCAPE '\\'")]
+    return {t: sorted(con.execute(f"SELECT * FROM {t}").fetchall(), key=repr) for t in tables}
+
+
+def check_catch_up(case, app, make, n):
+    """For n ledgers of records make(rng) -> (kind, key, native, derived) names (any op, stale revisions, sometimes a
+    hostile value in place of a native field, the whole native or the record), cut into manifests and catch-up runs at
+    random: no fold raises, and catching up run by run gives the index one full build gives."""
+    def check(rng):
+        revs, recs = {}, []
+        for _ in range(rng.randint(2, 30)):
+            kind, key, native, derived = make(rng)
+            if native and rng.random() < 0.2:
+                native = {**native, rng.choice(sorted(native)): rng.choice(HOSTILE)}
+            revs[key] = rev = max(1, revs.get(key, 0) + rng.choice((1, 1, 1, 0)))
+            op = rng.choice(("put", "put", "put", "put", "absent", "purged"))
+            rec = {"v": 1, "kind": kind, "origin": app["origin"], "key": key, "rev": rev, "op": op, "ts_ms": None,
+                   "native": native if op == "put" else None, "derived": derived if op == "put" else None}
+            if rng.random() < 0.05:
+                rec[rng.choice(("native", "derived", "key", "kind"))] = rng.choice(HOSTILE)
+            recs.append(rng.choice(HOSTILE) if rng.random() < 0.02 else rec)
+        runs = cut_runs(rng, recs)
+        with contextlib.closing(fold_index(app, runs, False)) as caught_up, \
+                contextlib.closing(fold_index(app, runs, True)) as built:
+            case.assertEqual(index_dump(app, caught_up), index_dump(app, built))
+    forall(check, n)
 
 
 def force_rmtree(path):

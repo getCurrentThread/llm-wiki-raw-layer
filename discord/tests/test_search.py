@@ -11,6 +11,7 @@ from .fixtures import Fixture, CID, MID, UID, message
 from tests.core import appfix as h
 
 THREAD, REPLY = "1300000000000000001", "1300000000000000002"
+FOLD_CASES = 150
 
 
 class SearchTests(unittest.TestCase):
@@ -44,6 +45,22 @@ class SearchTests(unittest.TestCase):
         incremental = self.snapshot()
         s.update(self.fx.data_root, APP, rebuild=True)
         self.assertEqual(incremental, self.snapshot())
+
+    def test_catch_up_equals_rebuild(self):
+        """appfix.check_catch_up over messages, and the channel, thread, guild and user records that label them
+        (invariant)."""
+        def make(rng):
+            kind, text = rng.choice(("msg", "msg", "msg", "ch", "guild", "user")), rng.choice(("배포 계획", "edited", ""))
+            native = {"msg": {"content": text, "author": {"id": rng.choice((UID, "2"))}, "timestampEdited": rng.choice((None, "x")),
+                              "embeds": rng.choice(([], [{"title": text, "url": "u"}])), "attachments": [{"fileName": text}],
+                              "reference": {"messageId": MID}, "forwardedMessage": None, "_removedAt": rng.choice((None, 1))},
+                      "ch": {"name": rng.choice(("one", "two")), "parent_id": rng.choice(("", CID)), "guild_id": "9", "type": "0"},
+                      "guild": {"name": rng.choice(("G", "H"))},
+                      "user": {"name": rng.choice(("kilo", "lima")), "nicks": {"9": text}}}[kind]
+            ident = {"msg": f"{rng.choice((CID, THREAD))}:{rng.choice((MID, REPLY))}", "ch": rng.choice((CID, THREAD)),
+                     "guild": "9", "user": rng.choice((UID, "2"))}[kind]
+            return kind, f"dc:{kind}:{ident}", native, {}
+        h.check_catch_up(self, APP, make, FOLD_CASES)
 
     def test_thread_and_place_by_id(self):
         """--thread follows a reply to its root; --in and --guild take an exact id as well as a name."""

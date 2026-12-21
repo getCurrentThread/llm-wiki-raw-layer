@@ -8,7 +8,6 @@ import shutil
 import sqlite3
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from rawlayer import collect, registry
 from rawlayer.capture import fsio
@@ -22,6 +21,8 @@ from tests.core import test_fts as tf
 COLS = ("post_id, rev, seq, held, channel_id, channel, team, ts, ts_ms, sender, user_id, type, body_from, root_id, "
         "reply_count, file_ids, files, stored, edited, deleted, system, gone, message, ng")
 USERS = {u: {"username": n, "first_name": "", "last_name": "", "nickname": ""} for u, n in (("u1", "alpha"), ("u2", "bravo"))}
+
+T0, FOLD_CASES = 1_700_000_000_000, 150
 
 
 def rs(*argv):
@@ -124,22 +125,13 @@ def rec(key, rev, op="put", native=None):
 
 
 def fresh(case, full=False):
-    """An empty index in memory, as a rebuild (full: no FTS triggers yet) or a catch-up finds it."""
-    con = sqlite3.connect(":memory:", isolation_level=None)
+    con = h.empty_index(APP, full)
     case.addCleanup(con.close)
-    fts.register_functions(con)
-    con.executescript(s.META_DDL)
-    con.executescript(APP["schema"])
-    con.execute(fts.fts_ddl("matter"))
-    for stmt in () if full else s.fts_triggers("matter"):
-        con.execute(stmt)
     return con
 
 
 def fold(con, st, seq, recs):
-    """recs as the records of manifest seq, through the core's fold_manifest (the ledger read left out)."""
-    with mock.patch.object(s, "records", lambda raw, man, origins: iter(recs)):
-        s.fold_manifest(con, None, s.complete(APP), {"seq": seq}, seq, st)
+    h.fold_manifest(con, APP, st, seq, recs)
 
 
 class TestApplier(unittest.TestCase):
@@ -158,6 +150,25 @@ class TestApplier(unittest.TestCase):
             fold(con, st, seq, [rec(key, seq - 1, op=op)])
             self.assertEqual(row(), expected)
         self.assertEqual(con.execute("SELECT n, n_gone FROM channels WHERE channel_id='c1'").fetchone(), (1, 1))
+
+    def test_catch_up_equals_rebuild(self):
+        """appfix.check_catch_up over posts that move, change author, lose their text and get files, and the channel,
+        user and blob records that label them (invariant)."""
+        def make(rng):
+            kind = rng.choice(("post", "post", "post", "ch", "user", "blob", "file"))
+            who, at, text = rng.choice(("u1", "u2", "")), rng.choice(("c1", "c2", "")), rng.choice(("배포 계획", "edited", ""))
+            native = {"post": {"message": text, "channel_id": at, "user_id": who, "create_at": rng.choice((0, T0, T0 + 1)),
+                               "edit_at": rng.choice((0, T0)), "delete_at": rng.choice((0, 0, T0)), "root_id": "",
+                               "type": rng.choice(("", "", "system_join")), "reply_count": rng.choice((0, "3")),
+                               "file_ids": ["f1"], "metadata": {"files": [{"name": rng.choice(("a.pdf", ""))}]},
+                               "props": rng.choice(({}, {"attachments": [{"title": text}]}))},
+                      "ch": {"display": rng.choice(("Town", "Hall", "")), "channel_name": "town", "team_name": text},
+                      "user": {"username": rng.choice(("kilo", "lima")), "first_name": text, "last_name": "", "nickname": ""},
+                      "blob": {"post_id": rng.choice(("p1", "p2", "")), "sha256": "0", "size": 3, "path": text},
+                      "file": {"name": text}}[kind]
+            ident = rng.choice({"post": ("p1", "p2", "p3"), "ch": ("c1", "c2"), "user": ("u1", "u2")}.get(kind, ("f1", "f2")))
+            return kind, f"mm:{kind}:{ident}", native, {}
+        h.check_catch_up(self, APP, make, FOLD_CASES)
 
     def test_moved_channel_matches_full_build(self):
         recs = [(1, rec("mm:post:p1", 1, native={"message": "옮길 글", "channel_id": "cx"})),

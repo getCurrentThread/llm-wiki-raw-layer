@@ -283,6 +283,17 @@ class TestValues(unittest.TestCase):
         self.assertEqual((canon.pk_text("9" + chr(0xd800)), canon.pk_text("8\x00")), (None, None))
         self.assertTrue(self.CASES // 10 < kept[0] < self.CASES, kept)
 
+    def test_as_int_is_total(self):
+        """for all ints, digit strings around int()'s 4300-digit limit and other values: as_int never raises, and gives
+        the int an int or a string of at most 4300 digits spells, else None (invariant: one longer string stopped every
+        index update of the app)."""
+        for n in (1, 19, 4299, 4300, 4301, 9000):
+            for sign in ("", "-"):
+                text = sign + "9" * n
+                self.assertEqual(canon.as_int(text), int(text) if n <= 4300 else None, n)
+        for v in h.HOSTILE:
+            self.assertEqual(canon.as_int(v), v if type(v) is int else None)
+
     def test_iso_ms(self):
         """for all aware datetimes: iso_ms of its ISO text is its epoch milliseconds, floored; a naive time, a
         non-string and garbage give None; it never raises (invariant)."""

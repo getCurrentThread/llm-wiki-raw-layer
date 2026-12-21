@@ -3,13 +3,10 @@
 never-indexed rows, hit fields, the fold's purge and origin bits. Not covered, on purpose: source precedence
 (kakao.merge), filter/mode variants (core)."""
 import json
-import sqlite3
 import unittest
 from contextlib import closing
-from unittest import mock
 
 from rawlayer.core import search as s
-from rawlayer.search import fts
 from kakaotalk import search as kakao
 from kakaotalk.tests import edbfix as E
 from kakaotalk.tests.fixtures import BIG, Fixture, make_room, make_user_db
@@ -81,41 +78,6 @@ def dump(con):
     return out
 
 
-def empty(full):
-    """An empty index in memory, as a rebuild (full: no FTS triggers yet) or a catch-up finds it."""
-    con = sqlite3.connect(":memory:", isolation_level=None)
-    con.executescript(s.META_DDL)
-    con.executescript(kakao.APP["schema"])
-    con.execute(fts.fts_ddl("kakao"))
-    for stmt in () if full else s.fts_triggers("kakao"):
-        con.execute(stmt)
-    return con
-
-
-def fold_manifest(con, st, seq, recs):
-    """recs as the records of manifest seq, through the core's fold_manifest (the ledger read left out)."""
-    with mock.patch.object(s, "records", lambda raw, man, origins: iter(recs)):
-        s.fold_manifest(con, None, s.complete(kakao.APP), {"seq": seq}, seq, st)
-
-
-def fold(runs, full):
-    """An in-memory index folded from `runs` (catch-up runs of manifests of records) as the core's update does: a
-    state per run when catching up, one state then finish() and the FTS rebuild when `full`."""
-    con = empty(full)
-    seq, st = 0, None
-    for run in runs:
-        st = s.new_state(kakao.APP, full) if not full or seq == 0 else st
-        for manifest in run:
-            seq += 1
-            fold_manifest(con, st, seq, manifest)
-    if full:
-        kakao.APP["finish"](con)
-        con.execute("INSERT INTO kakao_fts(kakao_fts) VALUES('rebuild')")
-        for stmt in s.fts_triggers("kakao"):
-            con.execute(stmt)
-    return con
-
-
 def search(cfg, *args):
     rc, out, err = rs("kakaotalk", "--config", cfg, "--json", "--fields", "all", *args)
     assert rc == 0, f"rc={rc} err={err}"
@@ -173,14 +135,8 @@ class Scenario(unittest.TestCase):
             revs.clear()
             recs = [r if rng.random() < 0.7 else synthetic(rng) for r in self.records if rng.random() < 0.8]
             recs += [synthetic(rng) for _ in range(rng.randint(0, 20))]
-            cuts = sorted(rng.sample(range(1, len(recs)), min(len(recs) - 1, rng.randint(0, 6))))
-            manifests = [recs[a:b] for a, b in zip([0] + cuts, cuts + [len(recs)])]
-            runs, i = [], 0
-            while i < len(manifests):
-                n = rng.randint(1, 3)
-                runs.append(manifests[i:i + n])
-                i += n
-            with closing(fold(runs, False)) as caught_up, closing(fold(runs, True)) as built:
+            runs = appfix.cut_runs(rng, recs)
+            with closing(appfix.fold_index(kakao.APP, runs, False)) as caught_up, closing(appfix.fold_index(kakao.APP, runs, True)) as built:
                 self.assertEqual(dump(caught_up), dump(built))
         appfix.forall(check, FOLD_CASES)
 
@@ -210,7 +166,7 @@ class TestApplier(unittest.TestCase):
     """The fold on hand-made records."""
 
     def setUp(self):
-        self.con = empty(full=False)
+        self.con = appfix.empty_index(kakao.APP, False)
         self.addCleanup(self.con.close)
         self.st = s.new_state(kakao.APP, False)
 
@@ -228,13 +184,13 @@ class TestApplier(unittest.TestCase):
 
     def test_purge_stale_and_bad_records(self):
         key = "kakao:9:msg:1"
-        fold_manifest(self.con, self.st, 1, [self.rec("backup_decrypted", key, 1, native={"message": "원문 텍스트", "type": 1})])
+        appfix.fold_manifest(self.con, kakao.APP, self.st, 1, [self.rec("backup_decrypted", key, 1, native={"message": "원문 텍스트", "type": 1})])
         self.assertEqual(self.con.execute("SELECT origins, gone, message, deleted FROM kakao").fetchone(), (BACKUP, 0, "원문 텍스트", 0))
-        fold_manifest(self.con, self.st, 2, [self.rec("backup_decrypted", key, 1, native={"message": "다른 것"}),   # stale rev
+        appfix.fold_manifest(self.con, kakao.APP, self.st, 2, [self.rec("backup_decrypted", key, 1, native={"message": "다른 것"}),   # stale rev
                                              None])                                                              # no shape
         counts = dict(self.con.execute("SELECT k, n FROM counts"))
         self.assertEqual((counts["stale_rev"], counts["bad_record"]), (1, 1))
-        fold_manifest(self.con, self.st, 3, [self.rec("backup_decrypted", key, 2, op="purged")])
+        appfix.fold_manifest(self.con, kakao.APP, self.st, 3, [self.rec("backup_decrypted", key, 2, op="purged")])
         origins, _gone, message, _d = self.con.execute("SELECT origins, gone, message, deleted FROM kakao").fetchone()
         self.assertEqual((origins & BACKUP, message), (0, ""))
 

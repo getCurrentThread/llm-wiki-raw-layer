@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 
-_DEC = re.compile(r"^-?[0-9]+$")
+_DEC = re.compile(r"^-?[0-9]{1,4300}$")       # int() refuses more digits: such a text is no number
 _PK_BAD = re.compile("[\x00-\x1f:\ud800-\udfff]")      # a lone surrogate cannot be encoded: no key holds one
 KST_OFFSET_S = 32400
 _EPOCH = _dt.datetime(1970, 1, 1)
