@@ -103,8 +103,8 @@ COMMANDS = {
                      "root, config.json, and the app's own defaults and provisioning (--provision reruns only the "
                      "provisioning)", "[--from CFG|-] [--force] [--provision] [--scan] [--root HEXFILE] "
                      "[--restart-client]", "required"),
-    "test": Command(test, "run the core's tests and each app's, one process per suite (an app's tests select that "
-                    "app)", "[core|<app> ...] [-k PATTERN] [-v] [-f]"),
+    "test": Command(test, "run the core's tests and each app's in parallel, a process per app and per core test file (an "
+                    "app's tests select that app)", "[core|<app> ...] [-k PATTERN] [-v] [-f]"),
 }
 
 
