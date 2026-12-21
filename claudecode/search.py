@@ -32,7 +32,7 @@ SESSIONS = """INSERT INTO sessions SELECT session_id,
   AND p.role IN ('user','prompt') ORDER BY p.ts_ms,p.sid,p.container LIMIT 1),''),
  (SELECT project FROM msgs p WHERE p.session_id=m.session_id AND p.held=1
   ORDER BY p.ts_ms,p.sid,p.container LIMIT 1),count(*),min(ts),max(ts)
- FROM msgs m WHERE held=1 GROUP BY session_id"""
+ FROM msgs m WHERE held=1%s GROUP BY session_id"""
 
 
 def _s(v):
@@ -57,7 +57,7 @@ def fold(con, rec, seq, st):
             or str_key(parts[2]) is None or str_key(parts[3]) is None or _s(key) != key:
         c["bad_key"] += 1
         return
-    cur = con.execute("SELECT rev FROM msgs WHERE key=?", (key,)).fetchone()
+    cur = con.execute("SELECT rev, session_id FROM msgs WHERE key=?", (key,)).fetchone()
     if cur and rev <= cur[0]:
         c["stale_rev"] += 1
         return
@@ -81,18 +81,22 @@ def fold(con, rec, seq, st):
         con.execute(UPSERT, (key, parts[2], _s(n["session"]), _s(n.get("agent")), parts[3], sid, rev, seq, 1,
                              ts_ms // 1000, ts_ms, _s(n.get("role")), _s(n.get("cwd")), _s(n.get("branch")),
                              _s(n.get("model")), tools, text, tx.ng_text("\n".join((text, tools)))))
-    st["dirty"] = True
+        st["touched"].add(_s(n["session"]))
+    if cur:                 # the session a rewritten row leaves changes too
+        st["touched"].add(cur[1])
 
 
 def finish(con):
     con.execute("DELETE FROM sessions")
-    con.execute(SESSIONS)
+    con.execute(SESSIONS % "")
 
 
 def derive(con, st):
-    if st["dirty"]:
-        finish(con)
-        st["dirty"] = False
+    """A catch-up: the sessions the manifest touched (a scan of every message would read the whole index)."""
+    for sid in sorted(st["touched"]):
+        con.execute("DELETE FROM sessions WHERE session_id=?", (sid,))
+        con.execute(SESSIONS % " AND session_id=?", (sid,))
+    st["touched"].clear()
 
 
 def body(r):
@@ -151,7 +155,7 @@ def session(con, a, query, tz):
 APP = {
     "name": "claudecode", "origin": ORIGIN, "schema": SCHEMA, "table": "msgs",
     "schema_version": "claudecode-1", "extractor_version": "claudecode-1", "deleted_count": "coalesce(sum(held = 0), 0)",
-    "state": lambda: {"dirty": False}, "fold": fold, "derive": derive, "finish": finish,
+    "state": lambda: {"touched": set()}, "fold": fold, "derive": derive, "finish": finish,
     "doc": "Ledger-only Claude Code FTS5 index and session search.",
     "query_table": "search_msgs", "text_col": "search_text", "deleted_sql": "t.held = 1",
     "sort_cols": ("ts_ms", "sid", "id"),        # the row id makes the key unique: rows can share ts_ms and n
