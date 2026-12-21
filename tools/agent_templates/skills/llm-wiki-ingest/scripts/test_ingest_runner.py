@@ -81,7 +81,7 @@ class PlanTest(unittest.TestCase):
             self.assertIn(["a/y/big.md"], R.plan(cands))                         # alone in its call
 
     def test_page_sources(self):
-        self.assertEqual(R.page_sources(page("m/a, b (1)/2026-07.md")), ["m/a, b (1)/2026-07.md"])
+        self.assertEqual(R.page_sources(page("m/a, b (1)/2026-01.md")), ["m/a, b (1)/2026-01.md"])
         self.assertEqual(R.page_sources("---\nsources: ['m/x.md', 'm/y.md']\n---\n"), ["m/x.md", "m/y.md"])
         self.assertEqual(R.page_sources('---\nsources:\n  - "m/x.md"\n  - m/y.md\ntags: []\n---\n'),
                          ["m/x.md", "m/y.md"])
@@ -356,7 +356,7 @@ class BatchTest(unittest.TestCase):
     def setUp(self):
         self.v = Vault()
         self.addCleanup(self.v.tmp.cleanup)
-        self.batch = ["m/c/2026-07.md", "m/c/2026-08.md"]
+        self.batch = ["m/c/2026-01.md", "m/c/2026-02.md"]
         self.state = {"v": 1, "files": {r: {"sha256": "x", "status": "pending", "attempts": 0} for r in self.batch}}
 
     def fake(self, result="ok", write=(), index=None):

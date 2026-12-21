@@ -93,7 +93,7 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [
      concepts, queries, comparisons, synthesis). For an existing page, reuse its exact file name and title.
    - Frontmatter: the first line is `---`. Fields: `type`, `title` (quoted when it holds a colon), `created`,
      `updated` (today), `tags: [a, b]`, `related: [slug, slug]`, and `sources`, which names each source by its path
-     under `raw/sources/`, quoted: `sources: ["mattermost/<container>/2026-07.md"]`. `related` takes bare slugs;
+     under `raw/sources/`, quoted: `sources: ["mattermost/<container>/<YYYY-MM>.md"]`. `related` takes bare slugs;
      wikilinks (`[[slug]]`) go in the body only.
    - Filenames: kebab-case for Latin script. Keep Korean as is; never romanize or translate it.
    - Updating an existing page: read it first. Union `tags`, `related` and `sources`; keep `type`, `title` and
