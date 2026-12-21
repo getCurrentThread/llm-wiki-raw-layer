@@ -9,7 +9,8 @@ Each channel rolls two cursors, as in mattertok:
 
   backfill  `?before=<cursor>` from the newest page back until a page comes back short
   forward   `?after=<newest post id>` once the backfill is done, new posts only; a channel whose last_post_at is
-            not past its newest known post is not asked at all
+            not past its newest known post, or has not moved since a pass that found nothing newer, is not asked
+            at all
 
 `?page=` paging is not used: it drifts on deep histories. The server compares create_at strictly, so a page's
 cursor (the one requested next and the one recorded) overlaps the posts that share its edge timestamp, and none of
@@ -436,9 +437,12 @@ def fetch(client, st, got, deadline, flush, last_post_at=0):
             return False
         if not st["newest_post_id"]:
             return True                             # a channel without posts
-    if 0 < last_post_at <= st["newest_create_at"] and not st["error"]:
+    if 0 < last_post_at and not st["error"] and \
+            (last_post_at <= st["newest_create_at"] or last_post_at == st.get("seen_last_post_at")):
         # the server moves a channel's last_post_at with every post, reply and edit (post_store.go, Save and
-        # Update), so nothing is newer than the cursor: no request. A channel that failed last time is asked again.
+        # Update), so nothing is newer than the cursor: no request. An edit leaves last_post_at past the newest
+        # post for good, so the value a finished pass saw is not asked about again either. A channel that failed
+        # last time is asked again.
         flush()
         return True
     cursor, seen, first = st["newest_post_id"], set(), True
@@ -654,6 +658,8 @@ def sync(root, client, patterns=(), max_items=0, time_budget=TIME_BUDGET, files_
             try:
                 if not fetch(client, st, got, deadline, flush, last_post_at):
                     stats["limited"] = True
+                elif last_post_at > st["newest_create_at"]:
+                    st["seen_last_post_at"] = last_post_at      # read to the end, and nothing is that new
             except (FetchError, OSError) as e:
                 # 403/404: the channel's history is no longer readable (left, archived, permission removed)
                 failed = "unavailable" if getattr(e, "status", None) in (403, 404) else "collection_failed"

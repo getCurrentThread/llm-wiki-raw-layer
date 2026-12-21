@@ -171,6 +171,30 @@ class TestSync(Base):
         self.assertEqual(sum(1 for k in by_key(records(self.fx)) if k.startswith("mm:post:")), 453)
         self.assertEqual((invariants(self.fx)[0], replay_diff(self.fx)), ({}, 0))
 
+    def test_an_edit_only_channel_is_asked_once(self):
+        """An edit moves last_post_at past the newest post for good: the channel is asked once (nothing comes), then
+        not again until last_post_at moves."""
+        cid = self.srv.channel(1, posts=3)
+        self.sync()
+        self.srv.edit(cid, 0)
+        counts = []
+        for _ in range(3):
+            self.srv.calls.clear()
+            self.sync()
+            counts.append(len(self.srv.post_calls(cid)))
+        self.assertEqual(counts, [2, 0, 0])
+        self.srv.add(cid, 1)
+        self.srv.calls.clear()
+        self.assertEqual(self.sync()["posts_written"], 1)
+        self.assertEqual(self.ids(cid), self.served(cid))
+        self.srv.fail[cid] = (500, 0)               # a failed channel is asked again, edit-only or not
+        self.srv.edit(cid, 1)
+        self.sync()
+        del self.srv.fail[cid]
+        for n in (2, 0):
+            self.srv.calls.clear()
+            self.assertEqual((self.sync()["errors"], len(self.srv.post_calls(cid))), (0, n))
+
     def test_failure_mid_backfill_keeps_the_published_page(self):
         cid = self.srv.channel(1, posts=450)
         self.srv.fail[cid] = (400, 1)
@@ -271,13 +295,14 @@ class TestSync(Base):
 
 
 class ForwardSkipProperty(Base):
-    SEEDS, RUNS = 3, 4  # each run synced into two archives
+    SEEDS, RUNS = 6, 4  # each run synced into two archives
 
     def test_skip_costs_nothing_and_loses_nothing(self):
         """For all post streams (new posts, replies, edits, ties at the cursor, last_post_at = 0, a failed channel):
         the archive after each run equals the one synced without the shortcut, and a channel costs no request iff
-        0 < last_post_at <= its newest archived create_at and it did not fail last time (51f4571)."""
-        seen = dict.fromkeys(("skipped", "asked", "failed_then_asked", "tie", "edit_only"), 0)
+        it did not fail last time and 0 < last_post_at, which is not past its newest archived create_at (51f4571)
+        or is the one a finished pass already saw."""
+        seen = dict.fromkeys(("skipped", "asked", "failed_then_asked", "tie", "edit_only", "edit_only_skipped"), 0)
         for seed in range(self.SEEDS):
             rng, srv = random.Random(seed), Server()
             a, b = Fixture(), Fixture()
@@ -288,7 +313,7 @@ class ForwardSkipProperty(Base):
             for run in range(self.RUNS):
                 for cid in cids:
                     for _ in range(rng.choice((0, 0, 1, 2))):
-                        event = rng.choice(("post", "reply", "edit", "tie", "odd"))
+                        event = rng.choice(("post", "reply", "edit", "edit", "tie", "odd"))
                         if event == "edit":
                             srv.edit(cid, rng.randrange(len(srv.posts[cid])))
                             continue
@@ -322,10 +347,12 @@ class ForwardSkipProperty(Base):
                 for cid in cids:
                     failed = before["channels"].get(cid, {}).get("error")
                     lpa = srv.channels[cid]["last_post_at"]
-                    skip = 0 < lpa <= known[cid] and not failed
+                    same = lpa == before["channels"].get(cid, {}).get("seen_last_post_at")
+                    skip = 0 < lpa and (lpa <= known[cid] or same) and not failed
                     self.assertEqual(srv.post_calls(cid) == [], skip, f"seed={seed} run={run} {cid}")
                     seen["skipped" if skip else "asked"] += 1
                     seen["failed_then_asked"] += bool(failed and 0 < lpa <= known[cid])
+                    seen["edit_only_skipped"] += bool(skip and lpa > known[cid])
                 sync(b.mm, srv.client())
                 self.assertEqual(self.lines(a, cids), self.lines(b, cids), f"seed={seed} run={run}")
                 for cid in cids:
