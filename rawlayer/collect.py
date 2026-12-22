@@ -33,6 +33,16 @@ that shrinks (deleted messages) can move the start of every later file of its st
 old names become orphans while the renamed files are ingested again. Output is counts only, never a label, a path or
 a text.
 
+A secret of a known shape is masked in the rendered text (redact), as [redacted:<class>] inside its line: OpenAI and
+Anthropic style (sk-), Stripe and npm keys, GitHub, Slack, GitLab, Hugging Face, Notion and Discord bot tokens, Slack
+and Discord webhook URLs, AWS access key ids, Google keys and OAuth tokens, JWTs, the body of a PEM private key, the
+user and password in a URL, Korean mobile numbers, and Korean resident registration numbers whose check digit is
+right. Few vendors document a length: the minimums here follow their examples. Not masked: other passwords and
+free-form secrets, e-mail addresses, other phone numbers, keys of any other shape (an AWS secret key), a PEM block
+without its END line, resident numbers issued since October 2020 (they have no check digit) or written without the
+hyphen, foreigner registration numbers, and a label in a file's name. The ledger and the search index keep the text as
+it was. A change to the patterns changes the files that hold a match, which are then ingested again.
+
 The command, its exit codes and when it may run: rawlayer/commands/collect.py."""
 import hashlib
 import json
@@ -54,6 +64,33 @@ PACK = 16000
 _UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _MONTH = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 _PREFIX = re.compile(r"[a-z][a-z0-9]{0,7}")
+# render()'s frontmatter: up to the title, then the ids and dates
+_FRONT = re.compile(r"(---\ntitle: .*\n)(source_app: (?:.*\n)*?---\n)")
+_SEP = " ?[-.–)]? ?"
+_JWT = r"eyJ[\w-]{15,}\.[\w-]{10,}\.[\w-]{20,}"
+# what redact() masks, class: pattern (ASCII: a Korean particle right after a secret is no part of it). The lengths keep
+# words, hashes, UUIDs and ids out; the guard before an open-ended run lets it be scanned once, not from every start.
+_SECRETS = [re.compile(f"(?P<{kind}>{pattern})", re.ASCII) for kind, pattern in {
+    "private_key": r"(?P<begin>-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----)"
+                   r"(?=(?:[^-]|-(?!----))*?[a-zA-Z0-9+/]{40})(?P<body>(?:[^-]|-(?!----))*)(?=-{5,}END )",
+    "api_key": r"(?<![a-zA-Z0-9])(?:sk-(?:(?:ant|proj|svcacct|admin|or)-[\w-]{40,}|[a-zA-Z0-9]{32,})"
+               r"|[sr]k_(?:org_)?(?:live|test)_[a-zA-Z0-9]{16,}|npm_[a-zA-Z0-9]{36})",
+    "github_token": rf"gh[pousr]_[a-zA-Z0-9]{{36,}}|github_pat_\w{{60,}}|(?<![\w-])ghs_\d+_{_JWT}",
+    "slack_token": r"(?:xoxe\.)?(?:xox[a-z]|xapp)-[\w%-]{20,}",
+    "aws_key_id": r"(?<![A-Z0-9])A[KS]IA[A-Z0-9]{16}(?![a-zA-Z0-9])",
+    "google_key": r"AIza[\w-]{35}(?![\w-])|(?<![\w.-])(?:ya29\.[\w-]{20,}|AQ\.[\w-]{40,}|GOCSPX-[\w-]{20,})",
+    "gitlab_token": r"glpat-[\w-]{20,}(?:(?:\.[a-z0-9]{2})?\.[a-z0-9]{9})?",
+    "huggingface_token": r"(?<![a-zA-Z0-9])hf_[a-zA-Z0-9]{34,}",
+    "notion_token": r"(?<![a-zA-Z0-9])(?:ntn_[a-zA-Z0-9]{40,}|secret_[a-zA-Z0-9]{43}(?![a-zA-Z0-9]))",
+    "discord_token": r"(?<![\w.-])[MNO][\w-]{23,27}\.[\w-]{6}\.[\w-]{27,40}(?![\w-])",
+    "webhook": r"hooks\.slack\.com/(?:services|workflows|triggers)/[\w/]{40,}"
+               r"|discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d{17,20}/[\w-]{50,}",
+    "jwt": rf"(?<![\w-]){_JWT}",
+    "url_password": r"(?<=://)[^\s/:@\[\"'`<>]{0,64}:[^\s/@\[\"'`<>]{3,128}(?=@)",
+    "phone": rf"(?:\+82\)?{_SEP}(?:\(0\)|0)?|(?<![a-zA-Z0-9])(?<!\d[-.])(?:0|82-0?))"
+             rf"1(?:0{_SEP}\d{{4}}|[16-9]{_SEP}\d{{3,4}}){_SEP}\d{{4}}(?![a-zA-Z0-9])",
+    "resident_number": r"(?<![a-zA-Z0-9])\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]) ?- ?[1-4]\d{6}(?![a-zA-Z0-9])",
+}.items()]
 
 
 class Refused(Exception):
@@ -205,6 +242,34 @@ def render(app, kind, key, entries, tz):
     return "".join(out)
 
 
+def _check_digit(number):
+    """True when the last digit of a resident registration number is the check digit of the twelve before it."""
+    d = [int(c) for c in number if c.isdigit()]
+    return (11 - sum(a * b for a, b in zip(d, (2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5))) % 11) % 10 == d[12]
+
+
+def redact(text):
+    """(the text with its secrets masked, how many): the module docstring says which. No line is added or removed (the
+    ingest reads a long source by line ranges), and of render()'s frontmatter only the title can change."""
+    if front := _FRONT.match(text):
+        (title, n), (body, k) = redact(front[1]), redact(text[front.end():])
+        return title + front[2] + body, n + k
+    found = 0
+
+    def mask(m):
+        nonlocal found
+        kind = m.lastgroup
+        if kind == "resident_number" and not _check_digit(m[0]):
+            return m[0]
+        found += 1
+        tag = f"[redacted:{kind}]"
+        return m["begin"] + re.sub(r"\S.*", tag, m["body"]) if kind == "private_key" else tag
+
+    for pattern in _SECRETS:
+        text = pattern.sub(mask, text)
+    return text, found
+
+
 def write(root, path, data, dry_run=False):
     """True when the file's bytes change. tmp + replace, so the wiki's watcher never reads a half-written source;
     the tmp name starts with a dot, which the watcher skips."""
@@ -238,10 +303,10 @@ def write(root, path, data, dry_run=False):
 
 def export(app, kind, search, con, project, include=(), since="", dry_run=False, prune=False, now=None, exclude=(),
            stale=False):
-    """Render every container of the app's index (layout `kind`) into <project>/raw/sources/<app>/ -> the report
-    (counts); search: the app's completed APP (rawlayer.core.search.complete), whose container and chunk_units it reads.
-    prune is refused before anything is deleted on a stale index (stale=True), or when no file came out while orphans
-    exist."""
+    """Render every container of the app's index (layout `kind`), redacted, into <project>/raw/sources/<app>/ -> the
+    report (counts); search: the app's completed APP (rawlayer.core.search.complete), whose container and chunk_units it
+    reads. prune is refused before anything is deleted on a stale index (stale=True), or when no file came out while
+    orphans exist."""
     if prune and not dry_run and stale:
         raise Refused(f"--prune refused, nothing written or deleted: the index is not at the ledger's head -- run: "
                       f"python -s -B manage.py capture {app}, then collect again")
@@ -250,11 +315,13 @@ def export(app, kind, search, con, project, include=(), since="", dry_run=False,
     items = ((c, *search["chunk_units"](con, c)) for c in core.containers(con, search))
     files, held, filtered, undated = plan(kind, items, tz, include, since, now_month, exclude)
     root = Path(project, "raw", "sources", app)
-    rep = {"files": len(files), "written": 0, "unchanged": 0, "held": held, "filtered": filtered}
+    rep = {"files": len(files), "written": 0, "unchanged": 0, "held": held, "filtered": filtered, "redacted": 0}
     if undated:
         rep["undated"] = undated
     for key, entries in sorted(files.items()):
-        changed = write(root, root / key, render(app, kind, key, entries, tz).encode("utf-8"), dry_run)
+        text, n = redact(render(app, kind, key, entries, tz))
+        rep["redacted"] += n
+        changed = write(root, root / key, text.encode("utf-8"), dry_run)
         rep["written" if changed else "unchanged"] += 1
     produced = {(root / k).resolve() for k in files}
     orphans = [p for p in root.rglob("*.md") if p.resolve() not in produced] if root.is_dir() else []

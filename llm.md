@@ -818,8 +818,8 @@ kakaotalk's declaration has a layout (chat) but no prefix, so it has no wiki key
 Gate: exit 0.
 
 **13.5 Count.** Run `python -s -B manage.py collect <app> --dry-run`. Gate: exit 0 and a line
-`collect: <app> dry-run files=N written=N unchanged=N held=N filtered=N orphans=N` (the counts: `rawlayer/collect.py`).
-Show the owner the counts before the first run: every file ingested costs Claude usage.
+`collect: <app> dry-run files=N written=N unchanged=N held=N filtered=N redacted=N orphans=N` (the counts:
+`rawlayer/collect.py`). Show the owner the counts before the first run: every file ingested costs Claude usage.
 
 **13.6 Export.** Run `python -s -B manage.py collect <app>`.
 

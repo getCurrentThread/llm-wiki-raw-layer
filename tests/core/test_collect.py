@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """rawlayer/collect.py and `manage.py collect` on stand-in hooks: closed months packed, the open month held back,
-include/exclude, every unit accounted for, orphans kept until --prune (which refuses a stale or empty index) and
-refusals."""
+include/exclude, every unit accounted for, secrets of a known shape masked and nothing else, orphans kept until
+--prune (which refuses a stale or empty index) and refusals."""
 import contextlib
 import datetime
 import importlib
@@ -11,7 +11,9 @@ import json
 import shutil
 import sqlite3
 import tempfile
+import time
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -51,6 +53,95 @@ CHAT = {
 }
 
 
+# Fakes of what redact() masks, each built from parts: the repository holds no secret-shaped literal.
+A1 = "aB3dE5gH7jK9mN1pQ2rS"                      # 20 letters and digits
+B64 = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj"   # 40 characters of base64
+JWT = ".".join(("eyJ" + A1, "eyJ" + A1, A1 + "-_" + A1))
+BEGIN, END = ("-----" + word + " RSA PRIVATE KEY-----" for word in ("BEGIN", "END"))
+SECRETS = {
+    "api_key": ["sk-" + A1 * 2 + "aB3dE5gH", "sk-" + "0123456789abcdef" * 2, "sk-" + "proj-" + (A1 + "_-") * 5,
+                "sk-" + "svcacct-" + A1 * 5, "sk-" + "admin-" + A1 * 5, "sk-" + "ant-api03-" + (A1 + "-") * 4 + "AA",
+                "sk" + "_live_" + A1, "rk" + "_test_" + A1, "sk" + "_org_live_" + A1, "npm" + "_" + A1 + A1[:16]],
+    "github_token": [p + "_" + A1 + A1[:16] for p in ("ghp", "gho", "ghu", "ghs", "ghr")] +
+                    ["ghs" + "_123456_" + JWT, "github" + "_pat_" + A1 + "aB_" + A1 * 2 + A1[:19]],
+    "slack_token": ["xox" + "b-123456789012-123456789012-" + A1, "xox" + "p-123456789012-123456789012-" + "0a" * 16,
+                    "xoxe" + ".xox" + "p-1-" + A1 * 3, "xapp" + "-1-A0123456789-123456789012-" + "0a" * 32],
+    "aws_key_id": [p + "IA" + "Q3EGR7WDEXAMPLE2" for p in ("AK", "AS")],
+    "google_key": ["AIza" + "Sy" + A1 + "_-" + A1[:11], "ya29" + "." + A1 + "-" + A1, "AQ" + "." + A1 * 2 + "_-",
+                   "GOCSPX" + "-" + A1 + "_-aB3d"],
+    "gitlab_token": ["glpat" + "-" + A1, "glpat" + "-" + A1 + "_-aB3dE5.01.0z1abc2de"],
+    "huggingface_token": ["hf" + "_" + "aBcDeFgHiJkLmNoPq" * 2],
+    "notion_token": ["ntn" + "_" + "12345678901" + A1 + A1[:15], "secret" + "_" + A1 * 2 + "aB3"],
+    "discord_token": ["MTk4" + A1 + "." + "Cl2FMQ" + "." + A1 + "_-aB3dE"],
+    "webhook": ["hooks" + ".slack.com/services/T00000000/B00000000/" + A1 + "aB3d",
+                *("discord" + d + "webhooks/123456789012345678/" + A1 * 3 for d in (".com/api/", "app.com/api/v10/"))],
+    "jwt": [JWT],
+    "phone": [sep.join(("01" + "0", "1234", "5678")) for sep in ("-", "", " ", ".", " - ", "–")] +
+             ["010" + ")1234-5678", "82" + "-10-1234-5678"] +
+             ["-".join(("01" + d, mid, "4567")) for d in "16789" for mid in ("234", "2345")] +
+             ["+82" + rest for rest in ("-10-1234-5678", " 10 1234 5678", "1012345678", " (0)10-1234-5678")],
+    "resident_number": ["900101" + "-1234568", "991231" + " - 2345671"],
+}
+
+
+class Redact(unittest.TestCase):
+    def test_each_class_is_masked_inside_its_line(self):
+        for kind, secrets in SECRETS.items():
+            for secret in secrets:
+                for before, after in (("", ""), ("- 14:22 키: ", "입니다. 끝\n"), ('KEY="', '",'), ("값은", "를 쓴다")):
+                    with self.subTest(kind=kind, secret=secret, before=before):
+                        self.assertEqual(W.redact(before + secret + after), (f"{before}[redacted:{kind}]{after}", 1))
+
+    def test_a_private_key_body_is_masked_line_by_line(self):
+        tag = "[redacted:private_key]"
+        body = f"\n  {B64}\n  {B64}\n\n  Q3w=\n  "
+        for before, after in ((body, f"\n  {tag}\n  {tag}\n\n  {tag}\n  "), (f"\\n{B64}\\n", tag)):   # a JSON string's \n
+            with self.subTest(before=before):
+                self.assertEqual(W.redact(f"a {BEGIN}{before}{END} b"), (f"a {BEGIN}{after}{END} b", 1))
+
+    def test_a_near_miss_stays(self):
+        for text in (
+                "sk-learn-pipeline-with-custom-transformers-and-a-grid-search", "task-" + "0123456789abcdef" * 2,
+                "sk-" + A1, "sk-" + "ant-api03-...", "ghp_" + A1, "github_pat_rotation_reminder", "xoxb-token",
+                "AKIA" + "Q3EGR7WD", "X" + "AKIA" + "Q3EGR7WDEXAMPLE2", "AIza" + A1, "AIza" + A1 * 3, "glpat-" + A1[:12],
+                "hf_hub_download_with_a_very_long_function_name", "eyJ" + A1, "eyJ" + A1 + ".eyJ" + A1, "eyJhbGci.a.b",
+                "secret_manager_client_configuration_reference_page_x", "ntn_" + A1, "Module.config.name", "ya29.short",
+                "discord.com/api/webhooks/123456789012345678", "npm_config_registry", "sk_live_key", "[82-101-12345678]",
+                "02-1234-5678", "010-123-4567", "010-1234-567", "1.010-1234-5678", "0.01012345678", "2010-1234-5678",
+                "010123456789", "900101-1234567", "901301-1234565", "900132-1234565", "900101-5234569", "9001011234568",
+                f"a block is {BEGIN} ... {END}", f"{BEGIN}\n{B64}\n"):
+            with self.subTest(text=text):
+                self.assertEqual(W.redact(f"그 {text} 는"), (f"그 {text} 는", 0))
+
+    def test_the_user_and_password_of_a_url_are_masked(self):
+        for user in ("app", ""):
+            url = "postgres://%s:" + "hunter2!x" + "@db.local:5432/x"
+            self.assertEqual(W.redact(url % user), ("postgres://[redacted:url_password]@db.local:5432/x", 1))
+        for text in ("https://host.kr:8080/a@b", "https://t.me/@name", "http://host:80", "a: b@c.kr", "ssh://git@host/x"):
+            with self.subTest(text=text):
+                self.assertEqual(W.redact(text), (text, 0))
+
+    def test_an_id_a_hash_or_a_digit_run_is_never_masked(self):
+        """for all UUIDs, hex hashes, digit runs of 12 or more, 26-character ids and timestamps (invariant)."""
+        def check(rng):
+            ids = [str(uuid.UUID(int=rng.getrandbits(128))), "%0*x" % (rng.choice((32, 40, 64)), rng.getrandbits(128)),
+                   "0" * rng.randint(0, 1) + str(rng.randrange(10 ** 11, 10 ** rng.randint(12, 24))),
+                   "".join(rng.choices("ybndrfg8ejkmcpqxot1uwisza345h769", k=26)),
+                   s.fmt_ts(rng.randrange(1, 2 ** 31), s.parse_tz(W.TZ), "%Y-%m-%d %H:%M:%S")]
+            text = " ".join(ids)
+            self.assertEqual(W.redact(text), (text, 0))
+
+        h.forall(check, 2000)
+
+    def test_a_long_run_takes_linear_time(self):
+        """a run scanned again from each of its starts would take many times the limit."""
+        for run in ("eyJ", "-eyJ", "ghs_1_eyJ", "sk-ant-", "xoxb-", "010-", "+82 ", "82-", "://", "://a:", "MNO", "secret_", "ntn_", "ya29.", BEGIN, BEGIN + B64, "- "):
+            with self.subTest(run=run):
+                start = time.perf_counter()
+                W.redact(BEGIN + run * (300_000 // len(run)))
+                self.assertLess(time.perf_counter() - start, 3)
+
+
 class Project(unittest.TestCase):
     """A throwaway wiki vault (schema.md and wiki/) under the test data parent."""
 
@@ -85,6 +176,26 @@ class Export(Project):
         mtime = path.stat().st_mtime_ns
         rep = self.export()
         self.assertEqual((rep["written"], rep["unchanged"], rep["orphans"], path.stat().st_mtime_ns), (0, 1, 0, mtime))
+
+    def test_what_leaves_is_redacted_in_every_layout_and_counted(self):
+        """the lines stay as many, and of the frontmatter only the title changes: not an id that looks like a secret."""
+        phone, key = SECRETS["phone"][1], SECRETS["api_key"][0]
+        data = {phone: (f"dev {key}", [("k1", ts(2026, 9, 1), f"call {phone}\n{BEGIN}\n{B64}\n{B64}\n{END}", False),
+                                       ("k2", ts(2026, 9, 2), "nothing here", False)])}
+        for layout, n in (("chat", 4), ("mail", 3), ("page", 4)):
+            with self.subTest(layout=layout):
+                files, *_ = W.plan(layout, [(c, *v) for c, v in data.items()], s.parse_tz(W.TZ), (), "", "2026-10")
+                (rel, entries), = files.items()
+                plain = W.render("toy", layout, rel, entries, s.parse_tz(W.TZ))
+                self.assertEqual(self.export(data, layout, dry_run=True)["redacted"], n)
+                self.assertEqual(self.export(data, layout)["redacted"], n)
+                text = (self.project / "raw/sources/toy" / rel).read_text(encoding="utf-8")
+                self.assertEqual(text.count("\n"), plain.count("\n"))
+                (_, meta, body), (_, plain_meta, _) = (t.split("---\n", 2) for t in (text, plain))
+                self.assertEqual(meta, plain_meta.replace(key, "[redacted:api_key]"))
+                for secret in (phone, key, B64):
+                    self.assertNotIn(secret, body)
+                self.assertIn("nothing here", body)
 
     def test_an_exclude_wins_over_an_include(self):
         """collect sends data out: only what include names and exclude does not leaves."""
