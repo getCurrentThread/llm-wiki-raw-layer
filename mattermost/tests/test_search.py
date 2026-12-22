@@ -19,7 +19,7 @@ from tests.core import appfix as h
 from tests.core import test_fts as tf
 
 COLS = ("post_id, rev, seq, held, channel_id, channel, team, ts, ts_ms, sender, user_id, type, body_from, root_id, "
-        "reply_count, file_ids, files, stored, edited, deleted, system, gone, message, ng")
+        "reply_count, file_ids, files, stored, edited, deleted, system, gone, own, message, ng")
 USERS = {u: {"username": n, "first_name": "", "last_name": "", "nickname": ""} for u, n in (("u1", "alpha"), ("u2", "bravo"))}
 
 T0, FOLD_CASES = 1_700_000_000_000, 150
@@ -44,7 +44,7 @@ def dump(data_root):
     con = sqlite3.connect(fsio.ro_uri(Path(data_root) / "index" / "mattermost.sqlite", immutable=False), uri=True)
     try:
         return {t: sorted(con.execute(sql)) for t, sql in [("matter", f"SELECT {COLS} FROM matter")] +
-                [(t, f"SELECT * FROM {t}") for t in ("ch_src", "users", "blobs", "channels", "counts")]}
+                [(t, f"SELECT * FROM {t}") for t in ("ch_src", "users", "blobs", "img_text", "channels", "counts")]}
     finally:
         con.close()
 
@@ -153,9 +153,9 @@ class TestApplier(unittest.TestCase):
 
     def test_catch_up_equals_rebuild(self):
         """appfix.check_catch_up over posts that move, change author, lose their text and get files, and the channel,
-        user and blob records that label them (invariant)."""
+        user and blob records that label them, and the image texts that come before or after them (invariant)."""
         def make(rng):
-            kind = rng.choice(("post", "post", "post", "ch", "user", "blob", "file"))
+            kind = rng.choice(("post", "post", "post", "ch", "user", "blob", "imgtext", "file"))
             who, at, text = rng.choice(("u1", "u2", "")), rng.choice(("c1", "c2", "")), rng.choice(("배포 계획", "edited", ""))
             native = {"post": {"message": text, "channel_id": at, "user_id": who, "create_at": rng.choice((0, T0, T0 + 1)),
                                "edit_at": rng.choice((0, T0)), "delete_at": rng.choice((0, 0, T0)), "root_id": "",
@@ -165,6 +165,8 @@ class TestApplier(unittest.TestCase):
                       "ch": {"display": rng.choice(("Town", "Hall", "")), "channel_name": "town", "team_name": text},
                       "user": {"username": rng.choice(("kilo", "lima")), "first_name": text, "last_name": "", "nickname": ""},
                       "blob": {"post_id": rng.choice(("p1", "p2", "")), "sha256": "0", "size": 3, "path": text},
+                      "imgtext": {"message": rng.choice(("mm:post:p1", "mm:post:p2", "mm:post:p9", "")),
+                                  "n": rng.choice((0, 1)), "outcome": "text", "text": rng.choice((text, "포스터 글"))},
                       "file": {"name": text}}[kind]
             ident = rng.choice({"post": ("p1", "p2", "p3"), "ch": ("c1", "c2"), "user": ("u1", "u2")}.get(kind, ("f1", "f2")))
             return kind, f"mm:{kind}:{ident}", native, {}

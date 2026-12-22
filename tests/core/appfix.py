@@ -235,7 +235,7 @@ def check_catch_up(case, app, make, n):
                 native = {**native, rng.choice(sorted(native)): rng.choice(HOSTILE)}
             revs[key] = rev = max(1, revs.get(key, 0) + rng.choice((1, 1, 1, 0)))
             op = rng.choice(("put", "put", "put", "put", "absent", "purged"))
-            rec = {"v": 1, "kind": kind, "origin": app["origin"], "key": key, "rev": rev, "op": op, "ts_ms": None,
+            rec = {"v": 1, "kind": kind, "origin": search.complete(app)["origins"][0], "key": key, "rev": rev, "op": op, "ts_ms": None,
                    "native": native if op == "put" else None, "derived": derived if op == "put" else None}
             if rng.random() < 0.05:
                 rec[rng.choice(("native", "derived", "key", "kind"))] = rng.choice(HOSTILE)

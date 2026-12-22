@@ -88,11 +88,14 @@ APPS = {app.label: app for app in (
     # or name contains one of mm_exclude_patterns (casefolded) are not read (mattertok's rule). mm_sync: live capture
     # runs the app's fetch step first (mattermost/fetch.py); mm_url is the server and mm_token_file a private file
     # under the data parent holding the session token `--login` writes. mm_files_max_mb: the fetch step also keeps
-    # each attached file of at most this many MB (0: none).
+    # each attached file of at most this many MB (0: none). mm_images_include: the channels whose pictures
+    # `manage.py images mattermost` sends to Claude (substrings of the label, casefolded; [] = none), of the posts of
+    # the last mm_images_days days.
     App("mattermost", archive="mm",
         options=(Option("mm_exclude_patterns", [], identifiers, attr="mm_exclude"),
                  Option("mm_sync", False, boolean), Option("mm_url", "", _https),
-                 Option("mm_token_file", "", text), Option("mm_files_max_mb", 0, nonnegative)),
+                 Option("mm_token_file", "", text), Option("mm_files_max_mb", 0, nonnegative),
+                 Option("mm_images_include", [], identifiers), Option("mm_images_days", 30, nonnegative)),
         wiki=("mm", "chat"),
         schedule={"task": r"\llm-wiki\mattermost-capture", "start": "02:14", "every_hours": 3, "limit_hours": 1,
                   "description": "llm-wiki-raw-layer mattermost: capture the Mattermost archive into the raw ledger "

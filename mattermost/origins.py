@@ -7,12 +7,17 @@ may be seen several times, in lines, files and posts). Containers, in this order
 channels read), posts/<path> of each such channel in path order (post and file records; a file not there is ok when
 the channel has no posts, else missing), users.json (user records; missing when not there) and, once the fetch step
 keeps attached files, files.json (blob records: their pointers, never the files). A channel whose display name + LF +
-name, casefolded, holds an mm_exclude pattern is not read; its file is no orphan. Mattermost value rules: SPEC 6."""
+name, casefolded, holds an mm_exclude pattern is not read; its file is no orphan. Mattermost value rules: SPEC 6.
+
+mm_image_text: the text of the posts' pictures, mm:imgtext:<file id>, from the store `manage.py images mattermost`
+writes (appkit/images.py). It is an origin of its own because mm_archive is read whole between two reads of
+manifest.json, and the store is not part of that pass."""
 import json
 import os
 import re
 from pathlib import Path
 
+from appkit import images
 from rawlayer.capture import canon, fsio
 from rawlayer.core.capture import Policy, stable
 
@@ -186,4 +191,5 @@ def read(ctx):
 
 ORIGINS = {
     "mm_archive": Policy(read=read, kinds=("ch", "post", "file", "user", "blob"), day_kinds=("post",), versions=True),
+    "mm_image_text": Policy(read=images.reader, kinds=(images.KIND,)),
 }

@@ -1,0 +1,144 @@
+# -*- coding: utf-8 -*-
+"""The pictures of the posts, from a captured photo post through the images step to a search that finds their text.
+The server and Claude are fakes."""
+import json
+import time
+import unittest
+from unittest import mock
+
+from appkit import images as step
+from mattermost import fetch as mm
+from mattermost import images
+from mattermost.search import APP
+from mattermost.tests.fixtures import Fixture, mm_file, post
+from rawlayer.capture.config import Config
+from rawlayer.core import ledger
+from rawlayer.core import search as s
+from tests.core import appfix as h
+
+NOW = int(time.time() * 1000)
+DAY = 86_400_000
+PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def picture(fid, pid, **extra):
+    return {**mm_file(fid, pid, "ca", name=fid + ".png"), "mime_type": "image/png", "has_preview_image": True, **extra}
+
+
+class Images(unittest.TestCase):
+    def setUp(self):
+        self.fx = Fixture()
+        self.addCleanup(h.force_rmtree, self.fx.base)
+        self.fx.write_config(mm_url="https://mm.example", mm_images_include=["개발"])
+        self.posts, self.asked, self.sent = [], [], []  # the archive; the server paths fetched; the [file=N] lines sent
+
+    def capture(self, *posts):
+        self.posts += posts         # the archive only grows
+        self.fx.mm_write({"ca": {"path": "o/ca.jsonl", "display": "개발 채널", "posts": self.posts}})
+        self.recapture()
+
+    def recapture(self):
+        self.assertEqual(h.capture(self.fx), 0)
+        rc, _out, err = h.run_rawsearch(["index", "--config", self.fx.config_path])
+        self.assertEqual(rc, 0, err)
+
+    def pictures(self):
+        cfg = Config(self.fx.config_path)
+        con, _meta, _fresh = s.open_search(cfg.data_root, s.complete(APP))
+        try:
+            return images.pictures(cfg, con, NOW)
+        finally:
+            con.close()
+
+    def fakes(self, answers):
+        """The server answers every file with a PNG, Claude the n-th picture of a call with answers[n]."""
+        def send(client, req, attempts):
+            self.asked.append(req.full_url.removeprefix("https://mm.example/api/v4"))
+            return PNG
+
+        def claude(blocks):
+            self.sent += [b["text"] for b in blocks[1:] if b["type"] == "text"]
+            return 0, dict(enumerate(answers, 1)), 0.01
+        for target, name, new in ((mm.MattermostClient, "send", send), (mm, "token", lambda path: "t"),
+                                  (step, "claude", claude)):
+            patch = mock.patch.object(target, name, new)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_step(self):
+        cfg = Config(self.fx.config_path)
+        return step.run(cfg.data_root, self.pictures(), images.fetcher(cfg), 100)
+
+    def search(self, query):
+        rc, out, err = h.run_rawsearch(["mattermost", "--config", self.fx.config_path, "--json", "--fields", "all", query])
+        self.assertEqual(rc, 0, err)
+        return json.loads(out)["rows"]
+
+    def test_from_a_photo_post_to_a_search_hit(self):
+        self.fakes(["10월 시간표\n1교시 국어", "", "발표회"])
+        photo = post("p1", "ca", "포스터 안내", NOW, files=[picture("f1", "p1"), picture("f2", "p1"), picture("f3", "p1")])
+        self.capture(photo, post("p2", "ca", "글만", NOW))
+        self.assertEqual(self.search("시간표"), [])
+        rc, counts = self.run_step()
+        self.assertEqual((rc, counts["text"], counts["empty"], self.sent), (0, 2, 1, ["[file=1]", "[file=2]", "[file=3]"]))
+        self.assertEqual(self.asked, [f"/files/f{i}/preview" for i in (1, 2, 3)])
+        self.recapture()
+        row, = self.search("시간표")
+        self.assertEqual((row["key"], row["text"], row["edited"], row["body_from"]), (
+            "mm:post:p1", "포스터 안내\n(첨부 이미지 내용) 10월 시간표 1교시 국어\n(첨부 이미지 내용) 발표회", False, "message"))
+        rc, counts = self.run_step()
+        self.assertEqual((rc, counts["candidates"], counts["new"], len(self.sent)), (0, 3, 0, 3))
+        # a later version of the post keeps the text of its pictures, and is no edit
+        self.capture({**photo, "reply_count": 2})
+        row, = self.search("발표회")
+        self.assertEqual((row["reply_count"], row["edited"]), (2, False))
+
+    def test_which_pictures_are_candidates(self):
+        gone = post("p2", "ca", "곧 삭제", NOW, files=[picture("f3", "p2")])
+        self.capture(gone, post("p1", "ca", "", NOW, files=[mm_file("f1", "p1", "ca"), picture("f2", "p1")]),
+                     post("p3", "ca", "", NOW - 31 * DAY, files=[picture("f4", "p3")]))
+        self.assertEqual({p.id for p in self.pictures()}, {"mm:imgtext:f2", "mm:imgtext:f3"})
+        self.capture({**gone, "delete_at": NOW})
+        p, = self.pictures()
+        self.assertEqual((p.id, p.message, p.n, p.place, p.ts_ms), ("mm:imgtext:f2", "mm:post:p1", 1, "개발 채널", NOW))
+
+    def test_a_capture_that_is_committing_is_left_alone(self):
+        self.capture(post("p1", "ca", "", NOW, files=[picture("f1", "p1")]))
+        raw = Config(self.fx.config_path).raw
+        seg = ledger.read_manifest(ledger.manifests(raw)[-1][2])["segments"][0]
+        raw.joinpath(seg["path"] + ".part").touch()
+        self.assertEqual(self.pictures(), [])
+
+    def test_a_picture_without_a_preview_is_read_as_attached(self):
+        self.fakes([])
+        fetch, fid = images.fetcher(Config(self.fx.config_path)), "f" * 26
+        ask = lambda **f: fetch(step.Picture("", "", 0, "", 0, {"id": fid, **f}))    # noqa: E731
+        self.assertEqual((ask(size=5), ask(size=step.MAX_BYTES + 1)), (PNG, None))
+        self.assertEqual(self.asked, [f"/files/{fid}"])
+
+
+class TestFold(unittest.TestCase):
+    def test_either_order_a_stale_record_and_a_purge(self):
+        def rec(origin, key, rev, op="put", **native):
+            return {"v": 1, "kind": key.split(":")[1], "origin": origin, "key": key, "rev": rev, "op": op,
+                    "native": native or None, "derived": {}, "ts_ms": None}
+        text = lambda fid, rev, op="put", **native: rec("mm_image_text", f"mm:imgtext:{fid}", rev, op, **native)  # noqa: E731
+        texts = [text(f"f{n}", 1, message="mm:post:p1", n=n, outcome="text", text=t) for n, t in ((1, "둘째"), (0, "첫째"))]
+        first, second = "(첨부 이미지 내용) 첫째", "(첨부 이미지 내용) 둘째"
+        for own, body_from, post_first in (("a.png", "files", True), ("a.png", "files", False), ("", "", False)):
+            with self.subTest(own=own, post_first=post_first):
+                posted = rec("mm_archive", "mm:post:p1", 1, channel_id="c1", metadata={"files": [{"name": own}]})
+                recs = [posted, *texts] if post_first else [*texts, posted]
+                con = h.fold_index(APP, [[[r]] for r in recs], False)
+                self.addCleanup(con.close)
+                row = lambda: con.execute("SELECT own, message, body_from, edited FROM matter").fetchall()   # noqa: E731
+                lines = lambda *texts: "\n".join([own] * bool(own) + list(texts))   # noqa: E731
+                self.assertEqual(row(), [(own, lines(first, second), body_from, 0)])
+                for r, message in ((text("f0", 1, message="mm:post:p1", n=0, text="다른 글"), lines(first, second)),
+                                   (text("f0", 2, "purged"), lines(second))):
+                    h.fold_manifest(con, APP, s.new_state(APP, False), 9, [r])
+                    self.assertEqual(row(), [(own, message, body_from, 0)])
+
+
+if __name__ == "__main__":
+    unittest.main()

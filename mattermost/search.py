@@ -8,9 +8,10 @@
   python -s -B manage.py search mattermost --config CFG --in 개발 --since 2024-10-03 --until 2024-10-03   (browse)
   python -s -B manage.py search mattermost --config CFG --list
 
-WHAT IS INDEXED (extractor "matter-2")
+WHAT IS INDEXED (extractor "matter-3": the text in the pictures)
 --------------------------------------
-Ledger records of origin mm_archive (SPEC 4, 7.4). One row per post KEY mm:post:<id>, folded in ledger order;
+Ledger records of the origins mm_archive (SPEC 4, 7.4) and mm_image_text (Pictures, below).
+One row per post KEY mm:post:<id>, folded in ledger order;
 a post can have several versions (SPEC 8.2 / Q3: an edit, a new reply_count, a move to another channel file),
 and the latest put (highest rev) is the post as it stands:
 
@@ -37,6 +38,10 @@ and the latest put (highest rev) is the post as it stands:
   n_gone), n = rows that are neither deleted nor system posts.
 * stored: the post's kept files, {file_id: path relative to the archive}, from the blob records mm:blob:<file_id>
   (the fetch step's files.json: post_id, sha256, size, path) whose post_id is the post.
+* Pictures: a record mm:imgtext:<file_id> (`manage.py images mattermost`, appkit/images.py) holds the text Claude read
+  in a picture of the post its `message` names. The message a search reads is the post's own text (column own, by the
+  text rule above) and then a line per picture with text, "(첨부 이미지 내용) ...", in the pictures' order, whichever
+  record came first. An image text is never an edit and never changes body_from; a purge of its record drops it.
 * Not indexed, only counted (counts table): file records (the post carries the same metadata), bad keys, odd
   values.
 
@@ -46,14 +51,15 @@ pseudonymisation.
 import json
 import re
 
+from appkit.images import compose
 from rawlayer.capture.canon import as_int
 from rawlayer.core import search as s
 from rawlayer.core.ledger import OPS
 from rawlayer.search import fts as tx
 
-ORIGIN = "mm_archive"
+ORIGINS = ("mm_archive", "mm_image_text")
 I64 = 2 ** 63
-KEY = re.compile(r"^mm:(post|file|ch|user|blob):(.+)$", re.S)
+KEY = re.compile(r"^mm:(post|file|ch|user|blob|imgtext):(.+)$", re.S)
 
 SCHEMA = """
 CREATE TABLE matter(
@@ -80,7 +86,8 @@ CREATE TABLE matter(
   deleted     INTEGER NOT NULL DEFAULT 0,
   system      INTEGER NOT NULL DEFAULT 0,
   gone        INTEGER NOT NULL DEFAULT 0,
-  message     TEXT NOT NULL DEFAULT '',
+  own         TEXT NOT NULL DEFAULT '',    -- the post's own text
+  message     TEXT NOT NULL DEFAULT '',    -- own and the texts of its pictures: write_text()
   ng          TEXT NOT NULL DEFAULT ''     -- n-gram shadow text (textindex.ng_text), indexed by matter_fts
 );
 CREATE INDEX matter_ctx ON matter(channel_id, ts_ms, post_id);
@@ -97,6 +104,10 @@ CREATE TABLE blobs(
   file_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, seq INTEGER NOT NULL, held INTEGER NOT NULL,
   post_id TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, path TEXT NOT NULL) WITHOUT ROWID;
 CREATE INDEX blobs_post ON blobs(post_id);
+CREATE TABLE img_text(
+  file_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, post_id TEXT NOT NULL, n INTEGER NOT NULL,
+  text TEXT NOT NULL) WITHOUT ROWID;
+CREATE INDEX img_text_post ON img_text(post_id);
 CREATE TABLE channels(
   channel_id TEXT PRIMARY KEY, label TEXT NOT NULL, name TEXT NOT NULL, team TEXT NOT NULL, ch_type TEXT NOT NULL,
   n INTEGER NOT NULL, senders INTEGER NOT NULL, first_ts INTEGER, last_ts INTEGER, n_deleted INTEGER NOT NULL,
@@ -192,13 +203,13 @@ def native(rec, counts):
 
 
 def fold(con, rec, seq, st):
-    """One ledger record into matter, ch_src, users or blobs; odd values are counted, never raised."""
+    """One ledger record into matter, ch_src, users, blobs or img_text; odd values are counted, never raised."""
     c = st["counts"]
     if not isinstance(rec, dict):
         c["bad_record"] += 1
         return
     op, rev, key = rec.get("op"), rec.get("rev"), rec.get("key")
-    if rec.get("origin") != ORIGIN or op not in OPS or not s.is_int(rev) or not isinstance(key, str):
+    if rec.get("origin") not in ORIGINS or op not in OPS or not s.is_int(rev) or not isinstance(key, str):
         c["bad_record"] += 1
         return
     m = KEY.fullmatch(key)
@@ -207,13 +218,13 @@ def fold(con, rec, seq, st):
     elif m[1] == "file":
         c["skipped_file"] += 1
     else:
-        {"post": fold_post, "ch": fold_ch, "user": fold_user, "blob": fold_blob}[m[1]](
+        {"post": fold_post, "ch": fold_ch, "user": fold_user, "blob": fold_blob, "imgtext": fold_img}[m[1]](
             con, rec, seq, op, rev, s.clean(m[2]), st)
 
 
 def fold_post(con, rec, seq, op, rev, pid, st):
     c = st["counts"]
-    cur = con.execute("SELECT id, rev, channel_id, message, edited, ts_ms, user_id, type, body_from, root_id, "
+    cur = con.execute("SELECT id, rev, channel_id, own, edited, ts_ms, user_id, type, body_from, root_id, "
                       "reply_count, file_ids, files, deleted, system FROM matter WHERE post_id=?", (pid,)).fetchone()
     if cur is not None and rev <= cur[1]:
         c["stale_rev"] += 1
@@ -260,14 +271,40 @@ def fold_post(con, rec, seq, op, rev, pid, st):
         vals = (rev, seq, 0, channel_id, ts_ms // 1000, ts_ms, user_id, typ, body_from, root_id, replies, fids, names,
                 edited, deleted, system, 1)
     sets = ", ".join(col + "=?" for col in POST_COLS)
-    if msg != old_msg or vals[12] != keep[7] or vals[8] != keep[3]:
-        con.execute(f"UPDATE matter SET {sets}, message=?, ng=? WHERE id=?",
-                    vals + (msg, ng(msg, vals[8], vals[12]), mid))
-    else:
-        con.execute(f"UPDATE matter SET {sets} WHERE id=?", vals + (mid,))
+    con.execute(f"UPDATE matter SET {sets} WHERE id=?", vals + (mid,))
+    if cur is None or msg != old_msg or vals[12] != keep[7] or vals[8] != keep[3]:
+        write_text(con, pid, msg, vals[8], vals[12])
     if not st["full"]:
         st["touched"].add(mid)
         st["channels"].update((old_ch, channel_id) if cur is not None else (channel_id,))
+
+
+def write_text(con, pid, own, body_from, names):
+    """The text columns of a post: its own text, then what its pictures say as far as the ledger has it."""
+    message = compose(own, [t for t, in con.execute("SELECT text FROM img_text WHERE post_id=? AND text!='' "
+                                                    "ORDER BY n, file_id", (pid,))])
+    con.execute("UPDATE matter SET own=?, message=?, ng=? WHERE post_id=?",
+                (own, message, ng(message, body_from, names), pid))
+
+
+def fold_img(con, rec, seq, op, rev, fid, st):
+    cur = con.execute("SELECT rev, post_id, n, text FROM img_text WHERE file_id=?", (fid,)).fetchone()
+    if cur is not None and rev <= cur[0]:
+        st["counts"]["stale_rev"] += 1
+        return
+    post_id, n, text = cur[1:] if cur else ("", 0, "")
+    if op == "put":
+        r = native(rec, st["counts"])
+        m, n = KEY.fullmatch(ident(r.get("message"))), as_int(r.get("n"))
+        post_id, text = m[2] if m and m[1] == "post" else "", _s(r.get("text"))
+        n = n if n is not None and 0 <= n < I64 else 0
+    elif op == "purged":
+        text = ""
+    con.execute("INSERT OR REPLACE INTO img_text(file_id, rev, post_id, n, text) VALUES(?,?,?,?,?)",
+                (fid, rev, post_id, n, text))
+    post = con.execute("SELECT own, body_from, files FROM matter WHERE post_id=?", (post_id,)).fetchone()
+    if post is not None:            # else its text waits for the post
+        write_text(con, post_id, *post)
 
 
 def fold_ch(con, rec, seq, op, rev, cid, st):
@@ -498,8 +535,8 @@ def chunk_units(con, container):
 
 
 APP = {
-    "name": "mattermost", "origin": ORIGIN, "schema": SCHEMA, "table": "matter",
-    "schema_version": "matter-2", "extractor_version": "matter-2",
+    "name": "mattermost", "origins": ORIGINS, "schema": SCHEMA, "table": "matter",
+    "schema_version": "matter-3", "extractor_version": "matter-3",
     "state": lambda: {k: set() for k in ("touched", "channels", "relabel_users", "relabel_channels", "blob_posts")},
     "fold": fold, "derive": derive, "finish": finish,
     "doc": __doc__.split("\n\n")[0],
