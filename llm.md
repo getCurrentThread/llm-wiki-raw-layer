@@ -586,15 +586,29 @@ schedule it only on the owner's explicit yes. What it takes, keeps and prints: `
 4. The daily task, under the owner's account, with no elevation and never as SYSTEM (`images` refuses as LocalSystem,
    exit 2). A photo's link in KakaoTalk works for 3 days, so a task that runs less often misses photos. List only the
    apps whose include is set: the others exit 2.
-```powershell
-$acts = 'mattermost','kakaotalk' | ForEach-Object {
-  New-ScheduledTaskAction -Execute '<PY>' -Argument "-s -B manage.py images $_" -WorkingDirectory '<PROJECT>' }
-Register-ScheduledTask -TaskName 'llm-wiki-images' -Action $acts -Trigger (New-ScheduledTaskTrigger -Daily -At 03:45) `
-  -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 1))
+   The owner's `<DATA_PARENT>\jobs\images\run.cmd` runs them one after another, keeps their output and shows a failure
+   of either:
+```bat
+@echo off
+cd /d <PROJECT>
+set log="<DATA_PARENT>\jobs\images\run.log"
+set rc=0
+echo ==== %date% %time% >> %log%
+for %%a in (mattermost kakaotalk) do "<PY>" -s -B manage.py images %%a >> %log% 2>&1 || call set rc=%%errorlevel%%
+echo exit=%rc% >> %log%
+exit /b %rc%
 ```
-Gate: `Start-ScheduledTask llm-wiki-images`, then `(Get-ScheduledTaskInfo llm-wiki-images).LastTaskResult` is 0, or 75
-after a usage limit (the next run goes on). `schedule status` does not report this task, and `Unregister-ScheduledTask
-llm-wiki-images` removes it.
+```powershell
+$me = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+$set = New-ScheduledTaskSettingsSet -StartWhenAvailable -Hidden -MultipleInstances IgnoreNew -AllowStartIfOnBatteries `
+  -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+Register-ScheduledTask -TaskPath '\llm-wiki\' -TaskName images -Principal $me -Settings $set `
+  -Trigger (New-ScheduledTaskTrigger -Daily -At 03:45) `
+  -Action (New-ScheduledTaskAction -Execute '<DATA_PARENT>\jobs\images\run.cmd' -WorkingDirectory '<DATA_PARENT>\jobs\images')
+```
+Gate: `Start-ScheduledTask -TaskPath '\llm-wiki\' -TaskName images`, then its `LastTaskResult` in `Get-ScheduledTaskInfo` is 0, or
+75 after a usage limit (the next run goes on). `schedule status` does not report this task, and
+`Unregister-ScheduledTask -TaskPath '\llm-wiki\' -TaskName images` removes it.
 
 ## 7. Human-in-the-loop handshakes
 
