@@ -14,11 +14,11 @@ cutting a particle or an ending off a term only widens what it finds, and nothin
                binds tighter than OR ("송금 보냈" -> "송금 보냈 OR 송금 보내"); past MAX_GROUPS (counted before
                they are written out) the stems alone are used. Excluded terms are left as typed (widening them
                would hide more rows) and go last.
-  relax(q)     the positive terms OR-ed (a zero-hit fallback), exclusions kept; a term that can only be matched
-               literally (quoted, one character, punctuation) is dropped, since fts refuses literal terms
-               next to OR. None when that changes nothing: one term, or already all OR-ed.
+  relax(q)     the positive terms OR-ed (a zero-hit fallback), exclusions kept; a term the index cannot find (one
+               Korean character, a lone "-") is dropped, since every row that holds it would be a hit. None when that
+               changes nothing (one term, or already all OR-ed) or leaves nothing.
 
-Both return a query whose matches are a superset of the original's (rewrite's when its new terms are compiled
+Both return a query whose matches are a superset of the original's, but for the terms relax drops (rewrite's when its new terms are compiled
 as fts.build_fts_query's `bridged`: a two-syllable stem must still span the space its typed term spanned)."""
 import itertools
 import math
@@ -138,15 +138,8 @@ def rewrite(query, expand=True, made=None):
 
 def relax(query):
     groups, excluded = _parts(query)
-    terms, dropped = [], False
-    for g in groups:
-        for is_phrase, text in g:
-            # a prefix term is not literal (a lone "*" is text)
-            bare = text[:-1] if not is_phrase and text.endswith("*") and len(text) > 1 else text
-            if is_phrase or fts._loses_characters(bare) or fts.is_weak_term(bare):
-                dropped = True
-            elif text not in terms:
-                terms.append(text)
-    if not terms or (not dropped and (len(terms) < 2 or all(len({t for _, t in g}) == 1 for g in groups))):
-        return None             # nothing left, one term, or already all OR-ed
-    return _join([[t] for t in terms], excluded)
+    groups = [dict.fromkeys(_show("AND", p, t) for p, t in g) for g in groups]
+    if all(len(g) == 1 for g in groups):
+        return None
+    terms = dict.fromkeys(t for g in groups for t in g if fts.is_indexed(t))
+    return _join([[t] for t in terms], excluded) if terms else None

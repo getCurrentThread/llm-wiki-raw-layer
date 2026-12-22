@@ -385,9 +385,7 @@ EVERY_MODE = {
     ("회의", "--context", "1"): (0, 1, 1), ("회의", "--context", "2", "--format", "lines"): (0, "# toy hits total=1 shown=1"),
     ("가나",): (0, 1, 1), ("키", "--literal"): (0, 1, 1), ("발급",): (0, 1, 1), ("10월 회의",): (0, 1, 1),
     ("회의 없는말",): (0, 1, 1), ("없는말",): (0, 0, 0), ('"10월에 합니다"',): (0, 1, 1),
-    ("회의 OR 키",): (2, "bad query: term '키' can only be matched literally, and this query uses OR. Literal terms "
-                       "cannot be combined with OR without returning a wrong count -- run the alternatives as separate "
-                       "searches."),
+    ("회의 OR 키",): (0, 2, 2), ('"10월에 합니다" OR 키',): (0, 2, 2),
     ("10월 -회의",): (0, 1, 1), ("--mode", "count", "10월"): (0, 2, 0),
     ("--mode", "timeline", "--since", "2000"): (0, 5, 1),
     ("--mode", "timeline", "--since", "2000", "--format", "lines"): (0, "# toy timeline total=5 shown=1"),
@@ -830,7 +828,7 @@ class TestQueries(unittest.TestCase):
     """The core's queries on generated toy corpora, compared with what the documented rule says they return."""
     WORDS = ("배포", "배포가", "회의록", "서버", "장애", "회", "a", "api", "보냈다", "보내", "잡담", "x")
     QUERIES = ("배포", "배포가", "회의록 서버", "회", "서버 회", "api", "보냈다", "서버 -장애", '"배포 서버"', "장애 OR 잡담",
-               "x a", "-x", "회의록*", "배포 -서버", "회의록 -잡담 -a")
+               '"배포 서버" OR api', "회 OR 잡담 서버", "x a", "-x", "회의록*", "배포 -서버", "회의록 -잡담 -a")
     TS = (0, -1, -86_400_000, 999, 1000, T.T0, T.T0, T.T0 + 1, T.T0 + 3_600_000, 10 ** 15, 2 ** 62, -2 ** 62)
     TZ = ("+09:00", "UTC", "-09:30", "+14:00")
     CASES = 120

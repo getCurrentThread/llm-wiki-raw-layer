@@ -56,9 +56,7 @@ using the same per-term rule as positive ones.
 Refused with QueryError: an empty query; more than MAX_TERMS terms; a query without a positive term; a first
 term that is excluded; OR next to an excluded term; any query holding SEP (U+E000, below: rs_contains would read it
 as a prefix mark); an unquoted `name:` term with a name of two or more letters (looks like an FTS column filter;
-"://" URLs and a drive such as "C:/Users" are fine); any literal term (positive or excluded) in a query that
-uses OR -- a literal term cannot be OR-ed inside the FTS expression
-without returning a wrong count; and a non-literal term with an L run longer than MAX_TERM_RUN
+"://" URLs and a drive such as "C:/Users" are fine); and a non-literal term with an L run longer than MAX_TERM_RUN
 characters. SQLite FTS5 silently cuts every token at 32768 bytes (FTS5_MAX_TOKEN_SIZE), in the
 index and in the query alike, so such a run would also match a longer run that merely starts with
 it (prefix terms included). Terms with shorter runs are exact whatever the documents hold, and
@@ -208,6 +206,11 @@ def is_weak_term(term: str) -> bool:
     return len(sig) == 1 and sig[0] not in _LATIN
 
 
+def is_indexed(term: str) -> bool:
+    """True if the index holds something of `term` that narrows a search; else only a scan finds it."""
+    return any(tok != SEP for tok in ng_tokens(term))
+
+
 def _loses_characters(term: str) -> bool:
     """True if tokenising this term drops characters, so it can only be matched literally.
 
@@ -277,17 +280,18 @@ class Query(NamedTuple):
     """A translated query. Apply it with sql_parts() (or exactly as sql_parts() does).
 
     fts          FTS5 expression over the n-gram index: exact for ordinary terms, a necessary
-                 condition for literal ones. Empty means nothing can narrow -- the caller scans.
-    verify       Normalised literal substrings every hit must contain (rs_contains(text, ?)).
+                 condition for literal ones. Empty means nothing can narrow (with OR: one of its groups) -- the
+                 caller scans.
+    verify       Normalised literal substrings every hit must contain (rs_contains(text, ?)). Empty with OR.
     exclude      Normalised literal substrings no hit may contain (NOT rs_contains(text, ?)).
     weak         Normalised single-CJK-character terms: checked like verify, listed separately so
-                 the caller can warn that they force a scan.
+                 the caller can warn that they force a scan. Empty with OR.
     marks        Positive terms as typed, for snippet highlighting.
     exclude_fts  FTS5 expression for excluded non-literal terms; a hit's rowid must not be in
                  (SELECT rowid FROM <fts> WHERE <fts> MATCH exclude_fts). Empty when none.
-    alt          With OR and a pair term: one (FTS5 expression, [needles]) per OR group; a hit must match
-                 some group's expression and contain all of its needles. Empty otherwise (pair needles of an
-                 OR-free query are in verify).
+    alt          With OR and a term to check (literal or pair): one (FTS5 expression or "", [needles]) per OR
+                 group; a hit must match some group's expression and contain all of its needles. Empty otherwise
+                 (the needles of an OR-free query are in verify and weak).
     """
     fts: str
     verify: list
@@ -317,11 +321,10 @@ def build_fts_query(query: str, bridged=()) -> Query:
     if terms[0][0] == "NOT":
         raise QueryError('a query cannot start with an excluded (-) term -- put a positive term first, '
                          'or quote it ("-word") to search for the text itself')
-    has_or = any(op == "OR" for op, _, _ in terms)
-    groups = [[]]       # OR-separated groups of AND-ed exact phrases
-    pairs = [[]]        # per group: its pair terms, which rs_contains must also find
-    narrow = []         # necessary-condition phrases of literal terms (never with OR)
-    verify, exclude, weak, marks, exclude_phrases = [], [], [], [], []
+    # OR-separated groups of AND-ed terms, each (the exact terms' phrases, the phrases its literal terms need, the
+    # needles rs_contains must find)
+    groups = [([], [], [])]
+    exclude, weak, marks, exclude_phrases = [], [], [], []
     for op, is_phrase, text in terms:
         if not is_phrase and _COLUMN_FILTER.match(text) and "://" not in text:
             raise QueryError(
@@ -339,11 +342,9 @@ def build_fts_query(query: str, bridged=()) -> Query:
         if not literal and any(len(tok) > MAX_TERM_RUN for tok in toks):     # an L run is one token
             raise QueryError(f"a Latin/digit run longer than {MAX_TERM_RUN} characters cannot be matched "
                              f"exactly (SQLite FTS5 cuts longer tokens) -- search for a shorter part of it")
-        if literal and has_or:
-            raise QueryError(
-                f"term {text!r} can only be matched literally, and this query uses OR. "
-                f"Literal terms cannot be combined with OR without returning a wrong count -- "
-                f"run the alternatives as separate searches.")
+        if op == "OR":
+            groups.append(([], [], []))
+        exact, narrow, needles = groups[-1]
         if literal:
             prefix = prefix and t[-1] in _LATIN
             needle = t + SEP if prefix else t       # a trailing SEP tells rs_contains the right edge is open ("AES-25*")
@@ -351,9 +352,11 @@ def build_fts_query(query: str, bridged=()) -> Query:
                 exclude.append(needle)
                 continue
             marks.append(text)
-            (weak if is_weak_term(text) else verify).append(needle)
+            needles.append(needle)
+            if is_weak_term(text):
+                weak.append(needle)
             # t's tokens are consecutive in a matching m's: each Latin run of t is a whole run there (edge rule)
-            ph = _phrase(toks, prefix) if any(tok != SEP for tok in toks) else ""
+            ph = _phrase(toks, prefix) if is_indexed(t) else ""
             if ph and ph not in narrow:
                 narrow.append(ph)
             continue
@@ -367,25 +370,15 @@ def build_fts_query(query: str, bridged=()) -> Query:
                 exclude_phrases.append(ph)
             continue
         marks.append(text)
-        if op == "OR" and groups[-1]:
-            groups.append([])
-            pairs.append([])
-        groups[-1].append(ph)
+        exact.append(ph)
         if pair:
-            pairs[-1].append(t)
-    pairs = [p for g, p in zip(groups, pairs) if g]
-    groups = [g for g in groups if g]
-    alt = ()
-    if not groups and not verify and not weak:
-        raise QueryError("query has no positive terms")
-    if len(groups) > 1:
-        fts = " OR ".join(g[0] if len(g) == 1 else "(" + " AND ".join(g) + ")" for g in groups)
-        if any(pairs):
-            alt = tuple((" AND ".join(g), p) for g, p in zip(groups, pairs))
-    else:
-        fts = " AND ".join((groups[0] if groups else []) + narrow)
-        verify += pairs[0] if pairs else []
-    return Query(fts, verify, exclude, weak, marks, " OR ".join(exclude_phrases), alt)
+            needles.append(t)
+    alt = tuple((" AND ".join(exact + narrow), needles) for exact, narrow, needles in groups)
+    if len(alt) == 1:
+        (fts, needles), = alt
+        return Query(fts, [n for n in needles if n not in weak], exclude, weak, marks, " OR ".join(exclude_phrases))
+    fts = " OR ".join(expr for expr, _ in alt) if all(expr for expr, _ in alt) else ""      # AND binds tighter
+    return Query(fts, [], exclude, [], marks, " OR ".join(exclude_phrases), alt if any(n for _, n in alt) else ())
 
 
 def like_pattern(term: str) -> str:
@@ -501,9 +494,9 @@ def sql_parts(q: Query, content_table: str, fts_table: str = "", *, text_col: st
     if q.alt:
         ors = []
         for expr, needles in q.alt:
-            params.append(expr)
-            ors.append(" AND ".join([f"{t}.id IN (SELECT rowid FROM {fts_table} WHERE {fts_table} MATCH ?)"]
-                                    + [has(needle) for needle in needles]))
+            params += [expr] if expr else []
+            held = [f"{t}.id IN (SELECT rowid FROM {fts_table} WHERE {fts_table} MATCH ?)"] if expr else []
+            ors.append(" AND ".join(held + [has(needle) for needle in needles]))
         where.append("(" + " OR ".join(f"({o})" for o in ors) + ")")
     where += [f"NOT {has(needle)}" for needle in q.exclude]
     if q.exclude_fts:

@@ -1095,7 +1095,8 @@ def search(app, argv):
                 note(f"{', '.join(q.weak)}: a single character cannot use the n-gram index; falling back to a "
                      f"slower substring scan")
             elif q is not None and not q.fts:
-                note("no term could use the index, so this is a full scan")
+                note(("an alternative of the OR cannot" if q.alt else "no term could")
+                     + " use the index, so this is a full scan")
             if a.mode == "hits" and (q is None or cursor):
                 res = browse(con, app, a, q, flt, cursor, tz)
             elif a.mode == "hits":

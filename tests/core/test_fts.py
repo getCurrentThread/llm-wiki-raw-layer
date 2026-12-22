@@ -122,10 +122,7 @@ def t_expect_refusal(items, query):
     """The docstring's "Refused" rules this generator can reach (column filters: ColumnFilterTest)."""
     if SEP in query or sum(map(query.count, QUOTE_CHARS)) % 2 or not items or items[0][0] == "neg":
         return True
-    if any(k == "neg" and (op == "OR" or nxt[1] == "OR") for (k, op, *_), nxt in zip(items, items[1:] + [("", "")])):
-        return True
-    has_or = any(op == "OR" for kind, op, *_ in items if kind == "pos")
-    return has_or and any(t_is_literal(t_norm(text), quoted) for _, _, text, quoted, _ in items)
+    return any(k == "neg" and (op == "OR" or nxt[1] == "OR") for (k, op, *_), nxt in zip(items, items[1:] + [("", "")]))
 
 
 def render_query(items, quote=('"', '"')):
@@ -193,11 +190,11 @@ def gen_term(rng, bodies, clean=False):
 
 
 def gen_items(rng, bodies):
-    """1-4 terms; some queries use OR (their terms are mostly clean, so most are not refused); a few break a rule."""
+    """1-4 terms; some queries use OR; a few break a rule."""
     use_or = rng.random() < 0.35
     items = []
     for k in range(rng.randint(1, 4)):
-        text, quoted, prefix = gen_term(rng, bodies, clean=use_or and rng.random() < 0.95)
+        text, quoted, prefix = gen_term(rng, bodies, clean=use_or and rng.random() < 0.6)
         if rng.random() < (0.25 if k else 0.02):
             items.append(("neg", "OR" if k and rng.random() < 0.03 else "AND", text, quoted, prefix))
             continue
@@ -219,7 +216,7 @@ class PropertyTest(unittest.TestCase):
         seed = int(os.environ.get("RAWSEARCH_PROP_SEED", "20261005"))
         rng = random.Random(seed)
         checked = refused = corpora = 0
-        seen = dict.fromkeys(("or", "exclude", "literal", "prefix", "nonempty", "scan", "pair", "pair_or", "bridge",
+        seen = dict.fromkeys(("or", "or_literal", "or_scan", "exclude", "literal", "prefix", "nonempty", "scan", "pair", "pair_or", "bridge",
                               "pair_split", "neg_pair", "star", "symbol_only", "curly", "sep", "first_neg", "or_neg", "unbalanced"), 0)
         while checked < 6000:
             corpora += 1
@@ -256,6 +253,9 @@ class PropertyTest(unittest.TestCase):
                     terms = [(k, t_norm(text), quoted) for k, _, text, quoted, _ in items]
                     split = lambda t: any(t in t_squeeze(m) and t not in m for m in norms)  # noqa: E731
                     seen["or"] += any(op == "OR" for k, op, *_ in items if k == "pos")
+                    seen["or_literal"] += bool(want) and any(op == "OR" for _, op, *_ in items) and any(
+                        k == "pos" and t_is_literal(t, qd) for k, t, qd in terms)
+                    seen["or_scan"] += any(op == "OR" for _, op, *_ in items) and not q.fts
                     seen["exclude"] += any(k == "neg" for k, *_ in items)
                     seen["literal"] += bool(q.verify or q.weak or q.exclude)
                     seen["prefix"] += any(p for *_, p in items)
@@ -273,7 +273,7 @@ class PropertyTest(unittest.TestCase):
         self.assertGreaterEqual(checked, 5000)
         self.assertGreater(refused, 50, f"seed={seed}")
         for what, n in seen.items():  # keep the generator honest: every feature is exercised
-            self.assertGreater(n, 400 if what in ("or", "exclude", "literal", "prefix", "nonempty", "scan", "pair") else 20,
+            self.assertGreater(n, 400 if what in ("or", "or_literal", "exclude", "literal", "prefix", "nonempty", "scan", "pair") else 20,
                                f"seed={seed} only {n} cases with {what}")
 
 
