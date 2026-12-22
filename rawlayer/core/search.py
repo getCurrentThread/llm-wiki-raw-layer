@@ -970,16 +970,17 @@ def neighbours(con, app, r, n, hide):
 
 
 def hits(con, app, a, q, flt, tz, exact=None):
-    """The best --limit rows matching q; with exact (the query as typed, whose rows are a subset of q's), the rows
-    matching it come first."""
+    """The best --limit rows matching q (with --dedup DEDUP_READ times as many, which search() folds and cuts); with
+    exact (the query as typed, whose rows are a subset of q's), the rows matching it come first."""
     sql, params = body(app, q, flt)
     total = con.execute(f"SELECT count(*) {sql}", params).fetchone()[0]
+    limit = a.limit * DEDUP_READ if a.dedup else a.limit
     if exact is None or a.sort != "rank":
-        ids = ranked(con, app, q, flt, a.limit, a.sort)
+        ids = ranked(con, app, q, flt, limit, a.sort)
     else:
-        first = ranked(con, app, exact, flt, a.limit)
+        first = ranked(con, app, exact, flt, limit)
         seen = set(first)
-        ids = (first + [i for i in ranked(con, app, q, flt, a.limit + len(first)) if i not in seen])[:a.limit]
+        ids = (first + [i for i in ranked(con, app, q, flt, limit + len(first)) if i not in seen])[:limit]
     out = []
     for r in rows_by_id(con, app, ids):
         h = app["hit"](r, tz, q.marks, a.width)
@@ -1108,11 +1109,14 @@ def search(app, argv):
                     note("no row matched every term, so these rows match any of them (relaxed)")
             else:
                 res = aggregate(con, app, a, q, flt, tz)
-        shown = len(res["rows"])
         if not res["total"]:
             note(f"nothing matched: not proof of absence (index seq {fresh['seq']} of ledger seq "
                  f"{fresh['ledger_seq']}) -- widen the terms or drop a filter before concluding")
         folded = a.dedup and dedup(res["rows"], app["also"])    # whole texts: two that differ past --max-text differ
+        if a.dedup and res["mode"] == "hits":
+            del res["rows"][a.limit:]
+            folded = sum(len(r.get("also", ())) for r in res["rows"])
+        shown = len(res["rows"]) + folded
         if a.max_text and (cut := cut_texts(res["rows"], a.max_text, app["cut"])):
             note(f"{cut} text(s) longer than --max-text {a.max_text} were cut there (cut: true); "
                  f"--max-text 0 prints them whole")
@@ -1139,6 +1143,7 @@ def search(app, argv):
 # ------------------------------------------------------------------------------------------------ output
 
 DEDUP_MIN = 20          # shorter texts ("네", "확인했습니다") are separate events, not copies of a notice
+DEDUP_READ = 4          # rows --dedup reads per row of --limit: a notice posted in a few places leaves no gap
 MARKS = ("snippet", "cut", "hit", "root", "context", "also")    # what a mode adds to a hit row
 QUIET = ("normalized_query", "relaxed", "window", "filters", "notes")   # in the envelope only when they say something
 

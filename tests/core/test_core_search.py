@@ -1153,6 +1153,22 @@ class TestRunCommand(T.ToyCase):
         for n in (1, 5, 20, len(notice), len(notice) + 2, 60):
             self.assertEqual(folded(n), whole, n)
 
+    def test_dedup_fills_the_places_it_frees(self):
+        """A query's --dedup prints --limit different texts while the matches hold that many, the copies named in the
+        first one's also; the note counts the copies among the rows shown."""
+        notice = "회의 공지입니다: 2학기 수료식 일정 안내 (synthetic)"
+        self.index([f"회의 {i}번째 기록을 여기에 따로 남깁니다" for i in range(8)] + [notice] * 5)
+        for limit, copies in ((3, 4), (6, 4), (9, 4), (20, 4)):
+            env = search(self.fx.config_path, "회의를", "--dedup", "--limit", str(limit))      # rewritten: 회의
+            self.assertEqual(len(env["rows"]), min(limit, 9), limit)
+            env = search(self.fx.config_path, "회의", "--sort", "newest", "--dedup", "--limit", str(limit))
+            with self.subTest(limit=limit):
+                self.assertEqual([r["key"] for r in env["rows"]], (["toy:12"] + [f"toy:{i}" for i in range(7, -1, -1)])[:limit])
+                self.assertEqual((env["total"], len(env["rows"][0]["also"])), (13, copies))
+                shown = min(limit, 9) + copies
+                self.assertEqual([n for n in env["notes"] if "rows shown" in n],
+                                 [f"{shown} of 13 rows shown: raise --limit for the rest"] if shown < 13 else [])
+
     def test_a_query_that_starts_with_a_dash(self):
         """For the queries "-회의", "-", "--x", '"-w"', "a -b" and "": after -- or as -q=QUERY each reaches the query
         compiler (a result, or a refusal that is not argparse's); given bare, one that starts with a single '-' is
