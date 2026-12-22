@@ -44,40 +44,57 @@ class TestRun(unittest.TestCase):
             self.calls.append([b for b in blocks if b["type"] == "image"])
             return answer(len(self.calls[-1]), len(self.calls))
         with mock.patch.object(images, "claude", claude):
-            return images.run(self.root, pictures, fetch, **{"limit": 100, **kw})
+            return images.run(self.root, "toy_images", pictures, fetch, **{"limit": 100, **kw})
 
     def test_each_picture_gets_one_outcome_and_is_not_sent_again(self):
         pics = [picture(i) for i in range(1, 7)]
         data = {"pic:1": b"<svg/>", "pic:2": PNG + bytes(images.MAX_BYTES), "pic:3": None,
                 "pic:4": archive.FetchError("api_error", 404)}
-        rc, counts = self.run_step(pics, data, lambda n, call: (0, {5: " 공지 " + "가" * images.MAX_CHARS}, 0.5))
-        self.assertEqual((rc, counts), (0, {"candidates": 6, "new": 6, "text": 1, "empty": 0, "unread": 1,
+        rc, counts = self.run_step(pics, data, lambda n, call: (  # leaves pic:6 out, and again when it comes alone
+            0, {1: " 공지 " + "가" * images.MAX_CHARS} if n == 2 else {}, 0.5))
+        self.assertEqual((rc, counts), (0, {"candidates": 6, "new": 6, "text": 1, "empty": 0, "unread": 1, "failed": 0,
                                             "unsupported": 1, "too_large": 2, "not_fetched": 1, "left": 1,
-                                            "cost_usd": 0.5}))
+                                            "cost_usd": 1.0}))
         self.assertEqual({k: v["outcome"] for k, v in self.store().items()},
                          {"pic:1": "unsupported", "pic:2": "too_large", "pic:3": "too_large", "pic:5": "text",
                           "pic:6": "unread"})
         self.assertEqual(self.store()["pic:5"], {"message": "msg:5", "n": 0, "outcome": "text",
                                                  "text": ("공지 " + "가" * images.MAX_CHARS)[:images.MAX_CHARS]})
         rc, counts = self.run_step(pics, {}, lambda n, call: (0, {1: ""}, 0.1))     # only the one not fetched is left
-        self.assertEqual((rc, counts["new"], counts["empty"], [len(c) for c in self.calls]), (0, 1, 1, [2, 1]))
+        self.assertEqual((rc, counts["new"], counts["empty"], [len(c) for c in self.calls]), (0, 1, 1, [2, 1, 1]))
         rc, counts = self.run_step(pics, {})
-        self.assertEqual((rc, counts["new"], len(self.calls), len(self.store())), (0, 0, 2, 6))
+        self.assertEqual((rc, counts["new"], len(self.calls), len(self.store())), (0, 0, 3, 6))
 
     def test_limit_and_batches_take_the_oldest_first(self):
-        rc, counts = self.run_step([picture(i) for i in range(40, 0, -1)], {}, limit=25)
-        self.assertEqual((rc, counts["left"], [len(c) for c in self.calls]), (0, 15, [10, 10, 5]))
-        self.assertEqual(set(self.store()), {f"pic:{i}" for i in range(1, 26)})
+        rc, counts = self.run_step([picture(i) for i in range(40, 0, -1)], {}, limit=5)
+        self.assertEqual((rc, counts["left"], [len(c) for c in self.calls]), (0, 35, [2, 2, 1]))
+        self.assertEqual(set(self.store()), {f"pic:{i}" for i in range(1, 6)})
 
-    def test_a_call_that_fails_ends_the_run_and_keeps_what_was_read(self):
-        for code in (75, 1):
+    def test_claude_out_of_reach_ends_the_run_and_keeps_what_was_read(self):
+        for code, calls in ((75, 2), (1, 9)):       # 1: a pair, then each of it alone, until GIVE_UP failed alone
             with self.subTest(code):
                 self.calls.clear()
                 (self.root / images.STORE).unlink(missing_ok=True)
                 rc, counts = self.run_step([picture(i) for i in range(30)], {}, lambda n, call: (
                     (0, {i: "x" for i in range(1, n + 1)}, 0.5) if call == 1 else (code, {}, 0.0)))
-                self.assertEqual((rc, counts["text"], counts["left"], len(self.calls), len(self.store())),
-                                 (code, 10, 20, 2, 10))
+                self.assertEqual((rc, counts["text"], counts["failed"], counts["left"], len(self.calls), len(self.store())),
+                                 (code, 2, 0, 28, calls, 2))
+
+    def test_a_picture_claude_fails_on_does_not_hold_up_the_others(self):
+        for bad, rc1, failed in ((7, 0, 1), (29, 1, 0)):    # the last one: no good call after it says it is the picture
+            with self.subTest(bad=bad):
+                self.calls.clear()
+                (self.root / images.STORE).unlink(missing_ok=True)
+                broken = PNG + f"pic:{bad}".encode()
+
+                def answer(n, call):
+                    hit = any(b["source"]["data"] == images.base64.b64encode(broken).decode() for b in self.calls[-1])
+                    return (1, {}, 0.0) if hit else (0, {i: "x" for i in range(1, n + 1)}, 0.0)
+                rc, counts = self.run_step([picture(i) for i in range(30)], {}, answer)
+                self.assertEqual((rc, counts["text"], counts["failed"], counts["left"]), (rc1, 29, failed, 1 - failed))
+                calls = len(self.calls)
+                self.run_step([picture(i) for i in range(30)], {}, answer)
+                self.assertEqual(len(self.calls) - calls, 1 - failed)
 
     def test_an_expired_sign_in_ends_the_run(self):
         rc, counts = self.run_step([picture(1), picture(2)], {"pic:1": archive.FetchError("auth_required", 401)})
@@ -108,7 +125,8 @@ class TestClaude(unittest.TestCase):
         self.assertEqual(got, (0, {1: "안내", 2: ""}, 0.02))
         self.assertEqual(json.loads(kw["input"])["message"]["content"], [{"type": "text", "text": "hi"}])
         self.assertNotIn("CLAUDECODE", kw["env"])
-        self.assertEqual(args[0][args[0].index("--tools") + 1], "")
+        after = lambda flag: args[0][args[0].index(flag) + 1]   # noqa: E731
+        self.assertEqual((after("--tools"), after("--model"), after("--effort")), ("", "haiku", "low"))
 
     def test_a_usage_limit_is_told_from_a_failure(self):
         for result, code, stderr, rc in (

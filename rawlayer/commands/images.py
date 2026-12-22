@@ -12,8 +12,8 @@ refused) in the messages the ledger already has: mattermost, the last mm_images_
 photo's link works. It runs as the owner, whose sign-in to Claude Code it uses, and is refused as LocalSystem.
 
 It prints one line of counts: candidates (the pictures there are), new (not looked at before), then what became of
-them: text, empty (no text in it), unread (Claude left it out), unsupported (not JPEG, PNG, GIF or WebP) and too_large
-are never sent again; not_fetched is tried again by the next run; left = new ones still to do; cost_usd as Claude Code
+them: text, empty (no text in it), unread (Claude left it out, also when sent alone), failed (Claude fails on it but not
+on the next ones), unsupported (not JPEG, PNG, GIF or WebP) and too_large are never sent again; not_fetched is tried again by the next run; left = new ones still to do; cost_usd as Claude Code
 gives it. --dry-run prints candidates and new, and fetches and sends nothing.
 
 Exit codes: 0 ok | 2 refused (config, app, index, LocalSystem, no sign-in to the app) | 75 busy, or a usage limit |
@@ -67,7 +67,8 @@ def main(argv=None):
                         if any(part in p.place.casefold() for part in include)]
         finally:
             con.close()
-        rc, counts = images.run(cfg.data_root, pictures, None if a.dry_run else app.fetcher(cfg), a.limit, a.dry_run)
+        rc, counts = images.run(cfg.data_root, app.ORIGIN, pictures, None if a.dry_run else app.fetcher(cfg),
+                                a.limit, a.dry_run)
     except ConfigError as e:
         print(f"images: config refused ({e})", file=sys.stderr)
         return s.EXIT_USAGE

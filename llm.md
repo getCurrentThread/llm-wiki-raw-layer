@@ -580,7 +580,8 @@ schedule it only on the owner's explicit yes. What it takes, keeps and prints: `
    of their names, ignoring case. Never report them.
 2. `python -s -B manage.py images <app> --dry-run`. Gate: exit 0; report `candidates` and `new`.
 3. A first `python -s -B manage.py images <app> --limit 10`. Gate: exit 0 and a `text` above 0; report the counts and
-   `cost_usd`. The next capture records and indexes the texts.
+   `cost_usd`. The next capture records and indexes the texts. The answers are in `<DATA_ROOT>\image_text.json`: never
+   edit or restore it by hand. When it is gone, the next run takes it back from the ledger.
 4. The daily task, under the owner's account, with no elevation and never as SYSTEM (`images` refuses as LocalSystem,
    exit 2). A photo's link in KakaoTalk works for 3 days, so a task that runs less often misses photos. List only the
    apps whose include is set: the others exit 2.

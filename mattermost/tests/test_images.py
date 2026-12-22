@@ -86,8 +86,9 @@ class Images(unittest.TestCase):
         photo = post("p1", "ca", "포스터 안내", NOW, files=[picture("f1", "p1"), picture("f2", "p1"), picture("f3", "p1")])
         self.capture(photo, post("p2", "ca", "글만", NOW))
         self.assertEqual(self.search("시간표"), [])
-        self.assertEqual(self.run_step(), (0, "images: mattermost candidates=3 new=3 text=2 empty=1 unread=0 unsupported=0 "
-                                              "too_large=0 not_fetched=0 left=0 cost_usd=0.01", ""))
+        with mock.patch.object(step, "BATCH", 3):
+            self.assertEqual(self.run_step(), (0, "images: mattermost candidates=3 new=3 text=2 empty=1 unread=0 failed=0 "
+                                                  "unsupported=0 too_large=0 not_fetched=0 left=0 cost_usd=0.01", ""))
         self.assertEqual(self.sent, ["[file=1]", "[file=2]", "[file=3]"])
         self.assertEqual(self.asked, [f"/files/f{i}/preview" for i in (1, 2, 3)])
         self.recapture()
@@ -101,6 +102,20 @@ class Images(unittest.TestCase):
         self.capture({**photo, "reply_count": 2})
         row, = self.search("발표회")
         self.assertEqual((row["reply_count"], row["edited"]), (2, False))
+
+    def test_a_store_that_is_gone_comes_back_from_the_ledger(self):
+        self.fakes(["시간표"])
+        self.capture(post("p1", "ca", "", NOW, files=[picture("f1", "p1")]))
+        self.run_step()
+        self.recapture()
+        path = Config(self.fx.config_path).data_root / step.STORE
+        before = path.read_bytes()
+        path.unlink()
+        self.capture(post("p2", "ca", "", NOW, files=[picture("f2", "p2")]))
+        self.assertIn(" new=1 ", self.run_step()[1])                    # f1 is not sent again
+        self.assertEqual({k: v for k, v in archive.load(path).items() if "f1" in k}, json.loads(before))
+        self.recapture()                                                # exit 0: the origin is not suspect
+        self.assertEqual(len(self.search("시간표")), 2)
 
     def test_which_pictures_are_candidates(self):
         gone = post("p2", "ca", "곧 삭제", NOW, files=[picture("f3", "p2")])

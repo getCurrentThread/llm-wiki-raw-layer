@@ -81,8 +81,8 @@ class Images(unittest.TestCase):
                 rc = cli.main(["images", "kakaotalk", "--config", str(self.fx.config_path)])
             return rc, out.getvalue().strip()
         with mock.patch.object(step, "claude", claude), mock.patch.object(images, "fetch", lambda p: PNG), \
-                mock.patch.object(command, "is_system", return_value=False):
-            self.assertEqual((run(), sent), ((0, "images: kakaotalk candidates=3 new=3 text=2 empty=1 unread=0 "
+                mock.patch.object(step, "BATCH", 3), mock.patch.object(command, "is_system", return_value=False):
+            self.assertEqual((run(), sent), ((0, "images: kakaotalk candidates=3 new=3 text=2 empty=1 unread=0 failed=0 "
                                                  "unsupported=0 too_large=0 not_fetched=0 left=0 cost_usd=0.01"), [3]))
             self.recapture()
             row, = self.search("준비물")

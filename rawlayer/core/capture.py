@@ -403,13 +403,14 @@ def work_tree(project):
 
 def code_paths():
     """The project paths (git pathspecs) whose changes make the running code dirty: the framework, the apps' shared
-    appkit/archive.py (their origins sync through it), config/ (the settings) and the selected app's folder (another
+    appkit/archive.py (their origins sync through it) and appkit/images.py (it makes records), config/ (the settings) and the selected app's folder (another
     app's change is not this ledger's code). With no app selected (the core tests' toy apps), the whole project
     directory."""
     app = registry.selected()
     if app is None:
         return ["."]
-    return ["manage.py", "rawlayer", "tests/__init__.py", "tests/core", "appkit/archive.py", "config", app]
+    return ["manage.py", "rawlayer", "tests/__init__.py", "tests/core", "appkit/archive.py", "appkit/images.py", "config",
+            app]
 
 
 def repo_info():

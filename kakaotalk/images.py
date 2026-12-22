@@ -13,7 +13,7 @@ from rawlayer.capture.canon import as_int
 
 from .search import DELETE_ALL, nonzero
 
-INCLUDE = "kk_images_include"
+INCLUDE, ORIGIN = "kk_images_include", "kk_image_text"
 SITE = "https://talk.kakaocdn.net/"
 LINK_MS = 3 * 86_400_000
 TIMEOUT = 30

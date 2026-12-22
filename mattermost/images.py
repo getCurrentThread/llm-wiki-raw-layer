@@ -3,7 +3,7 @@
 mm_images_days days, and their bytes from the server the fetch step uses."""
 from appkit.images import KIND, MAX_BYTES, Picture, latest
 
-INCLUDE = "mm_images_include"
+INCLUDE, ORIGIN = "mm_images_include", "mm_image_text"
 
 
 def pictures(cfg, con, now_ms):
