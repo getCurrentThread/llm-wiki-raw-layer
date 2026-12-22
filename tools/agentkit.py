@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """python -s -B <PROJECT>/tools/bootstrap.py agents <command> ... -- this checkout's agent integration (llm.md 11):
 tools/agent_templates/ rendered into Claude Code's global configuration: the skills under tools/agent_templates/skills/
-(llm-wiki-raw-layer, -setup, -query, -ingest, -lint), each SKILL.md rendered and the files beside it copied.
-Standard library only.
+(llm-wiki-raw-layer, -setup, -query, -ingest, -lint, -morning-brief, -schedule-refresh), each SKILL.md rendered and
+the files beside it copied. Standard library only.
 
   status                              each item absent, current, stale (an older version this tool wrote), modified
                                       (changed by hand since), foreign (not written by this tool),
