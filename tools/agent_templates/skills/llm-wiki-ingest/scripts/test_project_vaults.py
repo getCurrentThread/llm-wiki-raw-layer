@@ -197,11 +197,42 @@ class ProjectVaultsTest(unittest.TestCase):
         (dock / "node_modules" / "x" / "Dockerfile").write_text("", "utf-8")
         (dock / "a" / "b" / "c" / "d").mkdir(parents=True)
         (dock / "a" / "b" / "c" / "d" / "Dockerfile").write_text("", "utf-8")       # depth 5
-        self.assertEqual(P.target(str(dock), set(), rules)[2], "repo")
+        self.assertEqual(P.target(str(dock), set(), rules, {})[2], "repo")
         (dock / "a" / "b" / "c" / "Dockerfile.dev").write_text("", "utf-8")         # depth 4
-        self.assertEqual(P.target(str(dock), set(), rules)[:3], ("central", None, "docker"))
+        self.assertEqual(P.target(str(dock), set(), rules, {})[:3], ("central", None, "docker"))
         (dock / ".dockerignore").write_text("node_modules\n/.dev-brain/\n", "utf-8")
-        self.assertEqual(P.target(str(dock), set(), rules)[2], "repo")
+        self.assertEqual(P.target(str(dock), set(), rules, {})[2], "repo")
+
+    def move_repo_a(self):
+        """repoA in another folder, its worktree repaired (git worktree repair) and the registry corrected by hand."""
+        new = self.home / "work" / "repoA"
+        new.parent.mkdir()
+        self.repoA.rename(new)
+        (self.home / "wt" / ".git").write_text(f"gitdir: {new.as_posix()}/.git/worktrees/wt\n", "utf-8")
+        reg = json.loads((self.job / "registry.json").read_text("utf-8"))
+        reg["targets"][P.pid(self.repoA)]["folder"] = str(new)
+        (self.job / "registry.json").write_text(json.dumps(reg), "utf-8")
+        return new
+
+    def test_a_moved_repository_keeps_its_id(self):
+        A = P.pid(self.repoA)
+        self.vault(self.repoA).mkdir(parents=True)
+        (self.vault(self.repoA) / "index.md").write_text("# Index\n", "utf-8")
+        (self.job / "registry.json").write_text(json.dumps(
+            {"targets": {A: {"folder": str(self.repoA), "aliases": [str(self.repoA)]}}}), "utf-8")
+        new = self.move_repo_a()
+        (new / "src").mkdir()
+        rules, reg = [json.loads((self.job / f).read_text("utf-8")) for f in ("moved.json", "registry.json")]
+        cwds = [str(c) for c in (new, new / "src", new / "sub", self.home / "wt", str(new).upper(), self.repoA)]
+        got = P.classify(cwds + [str(self.repoB / "src")], rules, reg)
+        self.assertEqual([got[c][0] for c in cwds], [A] * 6)   # also a submodule, a worktree, the old folder
+        self.assertEqual(got[str(self.repoB / "src")][0], P.pid(self.repoB))     # no target names it
+        for c in cwds[:5]:
+            self.assertIn(f"{new / '.dev-brain'} ", P.announce(c), c)
+        self.assertEqual(P.announce(str(self.repoB)), "")
+        (self.repoA / ".git").mkdir(parents=True)                       # another repository at the old path
+        self.assertNotIn(P.id_of(self.repoA, reg["targets"]), reg["targets"])
+        self.assertEqual(P.announce(str(self.repoA)), "")
 
     # ---------- plan ----------
 
@@ -356,6 +387,29 @@ class ProjectVaultsTest(unittest.TestCase):
         self.assertIn("_attic", c)
         self.assertEqual(rep["central"]["dangling_links"], 0)
         self.assertEqual(sum(f["type"] == "broken-link" for f in lint(self.db)["findings"]), 0)
+
+    def test_a_session_in_a_moved_repository_joins_its_target(self):
+        self.main("apply")
+        self.main("mirror")
+        A = P.pid(self.repoA)
+        before = json.loads((self.job / "registry.json").read_text("utf-8"))["targets"]
+        new = self.move_repo_a()
+        (new / "src").mkdir()
+        con = sqlite3.connect(P.INDEX)
+        con.execute("INSERT INTO sessions VALUES('new','x',?,0,0,0)", (str(new / "src"),))
+        con.commit()
+        con.close()
+        late = "worklogs/alpha-late-작업기록.md"
+        self.put(late, page("worklog", "late", "[[alpha]]", [src("new")], project="alpha", period_start="2026-03-01",
+                            period_end="2026-03-01"))
+        rc, rep = self.main("apply")
+        self.assertEqual((rc, rep["warnings"], rep["registry_targets"]), (0, {}, len(before)))
+        self.assertTrue((self.vault(new) / late).exists())
+        after = json.loads((self.job / "registry.json").read_text("utf-8"))["targets"]
+        self.assertEqual(set(after), set(before))
+        self.assertEqual(after[A]["aliases"], sorted(before[A]["aliases"] + [str(new / "src")]))
+        self.main("mirror")
+        self.assertTrue((self.job / "mirror" / A / "wiki" / late).exists())
 
     def test_only_one_target_then_the_rest(self):
         B = P.pid(self.repoB)

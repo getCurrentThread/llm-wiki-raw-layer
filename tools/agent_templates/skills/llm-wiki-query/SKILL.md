@@ -34,7 +34,8 @@ gives "File does not exist".
   dev-brain. Entry points in both: the project entity page (`wiki/entities/<project>.md`) and the monthly
   digests (`wiki/digests/<project>-<YYYY-MM>-월간-작업요약.md`); the worklogs (`wiki/worklogs/`) hold the sessions.
   A page tagged `stub` stands for a page elsewhere: read the page its link names (second-brain, dev-brain, or a
-  project vault).
+  project vault). When the vault folder a stub or `{{DATA}}\jobs\project-vaults\registry.json` names is gone, its
+  last copy is `{{DATA}}\jobs\project-vaults\mirror\<id>\wiki` (read only; `<id>`: the vault's key in the registry).
 - Everything else (work and training, schedules, education, personal knowledge, why and how): second-brain.
 
 ## 1. Schedule questions read the date page directly (second-brain)

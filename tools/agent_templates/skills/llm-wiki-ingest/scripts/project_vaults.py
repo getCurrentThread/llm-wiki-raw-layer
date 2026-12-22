@@ -12,6 +12,9 @@ python -s -B project_vaults.py mirror                      # copy every vault in
   leads to the main repo). Central instead of a vault: not a repo, generic, held, cloud, ~\.claude, the data parent or
   the raw layer, a package root (npm, vsce), a served root, a Docker build context (a Dockerfile* within depth 4 and no
   `.dev-brain` in the root .dockerignore).
+- A target's id is opaque: the registered target whose `folder` is the repository, whatever its id, else a new id from
+  the folder's path. For a repository that moved, correct `folder` in registry.json, leave its id and `aliases`, and
+  put old -> new in moved.json (sessions of the old place whose folder is not an alias).
 - Pages: a worklog or source summary follows its sessions (<h8> = sha256(session_id)[:8]): all to one place, else
   central; central while its oversize source is not done. A project's entity page (stem == safe(project)) goes where
   most of the project's worklogs go. A digest follows its worklogs: all to one live place (attic aside), else the
@@ -189,6 +192,18 @@ def pid(folder):
     return sha(str(folder).casefold().encode("utf-8"))[:8]
 
 
+def id_of(folder, targets):
+    """The id of the registered target whose folder this is (its path may have changed since the id was made), else
+    pid(folder), hashed again while a target that has moved away from this path holds that id."""
+    new = pid(folder)
+    for i, t in targets.items():
+        if pid(pathlib.Path(t["folder"])) == new:
+            return i
+    while new in targets:
+        new = pid(new)
+    return new
+
+
 def sessions():
     """{<h8>: cwd} from the claudecode index, read-only, the sessions table only."""
     c = sqlite3.connect(f"file:{INDEX.as_posix()}?mode=ro", uri=True)
@@ -259,7 +274,7 @@ def docker(folder):
     return False
 
 
-def target(cwd, known, rules):
+def target(cwd, known, rules, targets):
     """(place: "attic", "central" or a vault id, folder or None, reason, moved) for a session's cwd."""
     if TEMP.search(cwd):
         return "attic", None, "temp", False
@@ -289,13 +304,13 @@ def target(cwd, known, rules):
         p, moved = new, True
     top = toplevel(p)
     why = excluded(top or p, top is not None, hold)
-    return ("central", None, why, moved) if why else (pid(top), top, "repo", moved)
+    return ("central", None, why, moved) if why else (id_of(top, targets), top, "repo", moved)
 
 
 def classify(cwds, rules, reg):
     """{cwd: target(...)}: existing folders first, so that a gone orca or worktree folder can find its known repo."""
-    out, fixed = {}, reg.get("fixed", {})
-    alias = {c: (i, pathlib.Path(t["folder"])) for i, t in reg.get("targets", {}).items() for c in t.get("aliases", [])}
+    out, fixed, targets = {}, reg.get("fixed", {}), reg.get("targets", {})
+    alias = {c: (i, pathlib.Path(t["folder"])) for i, t in targets.items() for c in t.get("aliases", [])}
     known = set()
     late = re.compile(r"\\orca\\workspaces\\|\\\.claude\\worktrees", re.I)   # these look up known repos: last
     for c in sorted(cwds, key=lambda c: (not pathlib.Path(c).is_dir(), bool(late.search(c)), c)):
@@ -304,7 +319,7 @@ def classify(cwds, rules, reg):
         elif c in fixed:
             out[c] = (fixed[c], None, "registry", False)
         else:
-            out[c] = target(c, known, rules)
+            out[c] = target(c, known, rules, targets)
         if out[c][1]:
             known.add(out[c][1])
     return out
@@ -945,7 +960,8 @@ def mirror():
 def announce(cwd):
     """The context line for a session started in `cwd`: its repository's project vault, or "" when it has none."""
     top = toplevel(pathlib.Path(cwd))
-    t = json.loads((JOB / "registry.json").read_text("utf-8")).get("targets", {}).get(pid(top)) if top else None
+    targets = json.loads((JOB / "registry.json").read_text("utf-8")).get("targets", {})
+    t = targets.get(id_of(top, targets)) if top else None
     vd = pathlib.Path(t["folder"]) / VD if t else None   # the registered spelling, however the session wrote it
     if not vd or not (vd / "wiki" / "index.md").is_file():
         return ""
