@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 """The scripts of the skills under tools/agent_templates/skills/ pass their own tests, run where they sit, and the
-skills name no folder of one machine: a path comes from a template variable or from the home folder."""
+skills name no folder of one machine: a path comes from a template variable or from the home folder. A skill that runs
+unattended is allowed the commands its SKILL.md types, and no other."""
+import importlib
 import os
 import re
 import subprocess
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
 
 from tools import agentkit as K
 
@@ -43,3 +46,20 @@ class Skills(unittest.TestCase):
                                                                   K.GLOBAL_FILES + K.COPIED_FILES)
                  if USER_FOLDER.search(p.read_text(encoding="utf-8"))]
         self.assertEqual(named, [])
+
+    def test_the_unattended_calls_allow_the_commands_of_their_skill_and_no_other(self):
+        """dontAsk denies a command that no rule covers, and the 06:57 run has nobody to ask: a command changed in
+        SKILL.md only, or a rule changed in the script only, fails here."""
+        vals, day = K.values([]), "2026-11-02"
+        for skill, script in (("llm-wiki-morning-brief", "morning_brief"),
+                              ("llm-wiki-schedule-refresh", "schedule_refresh")):
+            with mock.patch.object(sys, "path", [str(SKILLS / skill / "scripts"), *sys.path]):
+                rules = importlib.import_module(script).allowed(day)
+            text = K.render(f"skills/{skill}/SKILL.md", vals)
+            steps = re.search(r"^## Headless run rules.*?(?=^## Do not)", text, re.S | re.M)[0]
+            typed = {re.sub("<(date|today)>", day, c) for c in re.findall(r"`(python [^`]*[^`.])`", steps)} - {"python -c"}
+            search = "python -s -B manage.py search"
+            want = {f"{search}:*" if c.startswith(search + " ") else c for c in typed}
+            self.assertGreater(len(want), 1)
+            self.assertEqual({r[len("Bash("):-1] for r in rules if r.startswith("Bash")}, want, skill)
+            self.assertEqual([r for r in rules if not re.fullmatch(r"(Bash|Edit|Skill)\(.+\)", r)], [])

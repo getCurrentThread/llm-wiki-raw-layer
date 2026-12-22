@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
-"""morning_brief: plain text, block boundaries, the message limit, send outcomes, the refusal without sources.md."""
+"""morning_brief: plain text, block boundaries, the message limit, send outcomes, the refusal without sources.md, what the
+Claude call may reach."""
 import contextlib
 import io
 import json
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -64,6 +66,24 @@ class Send(unittest.TestCase):
     def test_no_token_sends_nothing(self):
         with mock.patch.object(mb, "access_token", side_effect=RuntimeError("refresh failed")):
             self.assertEqual([r["exit"] for r in mb.send(["a"], False)], [2])
+
+
+class Call(unittest.TestCase):
+    def test_the_call_cannot_reach_the_kakao_files(self):
+        done = subprocess.CompletedProcess([], 0, json.dumps({"result": "r", "permission_denials": [{}]}), "")
+        with mock.patch.object(mb.subprocess, "run", return_value=done) as run:
+            self.assertEqual(mb.summarize("2026-11-02"),
+                             {"claude": "ok", "cost_usd": None, "denied": 1, "claude_result": "r"})
+        cmd = run.call_args[0][0]
+        rules = cmd[cmd.index("--allowedTools") + 1:cmd.index("--add-dir")]
+        folders = cmd[cmd.index("--add-dir") + 1:cmd.index("--output-format")]
+        self.assertEqual([r for r in rules if "(" not in r], [])              # a bare tool name opens every file
+        for secret in (mb.APP, mb.TOKEN):
+            for d in [*folders, run.call_args[1]["cwd"]]:
+                self.assertFalse(secret.is_relative_to(d), d)
+        self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "dontAsk")
+        self.assertEqual([r for r in rules if r.startswith("Edit(")],
+                         [f"Edit(//{mb.OUT.as_posix()[0].lower()}{mb.OUT.as_posix()[2:]}/2026-11-02.txt)"])
 
 
 class Main(unittest.TestCase):

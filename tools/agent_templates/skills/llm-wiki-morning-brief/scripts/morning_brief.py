@@ -37,6 +37,8 @@ TOKEN = HOME / "kakao_token.json"             # written by --auth, rotated by Ka
 RAW = pathlib.Path.home() / "llm-wiki-raw-layer"
 CLAUDE = pathlib.Path.home() / ".local" / "bin" / "claude.exe"
 SKILLS = pathlib.Path.home() / ".claude" / "skills"
+FOLDERS = (OUT, PAGES)                       # what the call may read besides RAW: never HOME, it holds APP and TOKEN
+SEARCH = "Bash(python -s -B manage.py search:*)"
 PORT = 8765                                   # redirect URI registered in the Kakao app: http://localhost:8765
 SCOPE = "talk_message,talk_calendar"          # send to me; Talk Calendar (in-use consent) asked in the same sign-in
 AUTH_URL = "https://kauth.kakao.com/oauth/authorize"
@@ -110,15 +112,29 @@ def pack(text, width=1):
     return [f"[{TAG} {i}/{len(chunks)}] {c}" for i, c in enumerate(chunks, 1)]
 
 
-def summarize(date):
-    """Run the llm-wiki-morning-brief skill headless; it writes out/<date>.txt."""
-    cmd = [str(CLAUDE), "-p", f"/llm-wiki-morning-brief {date}", "--model", "sonnet", "--effort", "medium",
-           "--permission-mode", "dontAsk", "--allowedTools", "Bash(python:*)", "Read", "Write", "Grep", "Glob",
-           "Skill", "--add-dir", str(DATA), str(SKILLS), "--output-format", "json",
+def edit(path):
+    """The rule that lets Write and Edit change this one file: //c/... is an absolute path."""
+    drive, rest = path.as_posix().split(":", 1)
+    return f"Edit(//{drive.lower()}{rest})"
+
+
+def allowed(date):
+    """The call's allow rules: each command as SKILL.md types it (tests/tools/test_skills.py compares them), the file
+    it writes. No rule for Read, Grep and Glob: they work in the working folder and FOLDERS only, and a bare one would
+    open every file."""
+    return [SEARCH, f"Bash(python -s -B {SKILLS.as_posix()}/llm-wiki-morning-brief/scripts/morning_brief.py "
+                    f"--date {date} --print)", edit(OUT / f"{date}.txt"), "Skill(llm-wiki-morning-brief *)"]
+
+
+def claude(prompt, rules, folders, timeout):
+    """One headless Claude call in the raw-layer repository -> its outcome for run.log. Also used by schedule-refresh's
+    schedule_refresh.py. The messages it reads are other people's text: dontAsk denies whatever `rules` do not name."""
+    cmd = [str(CLAUDE), "-p", prompt, "--model", "sonnet", "--effort", "medium", "--permission-mode", "dontAsk",
+           "--allowedTools", *rules, "--add-dir", *map(str, folders), "--output-format", "json",
            "--no-session-persistence"]  # a saved transcript would come back as a claudecode source
     try:
-        p = subprocess.run(cmd, cwd=RAW, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=900)
+        p = subprocess.run(cmd, cwd=RAW, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"claude": "timeout"}
     try:
@@ -126,7 +142,12 @@ def summarize(date):
     except ValueError:
         return {"claude": "bad_output", "claude_exit": p.returncode, "stderr": p.stderr[-300:]}
     return {"claude": "error" if j.get("is_error") else "ok", "cost_usd": j.get("total_cost_usd"),
-            "claude_result": (j.get("result") or "")[:300]}
+            "denied": len(j.get("permission_denials") or []), "claude_result": (j.get("result") or "")[:2000]}
+
+
+def summarize(date):
+    """Run the llm-wiki-morning-brief skill headless; it writes out/<date>.txt."""
+    return claude(f"/llm-wiki-morning-brief {date}", allowed(date), FOLDERS, 900)
 
 
 def kakao(url, fields, token=None, method="POST"):

@@ -62,10 +62,12 @@ def values(found, home=None):
     """The template variables: absolute paths, so the files work from any folder."""
     from config import settings  # noqa: PLC0415
     posix = PROJECT.as_posix()
+    skills = Path(home or Path.home()) / ".claude" / "skills"
     run = f'python -s -B "{posix}/manage.py"'
     return {"PROJECT": str(PROJECT), "APPS": ", ".join(found), "RUN": run,
             "BOOT": f'python -s -B "{posix}/tools/bootstrap.py"', "DOC": f"{posix}/", "WHERE": "from any folder",
-            "DATA": str(settings.DATA_PARENT), "SKILLS": str(Path(home or Path.home()) / ".claude" / "skills")}
+            "DATA": str(settings.DATA_PARENT), "SKILLS": str(skills),
+            "SKILLS_POSIX": skills.as_posix()}     # for a Bash command: the shell eats a backslash
 
 
 def render(name, vals, _depth=0):
