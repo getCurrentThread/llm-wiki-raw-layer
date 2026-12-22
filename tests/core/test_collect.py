@@ -197,6 +197,12 @@ class Export(Project):
                     self.assertNotIn(secret, body)
                 self.assertIn("nothing here", body)
 
+    def test_a_name_after_an_equals_sign_is_the_whole_label(self):
+        for parts, labels in ((["dev"], ["Dev", "dev ops", "old dev"]), (["=DEV"], ["Dev"]), (["=dev", "ops"], ["Dev", "dev ops"]),
+                              (["=de"], []), ([], [])):
+            with self.subTest(parts=parts):
+                self.assertEqual([x for x in ("Dev", "dev ops", "old dev", "=x") if W.named(x, parts)], labels)
+
     def test_an_exclude_wins_over_an_include(self):
         """collect sends data out: only what include names and exclude does not leaves."""
         mail = {"a": ("Hi / Bot", [("k1", ts(2026, 9, 1), "x", False)]), "b": ("Hi / ann", [("k2", ts(2026, 9, 2), "y", False)])}

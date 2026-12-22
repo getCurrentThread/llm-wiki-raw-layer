@@ -76,8 +76,8 @@ class App(NamedTuple):
 
     archive: a prefix p, the app reads an archive folder its own fetch step keeps: the source key `<p>_archive` goes
     before source_keys, and unless origins.py has resolve(), it is the one input (attribute `<p>_archive`).
-    wiki: (config key prefix or None, layout "chat" | "mail" | "page"), the index can be exported to the wiki vault
-    (`manage.py collect`, rawlayer/collect.py); a prefix adds its <prefix>_wiki_* keys to options.
+    wiki: (config key prefix, layout "chat" | "mail" | "page"), the index can be exported to the wiki vault
+    (`manage.py collect`, rawlayer/collect.py); the prefix adds its <prefix>_wiki_* keys to options.
     schedule: {"task", "start", "every_hours", "limit_hours", "description"} (rawlayer/schedule.py).
     setup_defaults(cfg, note): fills the machine's own defaults into the config setup is about to write; only key
     names reach note. setup_provision(cfg, note, restart_client, scan, root) -> attention strings: what only the app

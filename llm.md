@@ -846,12 +846,11 @@ the owner's account with limited rights, never as SYSTEM; it never runs `collect
 `state.json` marks the run's files `done`, and a page under `wiki\sources\` names each in its frontmatter `sources`.
 
 **13.4 Config.** Set `python -s -B tools/bootstrap.py config set <app> <p>_wiki_project '<DATA_PARENT>\second-brain'`, where
-`<p>` is `dc`, `gm`, `mm`, `nt` or `cc`, the prefix of the app's `wiki` in `config/apps.py`. The optional keys
+`<p>` is `dc`, `gm`, `mm`, `nt`, `kk` or `cc`, the prefix of the app's `wiki` in `config/apps.py`. The optional keys
 `<p>_wiki_include`, `<p>_wiki_exclude` and `<p>_wiki_since` narrow what is written (`rawlayer/collect.py`, docstring); the two
-lists are JSON lists, and non-ASCII substrings go in as a JSON object on stdin: `config set <app> -`.
-
-kakaotalk's declaration has a layout (chat) but no prefix, so it has no wiki keys. Give its settings on the command line instead, with `--project`,
-`--include` and `--exclude` (repeat each for each substring) and `--since`; these flags also override any app's keys.
+lists are JSON lists of substrings, or of whole names after a `=`, and non-ASCII ones go in as a JSON object on stdin:
+`config set <app> -`. kakaotalk's keys (`kk_wiki_*`) the owner writes by hand (6.5). `--project`, `--include`,
+`--exclude` and `--since` replace the keys for one run.
 
 Gate: exit 0.
 
@@ -874,8 +873,7 @@ run, and `--app <app>`: the `llm-wiki-ingest` skill's `SKILL.md` and the runner'
 
 **13.8 Daily export (optional, the owner's choice).** This may only be a task under the owner's account, with no
 elevation and never as SYSTEM: `manage.py collect` refuses as LocalSystem (exit 2). Its actions run one after another.
-List only the apps whose `<p>_wiki_project` is set: the others exit 2. kakaotalk's action carries its flags in
-`-Argument` (13.4).
+List only the apps whose `<p>_wiki_project` is set: the others exit 2.
 ```powershell
 $acts = 'claudecode','discord','gmail','mattermost','notion' | ForEach-Object {
   New-ScheduledTaskAction -Execute '<PY>' -Argument "-s -B manage.py collect $_" -WorkingDirectory '<PROJECT>' }

@@ -37,9 +37,9 @@ def main(argv=None):
     ap.add_argument("app")
     ap.add_argument("--config", help="the app's config (default <DATA_PARENT>/raw/<app>/config.json)")
     ap.add_argument("--project", help="the wiki vault root, instead of the config's <p>_wiki_project")
-    ap.add_argument("--include", action="append", help="a label substring to keep (repeat), instead of <p>_wiki_include")
+    ap.add_argument("--include", action="append", help='a label substring to keep, or "=" and the whole label (repeat), instead of <p>_wiki_include')
     ap.add_argument("--exclude", action="append",
-                    help="a label substring to leave out (repeat), instead of <p>_wiki_exclude; it wins over --include")
+                    help='the same to leave out (repeat), instead of <p>_wiki_exclude; it wins over --include')
     ap.add_argument("--since", help="the first month, YYYY-MM, instead of <p>_wiki_since")
     ap.add_argument("--dry-run", action="store_true", help="count what would be written, write nothing")
     ap.add_argument("--prune", action="store_true",
@@ -59,7 +59,7 @@ def main(argv=None):
         data_root = s.load_data_root(config)
         cfg = fsio.read_json(config)
         project, include, exclude, since = C.settings(cfg, prefix, a.project, a.include, a.exclude, a.since)
-        root = C.target(project, paths.DATA_PARENT, f"{prefix}_wiki_project" if prefix else "--project")
+        root = C.target(project, paths.DATA_PARENT, f"{prefix}_wiki_project")
         con, _meta, fresh = s.open_search(data_root, search)
         try:
             if note := s.stale_note(search, fresh):

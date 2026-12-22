@@ -81,7 +81,7 @@ APPS = {app.label: app for app in (
     # casefolded; [] = none)
     App("kakaotalk", source_keys=("backup_decrypted", "kakao_user_dir", "keystore"),
         options=(Option("kk_images_include", [], identifiers),),
-        wiki=(None, "chat"),        # `manage.py collect`: a chat layout, no config keys (settings: the command line)
+        wiki=("kk", "chat"),        # `manage.py collect kakaotalk`, only when the owner asks
         schedule={"task": r"\llm-wiki\kakaotalk-capture", "start": "01:14", "every_hours": 3, "limit_hours": 2,
                   "description": "llm-wiki-raw-layer kakaotalk: capture the KakaoTalk inputs into the raw ledger every "
                                  "3 h, then update the search index"},

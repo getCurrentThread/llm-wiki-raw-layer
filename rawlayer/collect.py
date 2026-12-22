@@ -18,11 +18,10 @@ first, fill a file up to PACK characters, and <YYYY-MM> is the file's first mont
 (and is ingested again) as months close, until it is full; a file before it changes only when its records do. A chat
 or mail record without a date has no month: it is counted as undated and never written.
 
-The config's <p>_wiki_include and <p>_wiki_exclude (substrings of the container label, casefolded; an empty include
-keeps all, an exclude wins) and <p>_wiki_since (YYYY-MM: a chat or mail file stays when its newest month is not
+The config's <p>_wiki_include and <p>_wiki_exclude (substrings of the container label, or "=" and the whole label,
+casefolded; an empty include keeps all, an exclude wins) and <p>_wiki_since (YYYY-MM: a chat or mail file stays when its newest month is not
 before it, a page by its newest unit) narrow what is written; <p> is the prefix of its wiki. --project,
---include, --exclude and --since replace them, and are the only way to give the settings of an app whose prefix is
-None.
+--include, --exclude and --since replace them.
 
 Every run renders everything and rewrites only the files whose bytes changed (tmp + replace), so the ingest's
 SHA-256 state stays valid. The command owns <project>/raw/sources/<app>/: a file there that the run did not
@@ -112,22 +111,20 @@ def _since(value):
 def options(wiki):
     """The config keys an app's wiki = (prefix, layout) adds to its options (the registry calls this when it
     loads the app): the project root ('' = off), the label substrings to keep and to leave out, and the first month;
-    none when the prefix is None. RegistryError for a declaration of another shape."""
+    RegistryError for a declaration of another shape."""
     if not (isinstance(wiki, tuple) and len(wiki) == 2 and wiki[1] in LAYOUTS and
-            (wiki[0] is None or isinstance(wiki[0], str) and _PREFIX.fullmatch(wiki[0]))):
-        raise RegistryError("wiki must be (config key prefix or None, one of chat, mail, page)")
+            isinstance(wiki[0], str) and _PREFIX.fullmatch(wiki[0])):
+        raise RegistryError("wiki must be (config key prefix, one of chat, mail, page)")
     prefix = wiki[0]
-    if prefix is None:
-        return ()
     return (Option(f"{prefix}_wiki_project", "", _project), Option(f"{prefix}_wiki_include", [], identifiers),
             Option(f"{prefix}_wiki_exclude", [], identifiers), Option(f"{prefix}_wiki_since", "", _since))
 
 
 def settings(cfg, prefix, project=None, include=None, exclude=None, since=None):
     """(project, include, exclude, since): each from the command line when given, else from the config's
-    <prefix>_wiki_* keys (none for an app without a prefix)."""
+    <prefix>_wiki_* keys."""
     def get(key, default):
-        return cfg.get(f"{prefix}_wiki_{key}", default) if prefix else default
+        return cfg.get(f"{prefix}_wiki_{key}", default)
     try:
         return (_project(get("project", "") if project is None else project),
                 identifiers(get("include", []) if include is None else include),
@@ -156,6 +153,12 @@ def target(project, data_parent, key="<p>_wiki_project"):
     return p
 
 
+def named(label, parts):
+    """True when one of parts names the label (casefolded): "=x" is the whole label x, any other a substring of it."""
+    label = label.casefold()
+    return any(p[1:] == label if p.startswith("=") else p in label for p in map(str.casefold, parts))
+
+
 def plan(kind, items, tz, include, since, now_month, exclude=()):
     """({relative path: [(container, label, units)]}, records held in open months, records filtered out, chat or mail
     records without a date: never written)."""
@@ -163,9 +166,7 @@ def plan(kind, items, tz, include, since, now_month, exclude=()):
     for c, label, units in items:
         if not units:
             continue
-        folded = label.casefold()
-        keep = (not include or any(s.casefold() in folded for s in include)) and \
-            not any(s.casefold() in folded for s in exclude)
+        keep = (not include or named(label, include)) and not named(label, exclude)
         if kind == "page":
             parts = {core.fmt_ts(max(u[1] for u in units), tz, "%Y-%m"): units}
         else:
