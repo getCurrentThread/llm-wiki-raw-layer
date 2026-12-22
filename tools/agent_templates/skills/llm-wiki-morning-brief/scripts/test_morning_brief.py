@@ -82,6 +82,7 @@ class Call(unittest.TestCase):
             for d in [*folders, run.call_args[1]["cwd"]]:
                 self.assertFalse(secret.is_relative_to(d), d)
         self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "dontAsk")
+        self.assertEqual(run.call_args[1]["env"][mb.INSIDE], "1")
         self.assertEqual([r for r in rules if r.startswith("Edit(")],
                          [f"Edit(//{mb.OUT.as_posix()[0].lower()}{mb.OUT.as_posix()[2:]}/2026-11-02.txt)"])
 
@@ -123,6 +124,11 @@ class Main(unittest.TestCase):
         rc, log = self.go()
         self.assertEqual((rc, log["status"], log["missing"]), (2, "no_sources", str(self.out / "sources.md")))
         self.assertEqual((self.asked, self.sent), ([], []))
+
+    def test_the_call_does_not_start_another_call(self):
+        (self.out / "sources.md").write_text("x", encoding="utf-8")
+        with mock.patch.dict(mb.os.environ, {mb.INSIDE: "1"}):
+            self.assertEqual((self.go()[1]["status"], self.asked, self.sent), ("no_brief", [], []))
 
     def test_one_send_per_date(self):
         (self.out / "sources.md").write_text("x", encoding="utf-8")

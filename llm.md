@@ -866,8 +866,9 @@ owner deletes the files by hand.
 **13.10 The owner's tasks.** Four tasks under `\llm-wiki\` run the wiki layer as the owner, only while the owner is signed
 in, with no elevation. `hub-sync` and `wiki-ingest` start a skill's script; `morning-brief` and
 `schedule-refresh` start `<DATA_PARENT>\jobs\<task>\run.cmd`, the owner's file, which runs `morning_brief.py` or
-`schedule_refresh.py` of the installed skill (`<PY> -s -B <script>`) and appends the output to `run.log` beside it. Install
-the skills and put the private files in place first (section 11). `-Force` replaces a task of the same name.
+`schedule_refresh.py` of the installed skill (`<PY> -s -B <script>`), appends the output to `run.log` beside it and ends
+with the script's exit code (`set rc=%errorlevel%` right after it, `exit /b %rc%` last): without that a refusal shows as
+0. Install the skills and put the private files in place first (section 11). `-Force` replaces a task of the same name.
 ```powershell
 $s = '<HOME>\.claude\skills\llm-wiki-ingest\scripts'; $jobs = '<DATA_PARENT>\jobs'
 $pyw = Join-Path (Split-Path '<PY>') 'pythonw.exe'

@@ -162,7 +162,7 @@ def lint(project):
         why = frontmatter_error(raw)
         if why:
             findings.append({"type": "bad-frontmatter", "severity": "warning", "page": key, "detail": why})
-        for s in page_sources(raw):
+        for s in () if why else page_sources(raw):      # a line YAML cannot read gives cut-off names
             if not (any((r / s).is_file() for r in roots) or norm(s) in resolve):
                 findings.append({"type": "missing-source", "severity": "info", "page": key,
                                  "detail": f"source {s} not found"})

@@ -81,6 +81,8 @@ class LintStructuralTest(unittest.TestCase):
             p.parent.mkdir(parents=True)
             p.write_text("x", encoding="utf-8")
         self.assertEqual(self.sources(vault), [gone])
+        write(vault, "sources/bad.md", '---\ntype: source\ntitle: a\nsources: ["a/x [y", "z "] w.md"]\n---\n')   # bad-frontmatter says it
+        self.assertEqual(self.sources(vault), [gone])
         with mock.patch.object(L, "DATA", self.root):         # a project vault: its sources are all in dev-brain
             self.assertNotIn(moved, self.sources(self.root / "repo" / ".dev-brain"))
 

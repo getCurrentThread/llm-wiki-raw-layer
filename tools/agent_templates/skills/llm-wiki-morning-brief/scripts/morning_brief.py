@@ -48,6 +48,7 @@ LINK = "http://localhost"                     # the text template requires a lin
 # shortcut: Kakao documents 200 characters; 1000 was accepted and shown whole, unfolded, on 2026-11-02 - back to
 # 200 if sends start failing or arrive cut
 LIMIT = 1000
+INSIDE = "LLM_WIKI_UNATTENDED_CALL"           # set for the headless call: it must not start another one
 TAG = "아침 브리핑"                            # schedule-refresh skips self-chat messages starting "[아침 브리핑"
 FAIL_TEXT = f"[{TAG}] 요약 실패, morning-brief run.log 확인"
 
@@ -133,8 +134,8 @@ def claude(prompt, rules, folders, timeout):
            "--allowedTools", *rules, "--add-dir", *map(str, folders), "--output-format", "json",
            "--no-session-persistence"]  # a saved transcript would come back as a claudecode source
     try:
-        p = subprocess.run(cmd, cwd=RAW, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout)
+        p = subprocess.run(cmd, cwd=RAW, env={**os.environ, INSIDE: "1"}, stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"claude": "timeout"}
     try:
@@ -284,6 +285,8 @@ def main(argv=None):
         return done(status="already_sent")
     OUT.mkdir(parents=True, exist_ok=True)
     if not out.exists():
+        if INSIDE in os.environ:                          # the call's own --print: it has not written the brief
+            return done(2, status="no_brief")
         if not SOURCES.is_file():
             return done(2, status="no_sources", missing=str(SOURCES))
         log.update(summarize(a.date))
