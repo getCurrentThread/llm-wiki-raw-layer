@@ -933,15 +933,15 @@ def short_cap(con, app, q):
     cancel out there, which leaves the sum of the phrases' idf."""
     fts, rows = app["table"] + "_fts", con.execute(f"SELECT coalesce(max(id), 0) FROM {app['table']}").fetchone()[0]
     held = [con.execute(f"SELECT count(*) FROM {fts} WHERE {fts} MATCH ?", (phrase,)).fetchone()[0]
-            for phrase in q.fts.split(" AND ")]
+            for phrase in re.findall(r'"[^"]+"\*?', q.fts) if tx.BRIDGED not in phrase]    # bm25 counts it without its NOT
     return -sum(max(math.log((rows - n + 0.5) / (n + 0.5)), 1e-6) for n in held)
 
 
 def ranked(con, app, q, flt, n, sort="rank", terms=()):
     """The ids of the best n rows matching q (by how many of terms, a Query each, a row matches; then rank, then
-    recency; or by date). Matches whose text still needs a check (a literal, two-character or excluded term) are sorted
-    first and checked in that order until n pass: the check reads a row's whole text, so checking every match before
-    the sort costs seconds on long texts."""
+    recency; or by date). Matches whose text still needs a check (a literal term) are sorted first and checked in
+    that order until n pass: the check reads a row's whole text, so checking every match before the sort costs seconds
+    on long texts."""
     cols, fts, op = app["sort_cols"], app["table"] + "_fts", []
     if sort != "rank":
         order = ", ".join(f"t.{c}" + (" DESC" if sort == "newest" else "") for c in cols)

@@ -63,7 +63,7 @@ it (prefix terms included). Terms with shorter runs are exact whatever the docum
 literal terms are unaffected (a cut token is still a necessary condition, and rs_contains decides).
 The Windows command line (32767 characters) cannot carry such a query anyway.
 
-HOW THE INDEX AGREES WITH THE TRUTH (tokenizer "ngram-3")
+HOW THE INDEX AGREES WITH THE TRUTH (tokenizer "ngram-4")
 ---------------------------------------------------------
 Document tokens (ng_tokens), for the maximal N/L runs of norm(text) in order:
   * an L run -> one token, the run itself;
@@ -74,17 +74,20 @@ Document tokens (ng_tokens), for the maximal N/L runs of norm(text) in order:
     first after it ("회의실 예약" -> "회의 의실 실예 예약", the tokens of "회의실예약"): the stream is that of
     sq(norm(m)), where the two runs are one;
   * else SEP (U+E000, a private-use character the 'ascii' tokenizer treats as a token character) between
-    two runs that dropped (D) characters separated, so runs that were apart never line up as a
-    phrase: "가나, 나다" -> "가나 ⟨S⟩ 나다", which the query "가나다" (phrase "가나 나다") does not
+    two runs, one of them an N run, that dropped (D) characters separated, so runs that were apart never line up as
+    a phrase: "가나, 나다" -> "가나 ⟨S⟩ 나다", which the query "가나다" (phrase "가나 나다") does not
     match -- ngram-1 emitted "가나 나다" and returned it. A bridged "가나 나다" -> "가나 나나 나다" does not
-    match "가나다" either (sq gives "가나나다").
+    match "가나다" either (sq gives "가나나다"). Two L runs need no SEP: no exact term has two of them side by side.
+    (With one, SEP was 46% of the token positions of the claudecode index, and every "AES-256" read them all.)
+A row (ng_text) then gets the bigrams it holds only as a bridge, each with a U+E001 at its end:
+"회 의" -> "회의 회의⟨B⟩", "회 의, 회의" -> no such token.
 A non-literal term is tokenised by the very same rule and issued as one phrase; edge runs of the
 term simply get no HEAD/TAIL token, which is what makes their outer side "open". Head/tail tokens
 fix the ngram-1 miss where "10월" emitted the lone token "월" while "10월에" held only "월에".
-The phrase is exact: no literal check is needed for these terms -- except a pair term, whose phrase also
-matches the bridged "회 의": its rows are verified with rs_contains() as well (per OR group when the query
-has OR, see Query.alt). A stem that the search's normalization made is exempt (build_fts_query's `made`: every
-positive term with that text, a typed one too); an excluded pair term never is.
+The phrase is exact: no literal check is needed for these terms. A pair term's phrase also matches the bridged
+"회 의", so it is issued as ("회의" NOT "회의⟨B⟩"); quoted it has the same truth and goes the same way. A stem that the
+search's normalization made is exempt (build_fts_query's `made`: every positive term with that text, a typed one
+too); an excluded pair term never is.
 
 A literal term is checked with rs_contains() (see register_functions()) and, when possible,
 narrowed through the index by a phrase that is a necessary condition: the term tokenised the same
@@ -109,12 +112,13 @@ from typing import NamedTuple
 # Bump TOKENIZER_VERSION when tokenization changes (an index built by another version must be
 # rebuilt, never queried). The index code stamps it into its meta table, next to each app's own
 # schema_version, and the search code refuses an index whose stamps differ.
-TOKENIZER_VERSION = "ngram-3"
+TOKENIZER_VERSION = "ngram-4"
 FTS_TOKENIZE = "ascii"
 
 # Separator token between runs that dropped characters kept apart. A private-use character: never
 # produced by the N/L classes, never part of any other token, a token character for 'ascii'.
 SEP = chr(0xE000)
+BRIDGED = chr(0xE001)       # ends the token of a bigram that a row holds only across a space
 
 # Name of the SQL function register_functions() installs: rs_contains(text, needle) -> 0/1.
 CONTAINS_FN = "rs_contains"
@@ -161,12 +165,13 @@ def _kind(ch: str):
     return None
 
 
-def ng_tokens(text: str) -> list:
-    """Tokens for the n-gram index (CJK bigrams + head/tail, Latin runs, SEP between gaps), one pass over norm(text)."""
+def ng_tokens(text: str, row: bool = False) -> list:
+    """Tokens for the n-gram index (CJK bigrams + head/tail, Latin runs, SEP between gaps), one pass over norm(text);
+    row: with the BRIDGED tokens a row of the index ends with."""
     if not text:
         return []
     s = norm(text)
-    toks = []
+    toks, bridges, plain = [], set(), set()
     app, ext = toks.append, toks.extend
     prev_n = None           # the previous run when it is an N run
     end = None              # where the previous run stopped; None before the first
@@ -175,28 +180,32 @@ def ng_tokens(text: str) -> list:
         if m.lastindex == 1:
             run = m.group(1)
             if end is not None:
-                if start != end:        # BRIDGED (one space between two N runs) or APART
-                    app(prev_n[-1] + run[0] if prev_n is not None and start == end + 1 and s[end] == " " else SEP)
+                if prev_n is not None and start == end + 1 and s[end] == " ":
+                    app(prev_n[-1] + run[0])
+                    bridges.add(toks[-1])
+                elif start != end:
+                    app(SEP)
                 elif prev_n is None:
                     app(run[0])         # HEAD: a Latin/digit run touches this run on the left
             if len(run) > 1:
-                ext(map(_concat, run, run[1:]))
+                bigrams = list(map(_concat, run, run[1:]))
+                ext(bigrams)
+                plain.update(bigrams)
             prev_n = run
         else:
-            if end is not None:
-                if start != end:
-                    app(SEP)
-                elif prev_n is not None:
-                    app(prev_n[-1])     # TAIL of the N run this Latin/digit run touches
+            if prev_n is not None:      # SEP, or the TAIL of the N run this Latin/digit run touches
+                app(SEP if start != end else prev_n[-1])
             app(m.group(2))
             prev_n = None
         end = stop
+    if row:
+        toks += [b + BRIDGED for b in sorted(bridges - plain)]
     return toks
 
 
 def ng_text(text: str) -> str:
     """The string stored in the `ng` shadow column."""
-    return " ".join(ng_tokens(text))
+    return " ".join(ng_tokens(text, row=True))
 
 
 def is_weak_term(term: str) -> bool:
@@ -300,7 +309,7 @@ class Query(NamedTuple):
     marks        A Mark per positive term, for snippets.
     exclude_fts  FTS5 expression for excluded non-literal terms; a hit's rowid must not be in
                  (SELECT rowid FROM <fts> WHERE <fts> MATCH exclude_fts). Empty when none.
-    alt          With OR and a term to check (literal or pair): one (FTS5 expression or "", [needles]) per OR
+    alt          With OR and a literal term: one (FTS5 expression or "", [needles]) per OR
                  group; a hit must match some group's expression and contain all of its needles. Empty otherwise
                  (the needles of an OR-free query are in verify and weak).
     """
@@ -350,7 +359,9 @@ def build_fts_query(query: str, made=None) -> Query:
             text = text[:-1]
         t = norm(text)
         toks = ng_tokens(t)
-        literal = is_phrase or _loses_characters(text) or is_weak_term(text)
+        # an excluded term is never bridged: excluding "송 금" as well would hide rows the typed query shows
+        pair = len(t) == 2 and all(_kind(c) == "N" for c in t) and (is_phrase or op == "NOT" or text not in made)
+        literal = not pair and (is_phrase or _loses_characters(text) or is_weak_term(text))
         if not literal and any(len(tok) > MAX_TERM_RUN for tok in toks):     # an L run is one token
             raise QueryError(f"a Latin/digit run longer than {MAX_TERM_RUN} characters cannot be matched "
                              f"exactly (SQLite FTS5 cuts longer tokens) -- search for a shorter part of it")
@@ -358,8 +369,6 @@ def build_fts_query(query: str, made=None) -> Query:
             groups.append(([], [], []))
         exact, narrow, needles = groups[-1]
         prefix = prefix and t[-1] in _LATIN
-        # an excluded term is never bridged: excluding "송 금" as well would hide rows the typed query shows
-        pair = not literal and len(t) == 2 and all(_kind(c) == "N" for c in t) and (op == "NOT" or text not in made)
         if op != "NOT":
             number = numbers.setdefault((is_phrase, prefix, made.get(text, text)), len(numbers))
             folded = unicodedata.normalize("NFC", text).casefold()
@@ -377,16 +386,8 @@ def build_fts_query(query: str, made=None) -> Query:
             if ph and ph not in narrow:
                 narrow.append(ph)
             continue
-        ph = _phrase(toks, prefix)
-        if op == "NOT":
-            if pair:
-                exclude.append(t)       # the phrase would also exclude the bridged "회 의"
-            else:
-                exclude_phrases.append(ph)
-            continue
-        exact.append(ph)
-        if pair:
-            needles.append(t)
+        ph = f'("{t}" NOT "{t}{BRIDGED}")' if pair else _phrase(toks, prefix)
+        (exclude_phrases if op == "NOT" else exact).append(ph)
     alt = tuple((" AND ".join(exact + narrow), needles) for exact, narrow, needles in groups)
     if len(alt) == 1:
         (fts, needles), = alt
@@ -462,8 +463,8 @@ TITLE_WEIGHT = 3.0
 
 
 def title_ng(title: str, ng: str) -> str:
-    """The `tng` value of a row: ng_text(title) if its tokens are one contiguous run of `ng`, else ''."""
-    t = ng_text(title)
+    """The `tng` value of a row: the title's ng_tokens() if they are one contiguous run of `ng`, else ''."""
+    t = " ".join(ng_tokens(title))
     return t if t and f" {t} " in f" {ng} " else ""
 
 

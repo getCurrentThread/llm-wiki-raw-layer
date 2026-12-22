@@ -855,7 +855,7 @@ class TestQueries(unittest.TestCase):
     """The core's queries on generated toy corpora, compared with what the documented rule says they return."""
     WORDS = ("배포", "배포가", "회의록", "서버", "장애", "회", "a", "api", "보냈다", "보내", "잡담", "x")
     QUERIES = ("배포", "배포가", "회의록 서버", "회", "서버 회", "api", "보냈다", "서버 -장애", '"배포 서버"', "장애 OR 잡담",
-               '"배포 서버" OR api', "회 OR 잡담 서버", "x a", "-x", "회의록*", "배포 -서버", "회의록 -잡담 -a")
+               '"배포 서버" OR api', "회 OR 잡담 서버", '"회의록"', '"api"', '"보냈다"', "서버 -회", '장애 -"api"', "x a", "-x", "회의록*", "배포 -서버", "회의록 -잡담 -a")
     TS = (0, -1, -86_400_000, 999, 1000, T.T0, T.T0, T.T0 + 1, T.T0 + 3_600_000, 10 ** 15, 2 ** 62, -2 ** 62)
     TZ = ("+09:00", "UTC", "-09:30", "+14:00")
     CASES = 120
@@ -907,7 +907,7 @@ class TestQueries(unittest.TestCase):
             totals = {s.hits(con, APP, args("--limit", str(n), "--sort", sort), q, flt, tz, exact)["total"]
                       for n in (1, 99) for sort in ("rank", "newest", "oldest")}
             self.assertEqual(totals, {matched})
-        h.forall(check, self.CASES)
+        h.forall(check, 2 * self.CASES)
         self.assertTrue(all(seen[k] > 5 for k in ("verify", "weak", "alt", "exclude")), seen)
 
     def test_cap_short_leaves_the_order_of_short_rows_to_their_dates(self):
@@ -922,6 +922,9 @@ class TestQueries(unittest.TestCase):
         self.assertEqual((ranks(APP, "회의"), ranks(capped, "회의")), (["0", "1", "2", "3"], ["2", "1", "0", "3"]))
         self.assertEqual((ranks(APP, "회의 자료"), ranks(capped, "회의 자료")), (["1", "2"], ["2", "1"]))
         self.assertEqual(ranks(capped, "회의 OR 없는말"), ranks(APP, "회의 OR 없는말"))
+        apart = self.corpus([rec(f"toy:{i}", 1, v=t, ts=T.T0 + i) for i, t in enumerate(texts + ["사회 의견 여기"] * 20)])
+        self.assertEqual([r["key"][4:] for r in s.hits(apart, capped, a, s.compile_query("회의")[0], flt, 0)["rows"]],
+                         ["2", "1", "0", "3"])                      # rows of "회 의" do not lift the cap
         self.assertEqual(s.hits(self.corpus([]), capped, a, s.compile_query("회의")[0], flt, 0)["total"], 0)
 
     def test_a_relaxed_ranking_counts_the_typed_terms(self):

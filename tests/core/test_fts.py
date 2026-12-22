@@ -10,6 +10,7 @@ import string
 import time
 import unicodedata
 import unittest
+from unittest import mock
 
 from rawlayer.core import search as core
 from rawlayer.search import fts, normalize
@@ -38,6 +39,24 @@ def run_query(con, q, order=""):
 
 
 class QueryRegressions(unittest.TestCase):
+    def test_a_title_with_a_space_keeps_its_weight(self):
+        """A title whose words a space separates is found in its text and ranks before a text that only mentions it."""
+        con = make_db(["회의실 예약 안내입니다", "회의실 예약\n본문입니다"], ["", "회의실 예약"])
+        self.addCleanup(con.close)
+        self.assertEqual(run_query(con, build_fts_query("회의실 예약"), "ORDER BY docs_fts.rank"), [2, 1])
+        self.assertEqual([r[0] != "" for r in con.execute("SELECT tng FROM docs ORDER BY id")], [False, True])
+
+    def test_a_two_character_term_reads_no_text(self):
+        """The index alone tells "회의" from "회 의": beside AND, OR and an exclusion, quoted or not, no row's text is
+        read, which on long texts cost most of a search."""
+        with mock.patch.multiple(fts, contains=lambda *_: 1 / 0, contains_syllables=lambda *_: 1 / 0):
+            con = make_db(["정기 회의", "사회 의견", "사회 의견 뒤 회의", "서버", "회,의 서버"], ["회의", "회 의", "", "", ""])
+        self.addCleanup(con.close)
+        for query, want in (("회의", [1, 3]), ('"회의"', [1, 3]), ("회의 사회", [3]), ("회의 OR 서버", [1, 3, 4, 5]), ("서버 OR 사회 -회의", [2, 4, 5]),
+                            ("의견 -회의", [2]), ("사회의견", [2, 3])):
+            with self.subTest(query=query):
+                self.assertEqual(run_query(con, build_fts_query(query), "ORDER BY t.id"), want)
+
     def test_title_triggers_keep_the_index_consistent(self):
         con = make_db(["회의 안건", "잡담"], ["회의 안건", "잡담"])
         self.addCleanup(con.close)
@@ -263,7 +282,7 @@ class PropertyTest(unittest.TestCase):
                     seen["nonempty"] += bool(want)
                     seen["scan"] += not q.fts
                     seen["pair"] += any(t_is_pair(t, quoted) for _, t, quoted in terms)
-                    seen["pair_or"] += bool(q.alt)
+                    seen["pair_or"] += any(op == "OR" for _, op, *_ in items) and any(t_is_pair(t, qd) for _, t, qd in terms)
                     seen["bridge"] += any(not t_is_literal(t, qd) and not t_is_pair(t, qd) and split(t) for _, t, qd in terms)
                     seen["pair_split"] += any(t_is_pair(t, qd) and split(t) for _, t, qd in terms)
                     seen["neg_pair"] += any(k == "neg" and t_is_pair(t, qd) for k, t, qd in terms)

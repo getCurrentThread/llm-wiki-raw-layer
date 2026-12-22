@@ -18,8 +18,9 @@ cutting a particle or an ending off a term only widens what it finds, and nothin
                Korean character, a lone "-") is dropped, since every row that holds it would be a hit. None when that
                changes nothing (one term, or already all OR-ed) or leaves nothing.
 
-Both return a query whose matches are a superset of the original's, but for the terms relax drops (rewrite's when its new terms are compiled
-as fts.build_fts_query's `bridged`: a two-syllable stem must still span the space its typed term spanned)."""
+Both return a query whose matches are a superset of the original's, but for the terms relax drops (rewrite's when its
+new terms are compiled as fts.build_fts_query's `made`: a two-syllable stem must still span the space its typed term
+spanned)."""
 import itertools
 import math
 
@@ -124,8 +125,8 @@ def typed_terms(query, made):
 
 
 def rewrite(query, expand=True, made=None):
-    """made (a dict) collects the terms written in place of a typed one, {written: typed}: what the compiler takes as
-    bridged."""
+    """made (a dict) collects the terms written in place of a typed one, {written: typed}: what the compiler lets
+    span a space."""
     groups, excluded = _parts(query)
 
     def alts(is_phrase, text, full):
