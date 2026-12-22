@@ -517,8 +517,9 @@ def _fold_map(s: str):
     """(casefold(s), owner) where owner[k] is the index in s of the character that produced folded
     character k ("ß" -> "ss" gives two folded characters owned by one original). Matching uses
     casefold (norm()), so snippets must find what the search found: "STRASSE" for "straße"."""
-    if s.isascii():
-        return s.lower(), range(len(s))
+    folded = s.casefold()
+    if len(folded) == len(s):           # no character folds to nothing, so each one folded to one
+        return folded, range(len(s))
     out, owner = [], []
     for i, c in enumerate(s):
         f = c.casefold()
