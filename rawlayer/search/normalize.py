@@ -113,8 +113,19 @@ def canonical(query):
     return _join([[_show("AND", p, t) for p, t in g] for g in groups], excluded)
 
 
+def typed_terms(query, made):
+    """The positive terms of a rewritten or relaxed query, the forms made of one typed term OR-ed: "송금 보냈 OR 송금
+    보내", made of "송금 보냈다" -> ["송금", "보냈 OR 보내"]."""
+    out = {}
+    for is_phrase, text in itertools.chain(*_parts(query)[0]):
+        shown = _show("AND", is_phrase, text)
+        out.setdefault(shown if is_phrase else made.get(text, text), {})[shown] = None
+    return [" OR ".join(forms) for forms in out.values()]
+
+
 def rewrite(query, expand=True, made=None):
-    """made (a set) collects the terms written in place of a typed one: what the compiler takes as bridged."""
+    """made (a dict) collects the terms written in place of a typed one, {written: typed}: what the compiler takes as
+    bridged."""
     groups, excluded = _parts(query)
 
     def alts(is_phrase, text, full):
@@ -123,7 +134,7 @@ def rewrite(query, expand=True, made=None):
         s = stem(text)
         out = forms(s) if full else [s]
         if made is not None:
-            made.update(a for a in out if a != text)
+            made.update((a, text) for a in out if a != text)
         return out
 
     for full in ((True, False) if expand else (False,)):

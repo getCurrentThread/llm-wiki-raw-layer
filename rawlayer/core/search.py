@@ -856,17 +856,17 @@ def cursor_parts(value, flag, form, n, ints, valid=lambda rest: True, range_text
 
 def compile_query(query, literal=False):
     """(q, exact, normalized, made): the query to run, the query as typed when normalization changed it, the
-    normalized query string, and the terms the rewrite made. The typed query is compiled first, so its errors are
-    the ones reported; a rewrite the compiler refuses is retried without the added alternatives."""
+    normalized query string, and the terms the rewrite made, {term: the typed one}. The typed query is compiled first,
+    so its errors are the ones reported; a rewrite the compiler refuses is retried without the added alternatives."""
     try:
         typed = tx.build_fts_query(query)
     except tx.QueryError as e:
         raise usage(f"bad query: {e}") from None
     if literal:
-        return typed, None, None, ()
+        return typed, None, None, {}
     canonical = normalize.canonical(query)
     for expand in (True, False):
-        made = set()        # the terms the rewrite made keep bridging a space, as the typed ones they came from do
+        made = {}           # the terms the rewrite made keep bridging a space, as the typed ones they came from do
         nq = normalize.rewrite(query, expand, made)
         if nq == canonical:
             break
@@ -874,15 +874,17 @@ def compile_query(query, literal=False):
             return tx.build_fts_query(nq, made), typed, nq, made
         except tx.QueryError:
             continue
-    return typed, None, None, ()
+    return typed, None, None, {}
 
 
-def loosen(query, literal, made=()):
-    """(q, query string) with the terms OR-ed, for a hits search that matched nothing; None when there is none."""
+def loosen(query, literal, made):
+    """(q, query string, [a Query per typed term]) with the terms OR-ed, for a hits search that matched nothing; None
+    when there is none."""
     loose = None if literal else normalize.relax(query)
     if loose:
         try:
-            return tx.build_fts_query(loose, made), loose
+            return (tx.build_fts_query(loose, made), loose,
+                    [tx.build_fts_query(t, made) for t in normalize.typed_terms(loose, made)])
         except tx.QueryError:
             pass
     return None
@@ -923,15 +925,20 @@ def body(app, q, flt, extra_where=(), extra_params=()):
     return f"FROM {frm} WHERE " + (" AND ".join(where) or "1"), [*params, *flt["params"], *extra_params]
 
 
-def ranked(con, app, q, flt, n, sort="rank"):
-    """The ids of the best n rows matching q (rank, then recency; or by date). Matches whose text still needs a
+def ranked(con, app, q, flt, n, sort="rank", terms=()):
+    """The ids of the best n rows matching q (by how many of terms, a Query each, a row matches; then rank, then
+    recency; or by date). Matches whose text still needs a
     check (a literal, two-character or excluded term) are sorted first and checked in that order until n pass: the
     check reads a row's whole text, so checking every match before the sort costs seconds on long texts."""
-    cols, fts = app["sort_cols"], app["table"] + "_fts"
+    cols, fts, op = app["sort_cols"], app["table"] + "_fts", []
     if sort != "rank":
         order = ", ".join(f"t.{c}" + (" DESC" if sort == "newest" else "") for c in cols)
     else:
         order = (f"{fts}.rank, " if q.fts else "") + ", ".join(f"t.{c} DESC" for c in cols)
+        if terms:
+            held = [body(app, term, {"where": [], "params": []}) for term in terms]
+            order = " + ".join(f"(t.id IN (SELECT t.id {sql}))" for sql, _ in held) + " DESC, " + order
+            op = [p for _, ps in held for p in ps]
     if q.fts and (q.verify or q.weak or q.alt or q.exclude):
         inner, ip = body(app, q._replace(verify=[], weak=[], alt=(), exclude=[]), flt)
         _frm, checks, cp = tx.sql_parts(q._replace(fts="", exclude_fts=""), app["query_table"], fts,
@@ -939,9 +946,9 @@ def ranked(con, app, q, flt, n, sort="rank"):
         # LIMIT -1 keeps SQLite from flattening the subquery, CROSS JOIN from reordering it: its order is kept
         sql = (f"SELECT t.id FROM (SELECT t.id AS id {inner} ORDER BY {order} LIMIT -1) o "
                f"CROSS JOIN {app['query_table']} t ON t.id = o.id WHERE {' AND '.join(checks)} LIMIT ?")
-        return [r[0] for r in con.execute(sql, ip + cp + [n])]
+        return [r[0] for r in con.execute(sql, ip + op + cp + [n])]
     sql, params = body(app, q, flt)
-    return [r[0] for r in con.execute(f"SELECT t.id {sql} ORDER BY {order} LIMIT ?", params + [n])]
+    return [r[0] for r in con.execute(f"SELECT t.id {sql} ORDER BY {order} LIMIT ?", params + op + [n])]
 
 
 def rows_by_id(con, app, ids):
@@ -969,14 +976,14 @@ def neighbours(con, app, r, n, hide):
     return [*reversed(before), r, *after]
 
 
-def hits(con, app, a, q, flt, tz, exact=None):
+def hits(con, app, a, q, flt, tz, exact=None, terms=()):
     """The best --limit rows matching q (with --dedup DEDUP_READ times as many, which search() folds and cuts); with
-    exact (the query as typed, whose rows are a subset of q's), the rows matching it come first."""
+    exact (the query as typed, whose rows are a subset of q's), the rows matching it come first; terms: ranked()'s."""
     sql, params = body(app, q, flt)
     total = con.execute(f"SELECT count(*) {sql}", params).fetchone()[0]
     limit = a.limit * DEDUP_READ if a.dedup else a.limit
     if exact is None or a.sort != "rank":
-        ids = ranked(con, app, q, flt, limit, a.sort)
+        ids = ranked(con, app, q, flt, limit, a.sort, terms)
     else:
         first = ranked(con, app, exact, flt, limit)
         seen = set(first)
@@ -1075,7 +1082,7 @@ def search(app, argv):
         flag = "--before" if a.before else "--after"
         cursor = (flag[2:],) + app["cursor"](a.before or a.after, flag)
     q = exact = normalized = None
-    made, relaxed = (), False
+    made, relaxed = {}, False
     if query is not None and not unit:
         q, exact, normalized, made = compile_query(query, a.literal)
     con, meta, fresh = open_search(root, app)
@@ -1104,9 +1111,10 @@ def search(app, argv):
                 res = hits(con, app, a, q, flt, tz, exact)
                 lo = loosen(normalized or query, a.literal, made) if not res["total"] else None
                 if lo:
-                    (q, normalized), relaxed = lo, True
-                    res = hits(con, app, a, q, flt, tz)
-                    note("no row matched every term, so these rows match any of them (relaxed)")
+                    (q, normalized, terms), relaxed = lo, True
+                    res = hits(con, app, a, q, flt, tz, terms=terms)
+                    note("no row matched every term, so these rows match any of them"
+                         + (", the ones with most terms first" if a.sort == "rank" else "") + " (relaxed)")
             else:
                 res = aggregate(con, app, a, q, flt, tz)
         if not res["total"]:

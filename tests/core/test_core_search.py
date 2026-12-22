@@ -883,6 +883,30 @@ class TestQueries(unittest.TestCase):
         h.forall(check, self.CASES)
         self.assertTrue(all(seen[k] > 5 for k in ("verify", "weak", "alt", "exclude")), seen)
 
+    def test_a_relaxed_ranking_counts_the_typed_terms(self):
+        """For all toy corpora and relaxed queries (literal, one-character and excluded terms, verb forms): ranked() with
+        the terms gives the rows it gives without them, by how many of the terms' own matches a row is in, the
+        order of the plain ranking kept among equals."""
+        seen = Counter()
+
+        def check(rnd):
+            con, a = self.random_corpus(rnd), args()
+            flt = s.filters(APP, a, 0)
+            query = " ".join(rnd.sample(("배포가", '"배포 서버"', "회의록", "서버", "장애", "api", "보냈다", "a"), 3)) + rnd.choice(("", " -잡담"))
+            _q, _exact, nq, made = s.compile_query(query)
+            q, _query, terms = s.loosen(nq or query, False, made)
+            plain = s.ranked(con, APP, q, flt, 99)
+            held = [set(s.ranked(con, APP, term, flt, 99)) for term in terms]
+            count = {i: sum(i in h for h in held) for i in plain}
+            want = sorted(plain, key=lambda i: -count[i])
+            for n in (1, 3, 99):
+                self.assertEqual(s.ranked(con, APP, q, flt, n, terms=terms), want[:n], query)
+            self.assertEqual(len(terms), 3)
+            seen["reordered"] += want != plain
+            seen["checked"] += bool(q.alt or q.exclude)
+        h.forall(check, self.CASES)
+        self.assertTrue(seen["reordered"] > 10 and seen["checked"] > 10, seen)
+
     def test_totals_agree(self):
         """For all toy corpora, queries (or none, with a date filter), filters and time zones: the hits total, the
         count total, the sum of the timeline's months plus the undated matches and the sum of the group rows are the
@@ -1152,6 +1176,22 @@ class TestRunCommand(T.ToyCase):
         self.assertEqual(whole, ([("toy:0", 2), ("toy:1", 0), ("toy:4", 0), ("toy:5", 0)], [2, 0, 0, 0]))
         for n in (1, 5, 20, len(notice), len(notice) + 2, 60):
             self.assertEqual(folded(n), whole, n)
+
+    def test_a_relaxed_search_puts_the_rows_with_most_terms_first(self):
+        """When no row holds every term, the rows are ordered by how many of the typed terms they hold (the forms of one
+        verb are one term), then as any search; --sort newest and oldest stay by date, and the total is every row that
+        holds one."""
+        self.index(["장애", "장애 기록 서버 그리고 아주 긴 설명이 이어지는 한 줄입니다", "서버", "보냈다 보내", "장애 보냈 서버 끝", "관계없는 줄"])
+        for argv, tiers in ((("서버 장애 없는말",), ({1, 4}, {0, 2})), (("서버 장애 보냈다 없는말",), ({4}, {1}, {0, 2, 3})),
+                            (('"아주 긴" 서버 없는말',), ({1}, {2, 4})),
+                            (("서버 장애 없는말", "--sort", "newest"), ({4}, {2}, {1}, {0})),
+                            (("서버 장애 없는말", "--sort", "oldest"), ({0}, {1}, {2}, {4}))):
+            env = search(self.fx.config_path, *argv)
+            got = iter(int(r["key"].split(":")[1]) for r in env["rows"])
+            with self.subTest(argv=argv):
+                self.assertEqual((env["relaxed"], env["total"]), (True, sum(map(len, tiers))))
+                self.assertEqual([{next(got) for _ in t} for t in tiers], list(tiers))
+                self.assertEqual(any("most terms first" in n for n in env["notes"]), "--sort" not in argv)
 
     def test_dedup_fills_the_places_it_frees(self):
         """A query's --dedup prints --limit different texts while the matches hold that many, the copies named in the

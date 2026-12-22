@@ -19,7 +19,18 @@ RELAX = [("송금 보냈 -취소", "송금 OR 보냈 -취소"), ("송금", None)
          (N.rewrite("보냈다 건넸다"), "보냈 OR 건넸 OR 건네 OR 보내")]
 
 
+TYPED = [("송금을 보냈다", ["송금", "보냈 OR 보내"]), ("송금을 송금이 송금", ["송금"]), ("말해 회의", ["말하 OR 말해 OR 말했", "회의"]),
+         ('"정기 회의" 회의 회의 -취소', ['"정기 회의"', "회의"])]
+
+
 class Tables(unittest.TestCase):
+    def test_typed_terms(self):
+        """The forms made of one typed term stay together, a repeated term counts once, an exclusion is no term."""
+        for q, want in TYPED:
+            made = {}
+            with self.subTest(q=q):
+                self.assertEqual(N.typed_terms(N.rewrite(q, made=made), made), want)
+
     def test_rewrite_and_relax(self):
         for q, want in REWRITE:
             with self.subTest(rewrite=q):
@@ -53,10 +64,11 @@ class Superset(unittest.TestCase):
             except QueryError:
                 continue
             for expand in (True, False):
-                made = set()
+                made = {}
                 nq = N.rewrite(q, expand, made)
                 with self.subTest(q=q, nq=nq):
-                    self.assertLessEqual(made, {t for _op, _p, t in _split_terms(nq)})
+                    self.assertLessEqual(set(made), {t for _op, _p, t in _split_terms(nq)})
+                    self.assertLessEqual(set(made.values()), {t for _op, _p, t in _split_terms(q)})
                     try:
                         wide = rows(nq, made)
                     except QueryError:      # compile_query keeps the typed query

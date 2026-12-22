@@ -301,7 +301,7 @@ class ParserTest(unittest.TestCase):
             try:
                 ok = compiles(query)
                 self.assertTrue(not ok or (query.strip() and normalize.rewrite(query).strip()), query)
-                made = set()
+                made = {}
                 compiles(normalize.rewrite(query, made=made), made)
                 loose = normalize.relax(query)
                 if loose is not None:
