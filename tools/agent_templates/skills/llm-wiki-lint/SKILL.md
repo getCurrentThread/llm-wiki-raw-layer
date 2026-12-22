@@ -2,7 +2,7 @@
 name: llm-wiki-lint
 description: >-
   Health-check (lint) the wiki vaults second-brain and dev-brain (Claude Code), each on its own: structural checks for orphan pages,
-  broken links and pages without outlinks via a script, then an LLM review for contradictions, stale claims, missing
+  broken links, pages without outlinks, broken frontmatter, missing sources and wrong index lines via a script, then an LLM review for contradictions, stale claims, missing
   pages and suggestions; fix only after the user confirms. Use for "위키 lint", "위키 점검", "깨진 링크", "고아 페이지",
   "모순 찾아줘", "오래된 내용", "위키 정리".
 ---
@@ -39,6 +39,12 @@ python -s -B {{SKILLS}}\llm-wiki-lint\scripts\lint_structural.py [--project DIR]
 | broken-link | warning | The `[[target]]` page does not exist. Gives a similar page as `suggestedTarget` when there is one. |
 | orphan | info | No content page links to this page. Links from index, log and overview do not count. |
 | no-outlinks | info | The page has no `[[link]]` at all. |
+| bad-frontmatter | warning | No `---` block, no `type` or `title`, or a line YAML cannot read (an unquoted value that holds `: `, text after a closing quote or bracket). |
+| missing-source | info | A `sources` entry is no file under `raw/sources/` and no wiki page. For second-brain and the project vaults a file under dev-brain's `raw/sources/` counts. |
+| index-path | warning | `index.md` names the page in a folder it is not in; `suggestedTarget` is the right link. |
+| index-duplicate | info | Two or more lines of `index.md` list the page. `## Recently Updated`, a leftover of the former desktop app, does not count. |
+
+- bad-frontmatter and missing-source skip stubs, index, log and overview.
 
 - The script honors the ignore settings in `lint-config.json` at the vault root (`ignoreOrphan`,
   `ignoreNoOutlinks`, `ignorePages`; there is none yet). If the user wants to exclude a page, offer to add it there.

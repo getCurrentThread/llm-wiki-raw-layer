@@ -3,8 +3,10 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import lint_structural as L  # noqa: E402
 from lint_structural import lint  # noqa: E402
 
 
@@ -45,6 +47,52 @@ class LintStructuralTest(unittest.TestCase):
         found = self.by_type(lint(self.root))
         self.assertNotIn("orphan", found)
         self.assertNotIn("no-outlinks", found)
+
+    def test_bad_frontmatter(self):
+        for why, fm in (("no --- block", None), ("no title", "type: source"), ("no type", "title: x\ntype:"),
+                        ('": "', "type: source\ntitle: 회의: 10월"), ("closing bracket", "type: a\ntitle: b\ntags: [a] b"),
+                        ("does not end", 'type: a\ntitle: "b'), ("no YAML escape", 'type: a\ntitle: "C:\\Sub"'),
+                        ("starts with `", "type: a\ntitle: `b`"), ("closing quote", "type: a\ntitle: 'b' c"),
+                        ("line 4 is no", "type: a\ntitle: b\nloose text"),
+                        (None, "type: a\ntitle: 10:30 회의 #1\ntags: [a, 'b: c']\nrelated: [[[x]], [[y|z]]]\n"
+                               "sources:\n  - \"a, b.md\"\n- c.md\nnote: |\n  free: text: here\n\n# comment\n"
+                               "url: https://x.y/z  # c\nwin: \"C:\\\\Sub\"")):
+            text = "body" if fm is None else f"---\n{fm}\n---\nbody"
+            got = L.frontmatter_error(text)
+            self.assertIn(why, got) if why else self.assertIsNone(got)
+        write(self.root, "sources/stub.md", "---\ntags: [stub]\n---\n")
+        write(self.root, "log.md", "# Log")
+        write(self.root, "concepts/good.md", "---\r\ntype: concept\r\ntitle: x\r\n---\r\n")
+        self.assertEqual([(f["page"], f["severity"]) for f in self.by_type(lint(self.root))["bad-frontmatter"]],
+                         [("concepts/alpha", "warning"), ("concepts/beta", "warning"), ("entities/lonely", "warning")])
+
+    def sources(self, vault):
+        write(vault, "sources/s.md", '---\ntype: source\ntitle: x\nsources: ["a/here.md", "a/moved, 1.md", "a/gone.md", '
+                                     '"wiki/concepts/beta.md", "beta"]\n---\n')
+        write(vault, "sources/stub.md", '---\ntags: [stub]\nsources: ["a/gone.md"]\n---\n')
+        write(vault, "concepts/beta.md", "x")
+        return [(f["page"], f["severity"], f["detail"]) for f in self.by_type(lint(vault)).get("missing-source", [])]
+
+    def test_missing_source(self):
+        gone = ("sources/s", "info", "source a/gone.md not found")
+        moved = ("sources/s", "info", "source a/moved, 1.md not found")
+        vault = self.root / "second-brain"
+        for p in (vault / "raw/sources/a/here.md", self.root / "dev-brain/raw/sources/a/moved, 1.md"):
+            p.parent.mkdir(parents=True)
+            p.write_text("x", encoding="utf-8")
+        self.assertEqual(self.sources(vault), [gone])
+        with mock.patch.object(L, "DATA", self.root):         # a project vault: its sources are all in dev-brain
+            self.assertNotIn(moved, self.sources(self.root / "repo" / ".dev-brain"))
+
+    def test_index_lines(self):
+        write(self.root, "index.md", "# Index\n\n## Concepts\n- [[concepts/alpha|A]] — see [[entities/lonely]]\n"
+                                     "- [[entities/beta|B]] — wrong folder\n- [[nowhere]]\n\n## Entities\n"
+                                     "- [[entities/lonely]]\n- [[alpha]]\n\n## Recently Updated\n- [[concepts/beta]]\n")
+        found = self.by_type(lint(self.root))
+        self.assertEqual([(f["page"], f["severity"], f["detail"]) for f in found["index-duplicate"]],
+                         [("concepts/alpha", "info", "2 lines of index.md list it: Concepts, Entities")])
+        self.assertEqual([(f["page"], f["severity"], f["suggestedTarget"]) for f in found["index-path"]],
+                         [("concepts/beta", "warning", "concepts/beta")])
 
 
 if __name__ == "__main__":

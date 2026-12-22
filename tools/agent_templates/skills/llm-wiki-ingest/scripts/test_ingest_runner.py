@@ -284,6 +284,26 @@ class PartsTest(unittest.TestCase):
         self.assertEqual((rep["would_run"], rep["would_run_parts"]), ([[self.SMALL]], 3))
         self.assertNotIn("big", json.dumps(rep))
 
+    def test_done_sources_that_no_page_names_are_counted(self):
+        shas = {rel: self.v.src(rel, rel) for rel in ("c/paged.md", "c/moved.md", "c/attic.md", "c/lost.md")}
+        files = {rel: {"sha256": sha, "status": "done", "attempts": 0, "at": None} for rel, sha in shas.items()}
+        files["c/gone.md"] = dict(files["c/lost.md"])                  # its file is gone: not counted
+        (self.state_dir / "state.json").write_text(json.dumps({"v": 1, "files": files}), encoding="utf-8")
+        data = self.v.root / "data"
+        places = {"c/paged.md": self.v.root, "c/moved.md": data / "repo" / ".dev-brain",
+                  "c/attic.md": data / "_attic" / "dev-brain-trash-1"}
+        for rel, vault in places.items():
+            (vault / "wiki" / "sources").mkdir(parents=True, exist_ok=True)
+            (vault / "wiki" / "sources" / "p.md").write_text(page(rel), encoding="utf-8")
+        reg = data / "registry.json"
+        reg.write_text(json.dumps({"targets": {"t": {"folder": str(data / "repo")},
+                                               "u": {"folder": str(data / "no such folder")}}}), encoding="utf-8")
+        self.assertEqual(self.go(Fake(), limit=0, dry=True)[0]["done_without_page"], 3)
+        with mock.patch.object(R, "DEV", self.v.root), mock.patch.object(R, "REGISTRY", reg), \
+                mock.patch.object(R, "ATTIC", data / "_attic"):
+            self.assertEqual(self.go(Fake(), limit=0, dry=True)[0]["done_without_page"], 1)
+            self.assertEqual(self.go(Fake(), limit=0)[0]["done_without_page"], 1)
+
     def test_skip_oversize_runs_no_part_and_keeps_progress(self):
         self.go(Fake(), limit=2)                                  # the small file and part 1
         before = self.entry()

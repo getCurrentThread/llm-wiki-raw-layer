@@ -1,6 +1,7 @@
-"""Structural lint for the second-brain wiki vault (after llm_wiki v0.6.13's lint-structural-core.ts).
+"""Structural lint for a wiki vault (after llm_wiki v0.6.13's lint-structural-core.ts). Report only.
 
-Findings: orphan (no inbound [[link]]), no-outlinks, broken-link (with a close-match suggestion).
+Findings: orphan (no inbound [[link]]), no-outlinks, broken-link (with a close-match suggestion), bad-frontmatter,
+missing-source (a `sources` entry that is no file and no page), index-duplicate and index-path (index.md's list lines).
 Links from the aggregate pages index/log/overview do not count as inbound, so a page listed only in
 index.md is still an orphan. Honors <project>/lint-config.json: ignoreOrphan, ignoreNoOutlinks,
 ignorePages (slugs or wiki-relative paths).
@@ -9,16 +10,22 @@ python -s -B lint_structural.py [--project DIR] [--json]
 """
 import argparse
 import collections
+import contextlib
 import difflib
+import itertools
 import json
 import pathlib
 import re
 import sys
 
-DEFAULT_PROJECT = str(pathlib.Path.home() / "llm-wiki-data" / "second-brain")
+DATA = pathlib.Path.home() / "llm-wiki-data"
+DEFAULT_PROJECT = str(DATA / "second-brain")
 LINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
 CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 AGGREGATE = {"index", "log", "overview"}
+FM = re.compile(r"^---\r?\n(.*?)\r?\n---", re.S)
+QUOTED = re.compile(r'"(?:[^"\\]|\\(?:[0abtnvfre "/\\N_LP]|x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}))*"|\'(?:[^\']|\'\')*\'')
+RECENT = "Recently Updated"     # the section of index.md the former desktop app wrote: it repeats the others' lines
 
 
 def norm(target):
@@ -29,6 +36,85 @@ def norm(target):
 
 def base(key):
     return key.rsplit("/", 1)[-1]
+
+
+def _unquote(x):
+    if x.startswith('"'):
+        with contextlib.suppress(ValueError):
+            return json.loads(x)
+    return x.strip("\"'")
+
+
+def page_sources(text):
+    """The frontmatter `sources` of a page: an inline list of quoted paths (paths hold commas) or a block list."""
+    m = FM.match(text)
+    lines = m.group(1).splitlines() if m else []
+    for i, line in enumerate(lines):
+        if not line.startswith("sources:"):
+            continue
+        v = line[len("sources:"):].strip()
+        if v.startswith("["):
+            with contextlib.suppress(ValueError):
+                return [str(x) for x in json.loads(v)]
+            return [a or b for a, b in re.findall(r'"([^"]*)"|\'([^\']*)\'', v)]
+        return [_unquote(x.strip()[2:].strip()) for x in itertools.takewhile(
+            lambda x: x.strip().startswith("- "), lines[i + 1:])]
+    return []
+
+
+def bad_value(v, flow=False):
+    """Why YAML cannot read the one-line value `v` of a key or list item, or None. `flow`: `v` is inside [ ] or { }."""
+    if v[:1] in ('"', "'"):
+        m = QUOTED.match(v)
+        if not m:
+            return "a quoted value that does not end, or a backslash in double quotes that is no YAML escape"
+        return None if re.match(r"\s*$|\s+#", v[m.end():]) else "text after the closing quote"
+    if v[:1] in ("[", "{") and not flow:
+        depth, rest = 0, QUOTED.sub("x", v)
+        for i, c in enumerate(rest):
+            depth += (c in "[{") - (c in "]}")
+            if not depth:
+                return None if re.match(r"\s*$|\s+#", rest[i + 1:]) else "text after the closing bracket"
+        return "a list that does not end on its line"
+    if v[:1] in ("@", "`", "%", "]", "}", ",", "*") or re.match(r"[-?:](\s|$)", v):
+        return f"an unquoted value that starts with {v[0]}"
+    v = re.split(r"\s#", v)[0].rstrip()
+    return 'an unquoted value that holds ": "' if re.search(r":(\s|$)", v) else None
+
+
+def frontmatter_error(text):
+    """Why a page's frontmatter cannot be used, or None: no --- block, a line YAML cannot read (checked for the shape
+    the vaults write: keys with a one-line value, a block text or an indented list), no type or no title."""
+    m = FM.match(text)
+    if not m:
+        return "no --- block"
+    keys, block = {}, False
+    for n, line in enumerate(m[1].splitlines(), 2):
+        if not line.strip() or line.lstrip().startswith("#") or (block and line[0] == " "):
+            continue
+        key = re.match(r"([\w-]+):(?:\s+(.*))?$", line)
+        item = re.match(r"\s*- +(.*)$", line) or re.match(r"\s+[\w-]+:(?:\s+(.*))?$", line)
+        if not (key or item):
+            return f"line {n} is no `key: value`"
+        value = (key[2] if key else item[1]) or ""
+        if key:
+            keys[key[1]] = value.strip()
+        block = bool(re.match(r"[|>][-+\d]*\s*(#.*)?$", value))
+        why = None if block else bad_value(value.strip())
+        if why:
+            return f"line {n}: {why}"
+    lost = [k for k in ("type", "title") if keys.get(k, "") in ("", '""', "''")]
+    return f"no {' and no '.join(lost)}" if lost else None
+
+
+def index_lines(text):
+    """(section, link as written) of each list line of index.md: its first link is the page it lists."""
+    section = ""
+    for line in text.splitlines():
+        if line.startswith("## "):
+            section = line[3:].strip()
+        elif line.startswith("- ") and (m := LINK.search(line)):
+            yield section, m[1].strip()
 
 
 def lint(project):
@@ -47,12 +133,16 @@ def lint(project):
         resolve.setdefault(key, key)
         resolve.setdefault(base(key), key)
     names = sorted({base(k) for k in pages})
+    # dev-brain's sources stayed there or moved there: second-brain was split, a project vault holds pages only
+    dev = (DATA if project.name == ".dev-brain" else project.parent) / "dev-brain"
+    roots = [v / "raw" / "sources" for v in (project, dev)]
 
     inbound = dict.fromkeys(pages, 0)
     outlinks = {}
     findings = []
     for key, path in pages.items():
-        text = CODE.sub("", path.read_text(encoding="utf-8", errors="replace"))
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        text = CODE.sub("", raw)
         links = [norm(m) for m in LINK.findall(text)]
         outlinks[key] = links
         skip = key in ignored or base(key) in ignored
@@ -66,6 +156,16 @@ def lint(project):
                 findings.append({"type": "broken-link", "severity": "warning", "page": key,
                                  "detail": f"[[{link}]] target not found", "brokenTarget": link,
                                  "suggestedTarget": resolve[close[0]] if close else None})
+        fm = FM.match(raw)
+        if skip or base(key) in AGGREGATE or (fm and re.search(r"^tags:.*\bstub\b", fm[1], re.M)):
+            continue
+        why = frontmatter_error(raw)
+        if why:
+            findings.append({"type": "bad-frontmatter", "severity": "warning", "page": key, "detail": why})
+        for s in page_sources(raw):
+            if not (any((r / s).is_file() for r in roots) or norm(s) in resolve):
+                findings.append({"type": "missing-source", "severity": "info", "page": key,
+                                 "detail": f"source {s} not found"})
 
     for key in pages:
         if key in ignored or base(key) in ignored or base(key) in AGGREGATE:
@@ -76,6 +176,22 @@ def lint(project):
         if not cfg.get("ignoreNoOutlinks") and not outlinks[key]:
             findings.append({"type": "no-outlinks", "severity": "info", "page": key,
                              "detail": "This page has no [[wikilink]] references."})
+
+    listed = collections.defaultdict(list)
+    for section, link in index_lines(pages["index"].read_text(encoding="utf-8", errors="replace")) \
+            if "index" in pages else ():
+        key = norm(link)
+        target = resolve.get(key) or resolve.get(base(key))
+        if not target or target in ignored or base(target) in ignored:
+            continue                                   # no such page: broken-link
+        if "/" in key and key != target:
+            findings.append({"type": "index-path", "severity": "warning", "page": target,
+                             "detail": f"index.md names it as [[{link}]]", "suggestedTarget": target})
+        if section != RECENT:
+            listed[target].append(section)
+    findings += [{"type": "index-duplicate", "severity": "info", "page": key,
+                  "detail": f"{len(at)} lines of index.md list it: {', '.join(at)}"}
+                 for key, at in listed.items() if len(at) > 1]
     return {"pages": len(pages), "findings": findings}
 
 

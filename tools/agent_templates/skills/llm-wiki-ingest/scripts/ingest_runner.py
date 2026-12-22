@@ -47,7 +47,7 @@ import time
 import traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "llm-wiki-lint" / "scripts"))
-from lint_structural import lint  # noqa: E402
+from lint_structural import lint, page_sources  # noqa: E402
 
 DATA = pathlib.Path.home() / "llm-wiki-data"
 VAULT = DATA / "second-brain"
@@ -58,6 +58,7 @@ SKILL = pathlib.Path(__file__).resolve().parents[1] / "SKILL.md"
 HUB_SYNC = pathlib.Path(__file__).resolve().parent / "hub_sync.py"
 DEV = VAULT.parent / "dev-brain"
 PROJECT_VAULTS = pathlib.Path(__file__).resolve().parent / "project_vaults.py"
+ATTIC = VAULT.parent / "_attic"                                 # the pages of dev-brain no project vault took
 REGISTRY = STATE.parent / "project-vaults" / "registry.json"   # its presence turns the move on (plan D)
 TEXT = {".md", ".txt"}
 BATCH_CHARS = 24_000     # sources per call: with schema, purpose, overview and the rules a call stays well in context
@@ -372,30 +373,6 @@ def front(text):
     return {k: v.strip().strip("\"'") for k, v in re.findall(r"^(\w+):[ \t]*(.*?)\r?$", m[1], re.M)} if m else {}
 
 
-def _unquote(x):
-    if x.startswith('"'):
-        with contextlib.suppress(ValueError):
-            return json.loads(x)
-    return x.strip("\"'")
-
-
-def page_sources(text):
-    """The frontmatter `sources` of a page: an inline list of quoted paths (paths hold commas) or a block list."""
-    m = FM.match(text)
-    lines = m.group(1).splitlines() if m else []
-    for i, line in enumerate(lines):
-        if not line.startswith("sources:"):
-            continue
-        v = line[len("sources:"):].strip()
-        if v.startswith("["):
-            with contextlib.suppress(ValueError):
-                return [str(x) for x in json.loads(v)]
-            return [a or b for a, b in re.findall(r'"([^"]*)"|\'([^\']*)\'', v)]
-        return [_unquote(x.strip()[2:].strip()) for x in itertools.takewhile(
-            lambda x: x.strip().startswith("- "), lines[i + 1:])]
-    return []
-
-
 def named(vault, since):
     """{path: {page file names}}: the paths named in `sources` by the pages under wiki/sources/ written since `since`."""
     out = collections.defaultdict(set)
@@ -503,6 +480,16 @@ def project_vaults():
     return out
 
 
+def done_without_page(vault, done):
+    """How many of the sources `done` no page under wiki/sources/ names. dev-brain's pages may have moved (plan D): a
+    page in a project vault or in the attic counts."""
+    vaults = [vault]
+    if vault.resolve() == DEV.resolve() and REGISTRY.exists():
+        targets = json.loads(REGISTRY.read_text(encoding="utf-8")).get("targets", {}).values()
+        vaults += [*(pathlib.Path(t["folder"]) / ".dev-brain" for t in targets), *ATTIC.glob("dev-brain-*")]
+    return len(set(done).difference(*(named(v, 0) for v in vaults)))
+
+
 def touched_lint(vault, since):
     touched = set()
     for p in (vault / "wiki").rglob("*.md"):
@@ -545,7 +532,8 @@ def run(vault, state_dir, apps, limit, max_chars, dry, runner=call, skip_oversiz
     oversize = [] if skip_oversize else [o["path"] for o in held_["oversize"]]   # in parts, path order
     parts = [e for r, e in state["files"].items() if "ranges" in e and (not apps or r.split("/")[0] in apps)]
     summary = {"pending_files": len(cands), "pending_by_app": dict(collections.Counter(r.split("/")[0] for r, _ in cands)),
-               "batches": len(batches), "done": len(held_["done"]), "failed": held_["failed"],
+               "batches": len(batches), "done": len(held_["done"]),
+               "done_without_page": done_without_page(vault, held_["done"]), "failed": held_["failed"],
                "oversize": {"files": len(parts), "parts": sum(e["parts_total"] for e in parts),
                             "parts_done": sum(e["parts_done"] for e in parts),
                             "files_done": sum(e["status"] == "done" for e in parts)}}

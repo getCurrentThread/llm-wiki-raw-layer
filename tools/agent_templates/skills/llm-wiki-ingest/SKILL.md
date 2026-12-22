@@ -58,7 +58,8 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [
 - A source is `done` when a page under `wiki/sources/` written by its call names it in `sources`. Otherwise it
   stays `pending`, and after 3 calls it is `failed`. A usage or rate limit, an overload or a sign-in failure stops
   the run and leaves the files as they were (exit 75). To retry a failed file, delete its entry from `state.json`.
-- `--dry-run` prints the plan (counts by app, the next batches, the failed files, counts for the oversize files)
+- `--dry-run` prints the plan (counts by app, the next batches, the failed files, counts for the oversize files,
+  `done_without_page`: sources marked done that no page under `wiki/sources/` names, also in a run's `run.log` line)
   and calls nothing. It takes no lock, so it also works while a run goes. Its output and `run.log` hold source
   paths, which name people and rooms: report counts, not paths.
 - State, per vault: `{{DATA}}\jobs\ingest\` (second-brain), `jobs\ingest-dev\` (dev-brain) —
