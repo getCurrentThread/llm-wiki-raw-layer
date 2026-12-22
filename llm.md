@@ -758,8 +758,17 @@ Never include the items listed in rule 3.
 `python -s -B tools/bootstrap.py agents ...` (`tools/agentkit.py`; `--help` and its docstring give the items, states,
 options and the manifest) renders `tools/agent_templates/` into Claude Code's global configuration, so that the ledgers can
 be searched and this runbook found from any folder: the skills under
-`tools/agent_templates/skills/` (`llm-wiki-raw-layer`, `llm-wiki-setup`, `llm-wiki-query`, `llm-wiki-ingest`, `llm-wiki-lint`; a `SKILL.md` is
-rendered, the scripts beside it are copied). It needs no elevation and touches no data.
+`tools/agent_templates/skills/` (`llm-wiki-raw-layer`, `llm-wiki-setup`, `llm-wiki-query`, `llm-wiki-ingest`, `llm-wiki-lint`,
+`llm-wiki-morning-brief`, `llm-wiki-schedule-refresh`; a `SKILL.md` is rendered, the scripts beside it are copied). It needs
+no elevation and touches no data.
+
+The last two run unattended (13.10) and read what is private from files the owner writes under `<DATA_PARENT>\jobs\`;
+without them they refuse (`no_sources`, exit 2). Back them up with the ledgers: nothing in this repository can rebuild them.
+- `morning-brief\out\sources.md`: the searches (app, query, rooms) and the timetable rows to drop.
+- `schedule-refresh\sources.md`: the channels, rooms and queries, whom an item must concern, what goes into Talk Calendar;
+  `schedule-refresh\sources.json`: `{"categories": [...]}`, the Talk Calendar categories.
+- `morning-brief\kakao_app.txt` (the Kakao app's key) and `kakao_token.json`, which `morning_brief.py --auth` writes: the
+  refresh uses them too. No folder that a Claude call may read holds them.
 
 1. `agents status`. `project_mismatch` means the integration points at another checkout; an item that is `modified` or `foreign` is for the owner to move away by hand.
 2. `agents install --dry-run`. Show the owner the diff and wait for an explicit yes: it rewrites their global
@@ -853,3 +862,35 @@ llm-wiki-wiki-export` removes it. It only writes sources: the ingest task (13.3)
 missing source, until someone cleans them up by hand. Run it only on the owner's explicit yes, after a
 `--prune --dry-run` that shows the count. When nothing should be exported any more (an include narrowed to nothing), the
 owner deletes the files by hand.
+
+**13.10 The owner's tasks.** Four tasks under `\llm-wiki\` run the wiki layer as the owner, only while the owner is signed
+in, with no elevation. `hub-sync` and `wiki-ingest` start a skill's script; `morning-brief` and
+`schedule-refresh` start `<DATA_PARENT>\jobs\<task>\run.cmd`, the owner's file, which runs `morning_brief.py` or
+`schedule_refresh.py` of the installed skill (`<PY> -s -B <script>`) and appends the output to `run.log` beside it. Install
+the skills and put the private files in place first (section 11). `-Force` replaces a task of the same name.
+```powershell
+$s = '<HOME>\.claude\skills\llm-wiki-ingest\scripts'; $jobs = '<DATA_PARENT>\jobs'
+$pyw = Join-Path (Split-Path '<PY>') 'pythonw.exe'
+$me = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+$tasks = @(
+  @{ Name = 'hub-sync'; Hours = 1; Trigger = New-ScheduledTaskTrigger -Once -At 06:00 -RepetitionInterval (New-TimeSpan -Minutes 15)
+     Action = New-ScheduledTaskAction -Execute $pyw -Argument "-s -B `"$s\hub_sync.py`"" -WorkingDirectory $s }
+  @{ Name = 'morning-brief'; Hours = 1
+     Trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 06:57
+     Action = New-ScheduledTaskAction -Execute "$jobs\morning-brief\run.cmd" -WorkingDirectory "$jobs\morning-brief" }
+  @{ Name = 'schedule-refresh'; Hours = 2; Trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 21:00
+     Action = New-ScheduledTaskAction -Execute "$jobs\schedule-refresh\run.cmd" -WorkingDirectory "$jobs\schedule-refresh" }
+  @{ Name = 'wiki-ingest'; Hours = 5; Trigger = New-ScheduledTaskTrigger -Daily -At 03:00
+     Action = New-ScheduledTaskAction -Execute $pyw -Argument "-s -B `"$s\ingest_runner.py`" --limit 150" -WorkingDirectory $s }
+)
+foreach ($t in $tasks) {
+  $set = New-ScheduledTaskSettingsSet -StartWhenAvailable -Hidden -MultipleInstances IgnoreNew -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours $t.Hours)
+  Register-ScheduledTask -TaskPath '\llm-wiki\' -TaskName $t.Name -Action $t.Action -Trigger $t.Trigger -Principal $me `
+    -Settings $set -Force
+}
+```
+Gate: `Get-ScheduledTask -TaskPath '\llm-wiki\' -TaskName hub-sync,morning-brief,schedule-refresh,wiki-ingest` lists four
+tasks, and after its first time each has `LastTaskResult` 0 in `Get-ScheduledTaskInfo` (75 from `wiki-ingest`: another run held
+the lock, or a usage limit). The task `wiki-ingest-dev`, the ingest of dev-brain, is off by the owner's choice: do not
+register it.
