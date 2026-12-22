@@ -585,6 +585,7 @@ def open_ro(path):
     con = sqlite3.connect(fsio.ro_uri(path, immutable=False), uri=True, timeout=15)
     con.execute("PRAGMA query_only=1")
     con.execute("PRAGMA temp_store=MEMORY")
+    con.execute("PRAGMA mmap_size=2147418112")      # SQLite's maximum: the re-check reads whole texts without a copy
     return con
 
 
