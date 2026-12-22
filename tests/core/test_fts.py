@@ -7,6 +7,7 @@ import os
 import random
 import sqlite3
 import string
+import time
 import unicodedata
 import unittest
 
@@ -415,37 +416,81 @@ def t_mentions(flat):
     return 0 if lo >= len(flat) else lo
 
 
+def t_found(flat, text, quoted=False, prefix=False):
+    """[(start, end)] of a term in a flattened text, by the truth: every stretch that is the term, its Latin edges
+    closed; a lone space between two N characters may stand inside a term that is neither literal nor a pair."""
+    t, out = t_norm(text), []
+    spaced = not (t_is_literal(t, quoted) or t_is_pair(t, quoted))
+    for i in range(len(flat)):
+        for j in range(i + 1, min(len(flat), i + 2 * len(t) + 1) + 1):
+            s = t_norm(flat[i:j])
+            if (s == t or spaced and s[:1] != " " and s[-1:] != " " and t_squeeze(s) == t) and not (
+                    t[0] in LAT and i and t_norm(flat[i - 1]) in LAT) and not (
+                    not prefix and t[-1] in LAT and j < len(flat) and t_norm(flat[j]) in LAT):
+                out.append((i, j))
+    return out
+
+
+def snippet(query, text, width):
+    return fts.highlight(text, build_fts_query(query).marks, width, MARK)
+
+
 class HighlightTest(unittest.TestCase):
-    def test_highlight(self):
-        """For all texts (leading @mentions, casefold-changing letters) and widths: highlight never raises; without a
-        match the snippet is the text after the leading mentions cut to width; with a match it marks the first one
-        when it fits, every marked text casefold-equals the phrase, and the unmarked text is at most width (66350b6)."""
-        words = ["@kim", "@lee_1", "@", "Straße", "STRASSE", "ss", "abc", "회의", "a", "ǅ"]
+    def test_what_is_marked(self):
+        """A snippet marks what the search matched: whole Latin runs, a term across the lone space it may span, the
+        longer of two overlapping terms, letters that casefold changes; two far terms get a fragment each."""
+        far = "가나 다라 " * 12
+        for query, text, width, want in (
+                ("api", "rapid 배포 뒤 api 확인", 40, "rapid 배포 뒤 [api] 확인"), ("api*", "apis 목록", 40, "[api]s 목록"),
+                ("회의실예약", "오늘 회의실 예약 확인", 40, "오늘 [회의실 예약] 확인"), ("회의", "사회 의견 뒤 회의", 40, "사회 의견 뒤 [회의]"),
+                ('"정기 회의" 회의', "정기\n회의 그리고 회의", 40, "[정기 회의] 그리고 [회의]"), ("strasse", "die Straße", 40, "die [Straße]"),
+                ("s", "Straße s", 40, "Straße [s]"), ("stras*", "die Straße", 40, "die [Straß]e"),
+                ("Μαΐου", "στις 5 Μαΐου", 40, "στις 5 [Μαΐου]"), ('" 회의"', "정기회의 뒤 회의", 40, "정기회의 뒤[ 회의]"), ("배포", "@kim @lee_1 안녕", 40, "…안녕"),
+                ("배포 서버", "배포 " + far + "서버", 24, "[배포] 가나 다라 가나 … 다라 가나 다라 [서버]")):
+            with self.subTest(query=query, text=text):
+                self.assertEqual(snippet(query, text, width).replace(MARK[0], "[").replace(MARK[1], "]"), want)
+
+    def test_snippets_of_random_texts(self):
+        """For all texts (leading @mentions, casefold-changing letters), queries and widths: a snippet never raises and
+        shows at most width characters, all of them the text's, in its order; what it marks are occurrences of the
+        terms; it shows no fewer of the terms than any stretch of that width; and without an occurrence it is the
+        text after the leading mentions, cut (66350b6)."""
+        words = ["@kim", "@lee_1", "@", "Straße", "STRASSE", "ss", "abc", "abcd", "회의", "회의실", "회", "의실", "a", "ǅ"]
+        terms = ["ss", "SS", "strasse", "회의", "회의실", "abc", "abc*", "@kim", "x", "ß", '"회의 의실"', "의실회의", "a-b"]
+        seen = dict.fromkeys(("none", "marked", "several", "fragments"), 0)
 
         def check(rng):
             text = " ".join(rng.choice(words[:2]) for _ in range(rng.randint(0, 4)))
             gap = rng.choice([" ", "  ", "\n"])
-            text += rng.choice(["", " "]) + gap.join(rng.choice(words) for _ in range(rng.randint(0, 6)))
-            phrase = rng.choice(["ss", "SS", "s", "strasse", "회의", "abc", "@kim", "x", "ß", ""])
-            width = rng.choice([0, 1, 2, 3, 5, 8, 13, 40, 140])
-            out = fts.highlight(text, [phrase], width, MARK)
-            flat = " ".join(text.split())
-            body = out.removeprefix("…").removesuffix("…")
-            plain = body.replace(MARK[0], "").replace(MARK[1], "")
-            self.assertLessEqual(len(plain), width)
-            fp = phrase.casefold()
-            marked = [seg.split(MARK[1])[0] for seg in body.split(MARK[0])[1:]]
-            for seg in marked:
-                self.assertEqual(seg.casefold(), fp)
-            starts = [i for i in range(len(flat)) if fp and any(flat[i:j].casefold() == fp for j in range(i + 1, len(flat) + 1))]
-            if not starts:
+            text += rng.choice(["", " "]) + gap.join(rng.choice(words) for _ in range(rng.randint(0, 24)))
+            typed, width = rng.sample(terms, rng.randint(1, 3)), rng.choice([0, 1, 2, 5, 8, 13, 20, 40, 140])
+            out, flat = snippet(" ".join(typed), text, width), " ".join(text.split())
+            plain = out.replace(MARK[0], "").replace(MARK[1], "")
+            found = [t_found(flat, t.strip('"*'), '"' in t, "*" in t) for t in typed]
+            if not any(found):
                 lo = t_mentions(flat)
                 self.assertEqual(out, ("…" if lo else "") + flat[lo:lo + width] + ("…" if lo + width < len(flat) else ""))
+                seen["none"] += 1
                 return
-            first = starts[0]
-            end = next(j for j in range(first + 1, len(flat) + 1) if flat[first:j].casefold() == fp)
-            if end - first <= width:
-                self.assertTrue(marked, (text, phrase, width, out))
-                before = body.split(MARK[0])[0]
-                self.assertEqual(flat[first - len(before):first], before, (text, phrase, width, out))
+            parts, at, shown = [f for f in plain.split("…") if f], 0, set()
+            self.assertLessEqual(sum(map(len, parts)), width)
+            for part in parts:
+                at = flat.index(part, at) + len(part)       # each fragment follows the one before it
+                shown |= {k for k, spans in enumerate(found) for i, j in spans for p in range(i + 1)
+                          if j <= p + len(part) and flat.startswith(part, p)}
+            for seg in out.split(MARK[0])[1:]:
+                seg = seg.split(MARK[1])[0]
+                self.assertTrue(any(flat[i:j] == seg for spans in found for i, j in spans), (typed, text, width, out))
+            best = max(sum(any(lo <= i and j <= lo + width for i, j in spans) for spans in found) for lo in range(len(flat)))
+            self.assertGreaterEqual(len(shown), best, (typed, text, width, out))
+            seen["marked"] += bool(shown)
+            seen["several"] += len(shown) > 1
+            seen["fragments"] += len(parts) > 1
         h.forall(check, SNIPPET_CASES)
+        self.assertGreater(min(seen.values()), 30, seen)
+
+    def test_a_long_text_with_a_frequent_term(self):
+        """A term on every second character of 200,000: the snippet takes well under a second (it was quadratic)."""
+        start = time.perf_counter()
+        self.assertIn(MARK[0] + "가" + MARK[1], snippet("가 없는말", "가 " * 100_000, 140))
+        self.assertLess(time.perf_counter() - start, 5)

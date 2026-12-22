@@ -83,7 +83,7 @@ term simply get no HEAD/TAIL token, which is what makes their outer side "open".
 fix the ngram-1 miss where "10월" emitted the lone token "월" while "10월에" held only "월에".
 The phrase is exact: no literal check is needed for these terms -- except a pair term, whose phrase also
 matches the bridged "회 의": its rows are verified with rs_contains() as well (per OR group when the query
-has OR, see Query.alt). A stem that the search's normalization made is exempt (build_fts_query's `bridged`: every
+has OR, see Query.alt). A stem that the search's normalization made is exempt (build_fts_query's `made`: every
 positive term with that text, a typed one too); an excluded pair term never is.
 
 A literal term is checked with rs_contains() (see register_functions()) and, when possible,
@@ -99,6 +99,7 @@ changes which rows a query matches (the truth above stays exact); title_rank() m
 table's `rank` weigh a `tng` match TITLE_WEIGHT times an `ng` match, so title hits rank first.
 """
 
+import functools
 import re
 import unicodedata
 from operator import add as _concat
@@ -276,6 +277,14 @@ def _split_terms(query: str) -> list:
     return terms
 
 
+class Mark(NamedTuple):
+    """A positive term as occurrences() looks for it in a text."""
+    term: int           # the number of the typed term it stands for (the forms of one typed term share it)
+    text: str           # folded as occurrences() folds a text, without the `*`
+    spaced: bool        # a lone space may stand between two of its N characters
+    prefix: bool        # its right edge is open
+
+
 class Query(NamedTuple):
     """A translated query. Apply it with sql_parts() (or exactly as sql_parts() does).
 
@@ -286,7 +295,7 @@ class Query(NamedTuple):
     exclude      Normalised literal substrings no hit may contain (NOT rs_contains(text, ?)).
     weak         Normalised single-CJK-character terms: checked like verify, listed separately so
                  the caller can warn that they force a scan. Empty with OR.
-    marks        Positive terms as typed, for snippet highlighting.
+    marks        A Mark per positive term, for snippets.
     exclude_fts  FTS5 expression for excluded non-literal terms; a hit's rowid must not be in
                  (SELECT rowid FROM <fts> WHERE <fts> MATCH exclude_fts). Empty when none.
     alt          With OR and a term to check (literal or pair): one (FTS5 expression or "", [needles]) per OR
@@ -306,11 +315,11 @@ def _phrase(toks: list, prefix: bool = False) -> str:
     return '"' + " ".join(toks) + '"' + ("*" if prefix else "")
 
 
-def build_fts_query(query: str, bridged=()) -> Query:
-    """Translate a user query into an index expression plus literal checks (see module docs). A term in
-    `bridged` is not held to the pair rule: compile_query (rawlayer/core/search.py) passes the stems normalization
-    made, so that the rewritten query still finds every row of the typed one ("송금을" finds "송 금을", so its stem
-    "송금" must)."""
+def build_fts_query(query: str, made=None) -> Query:
+    """Translate a user query into an index expression plus literal checks (see module docs). made: {term: the typed
+    term normalization made it of} (normalize.rewrite). Such a term is not held to the pair rule, so that the
+    rewritten query still finds every row of the typed one ("송금을" finds "송 금을", so its stem "송금" must)."""
+    made = made or {}
     if SEP in query:        # a needle ending in SEP is a prefix term's (contains())
         raise QueryError("U+E000 is the index's own separator character and cannot be searched for")
     terms = _split_terms(query)
@@ -325,6 +334,7 @@ def build_fts_query(query: str, bridged=()) -> Query:
     # needles rs_contains must find)
     groups = [([], [], [])]
     exclude, weak, marks, exclude_phrases = [], [], [], []
+    numbers = {}        # typed term -> its Mark.term
     for op, is_phrase, text in terms:
         if not is_phrase and _COLUMN_FILTER.match(text) and "://" not in text:
             raise QueryError(
@@ -345,13 +355,18 @@ def build_fts_query(query: str, bridged=()) -> Query:
         if op == "OR":
             groups.append(([], [], []))
         exact, narrow, needles = groups[-1]
+        prefix = prefix and t[-1] in _LATIN
+        # an excluded term is never bridged: excluding "송 금" as well would hide rows the typed query shows
+        pair = not literal and len(t) == 2 and all(_kind(c) == "N" for c in t) and (op == "NOT" or text not in made)
+        if op != "NOT":
+            number = numbers.setdefault((is_phrase, prefix, made.get(text, text)), len(numbers))
+            folded = unicodedata.normalize("NFC", text).casefold()
+            marks.append(Mark(number, folded, not (literal or pair), prefix))
         if literal:
-            prefix = prefix and t[-1] in _LATIN
             needle = t + SEP if prefix else t       # a trailing SEP tells rs_contains the right edge is open ("AES-25*")
             if op == "NOT":
                 exclude.append(needle)
                 continue
-            marks.append(text)
             needles.append(needle)
             if is_weak_term(text):
                 weak.append(needle)
@@ -360,16 +375,13 @@ def build_fts_query(query: str, bridged=()) -> Query:
             if ph and ph not in narrow:
                 narrow.append(ph)
             continue
-        # an excluded term is never bridged: excluding "송 금" as well would hide rows the typed query shows
-        pair = len(t) == 2 and all(_kind(c) == "N" for c in t) and (op == "NOT" or text not in bridged)
-        ph = _phrase(toks, prefix and t[-1] in _LATIN)
+        ph = _phrase(toks, prefix)
         if op == "NOT":
             if pair:
                 exclude.append(t)       # the phrase would also exclude the bridged "회 의"
             else:
                 exclude_phrases.append(ph)
             continue
-        marks.append(text)
         exact.append(ph)
         if pair:
             needles.append(t)
@@ -521,43 +533,82 @@ def _fold_map(s: str):
     return "".join(out), owner
 
 
-def highlight(message: str, phrases, width: int = 140, mark=("[", "]")) -> str:
-    """Build a snippet around the first matched phrase, marking every match.
+@functools.lru_cache(256)
+def _pattern(text: str, spaced: bool, prefix: bool):
+    """What finds a Mark in a folded text whose whitespace is single spaces: the truth's edge rule and bridge."""
+    text = re.sub(r"\s+", " ", text)
+    kinds = [_kind(c) for c in text]
+    body = "".join(re.escape(c) + (" ?" if spaced and a == b == "N" else "")
+                   for c, a, b in zip(text, kinds, kinds[1:] + [None]))
+    return re.compile(("(?<![0-9a-z])" if kinds[0] == "L" else "") + body
+                      + ("(?![0-9a-z])" if kinds[-1] == "L" and not prefix else ""))
 
-    Rendered from the original message rather than FTS5's snippet(), which would return the
-    bigram-mangled shadow column. Message and phrases are NFC-normalised first and compared
-    casefolded, through a map back onto the original characters. Longer phrases are marked first;
-    a match overlapping one already marked is left unmarked (no nested marks).
-    """
-    flat = " ".join(unicodedata.normalize("NFC", message or "").split())
-    if not flat:
-        return ""
-    phrases = [unicodedata.normalize("NFC", p) for p in (phrases or []) if p]
+
+def flatten(text: str) -> str:
+    """The text as snippets show it: NFC, every run of whitespace one space."""
+    return " ".join(unicodedata.normalize("NFC", text or "").split())
+
+
+def occurrences(flat: str, marks) -> list:
+    """Every (start, end, term) at which one of marks occurs in a flattened text, by end. A line break in the text reads
+    as a space here, so a phrase across one is found although the search does not count it."""
     folded, owner = _fold_map(flat)
-    spans = []
-    for p in sorted(set(phrases), key=len, reverse=True):
-        fp = _fold_map(p)[0]
-        if not fp:
-            continue
-        k = folded.find(fp)
-        while k >= 0:
-            e = k + len(fp)
-            a, b = owner[k], owner[e - 1] + 1
-            # whole characters only: "s" is not marked inside "ß" (folded "ss")
-            whole = (k == 0 or owner[k - 1] != a) and (e == len(folded) or owner[e] != b - 1)
-            if whole and all(b <= x or a >= y for x, y in spans):
-                spans.append((a, b))
-            k = folded.find(fp, e if whole else k + 1)
-    lo = len(re.match(r"(?:@\S+(?: |$))*", flat).group())     # a snippet without a match starts after the leading @mentions
-    lo = 0 if lo >= len(flat) else lo
-    hi = min(len(flat), lo + width)
-    if spans:
-        a, b = min(spans)
-        lo = max(0, a - width // 3, min(a, b - width))      # the first match whole when it fits
+    out = set()
+    for m in set(marks):
+        for hit in _pattern(*m[1:]).finditer(folded):
+            k, e = hit.span()
+            out.add((owner[k], owner[e - 1] + 1, m.term))
+    return sorted(out, key=lambda o: (o[1], o[0], o[2]))
+
+
+def best_window(found, width: int):
+    """(terms, start, end) of the stretch of at most width characters that holds most different terms of
+    occurrences(), then the shortest, then the first; (empty set, 0, 0) when none fits."""
+    last, best, key = {}, (frozenset(), 0, 0), (0, 0)
+    for a, b, term in found:            # by end: for a stretch that ends at b each term's latest start is the nearest
+        last[term] = max(a, last.get(term, 0))
+        starts = {t: s for t, s in last.items() if b - s <= width}
+        if starts and (len(starts), min(starts.values()) - b) > key:
+            key = len(starts), min(starts.values()) - b
+            best = frozenset(starts), min(starts.values()), b
+    return best
+
+
+def highlight(message: str, marks, width: int = 140, mark=("[", "]")) -> str:
+    """A snippet of at most width characters (the marks and "…" aside) that shows as many of the terms in marks (a
+    Query's) as it can, each occurrence marked: the best_window(), or two of half the width when they show more.
+
+    Rendered from the original message rather than FTS5's snippet(), which would return the bigram-mangled shadow
+    column. Where occurrences overlap the longest is marked (no nested marks). Without an occurrence: the text's head,
+    after its leading @mentions.
+    """
+    flat = flatten(message)
+    found = occurrences(flat, marks) if flat and marks else []
+    half = width // 2
+    parts = [best_window(found, width)]
+    if len(parts[0][0]) < len({term for *_, term in found}):
+        first = best_window(found, half)
+        second = best_window([o for o in found if o[2] not in first[0]], half)
+        if len(first[0]) + len(second[0]) > len(parts[0][0]):
+            parts, width = sorted((first, second), key=lambda w: w[1]), half
+    if not found:
+        lo = len(re.match(r"(?:@\S+(?: |$))*", flat).group())
+        starts = [0 if lo >= len(flat) else lo]
+    else:                               # min(found): every occurrence is longer than the width
+        starts = [min(max(a - width // 3, min(a, b - width)), len(flat) - width)
+                  for a, b in ([w[1:] for w in parts] if parts[0][0] else [min(found)[:2]])]
+    out, end = "", 0
+    for lo in starts:
+        lo = max(end, lo)
         hi = min(len(flat), lo + width)
-    out, pos = [], lo
-    for a, b in sorted(sp for sp in spans if sp[0] >= lo and sp[1] <= hi):
-        out += [flat[pos:a], mark[0], flat[a:b], mark[1]]
-        pos = b
-    out.append(flat[pos:hi])
-    return ("…" if lo > 0 else "") + "".join(out) + ("…" if hi < len(flat) else "")
+        shown, pos = [], lo
+        for x, y, _ in sorted((o for o in found if lo <= o[0] and o[1] <= hi), key=lambda o: (o[0] - o[1], o[0])):
+            if all(y <= p or x >= q for p, q in shown):
+                shown.append((x, y))
+        out += "…" * (lo > end)
+        for x, y in sorted(shown):
+            out += flat[pos:x] + mark[0] + flat[x:y] + mark[1]
+            pos = y
+        out += flat[pos:hi]
+        end = hi
+    return out + "…" * (end < len(flat))
