@@ -62,6 +62,18 @@ class TestCaptureSteps(unittest.TestCase):
             self.assertFalse((self.base / "typo").exists())
 
 
+class TestErrorLine(T.ToyCase):
+    def test_an_unexpected_error_is_logged_with_its_place_and_not_its_message(self):
+        from rawlayer.core import capture as core  # noqa: PLC0415
+        for error, said in ((TypeError("private"), "error TypeError at "), (OSError(5, "private"), "error OSError errno=5 at ")):
+            with self.subTest(said=said), mock.patch.object(core, "session", side_effect=error), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(capture.main(["toy", "--config", str(self.fx.config_path)]), 1)
+            log = (Path(self.fx.data_root) / "reports" / "task.log").read_text(encoding="utf-8")
+            self.assertRegex(log, f"(?m)^  {said}\\w+\\.py:\\d+$")
+            self.assertNotRegex(log, "private|withheld")
+
+
 class TestIndexAfterSkipped(T.ToyCase):
     """capture commits and THEN returns 75 when a container could not be read: the index still reaches the ledger, and
     the real capture step (not a stub) takes the task's arguments."""

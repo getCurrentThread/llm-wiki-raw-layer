@@ -33,7 +33,7 @@ denylist.json is skipped (note denied), so is a row whose value has no canonical
 
 Exit codes: 0 ok | 3 an origin suspect | 75 busy, skipped, or an origin (without guard: or one of its containers)
 not read this run, after the commit | 2 refused: config, precheck, --origins, another app's ledger | 1 error:
-"ledger corrupt", or "error <Type> [errno=N]" on stderr.
+"ledger corrupt", or "error <Type> [errno=N] at <file>:<line>" on stderr.
 
 What an app declares per origin (ORIGINS = {name: Policy}: [a-z_]+, its ledger folder; processing and commit order):
   read(ctx)      the containers of one pass: dicts {sid, status, asof, rows, facts, cleanup}. sid:
@@ -64,6 +64,7 @@ import shutil
 import sqlite3
 import sys
 import time
+import traceback
 import types
 from collections import Counter, defaultdict
 from itertools import groupby
@@ -684,8 +685,9 @@ def main(command, config, origins=None, check=False):
     except ledger.Corrupt:
         publicout.say(lit("ledger corrupt"))
         return EXIT_ERR
-    except Exception as e:  # noqa: BLE001 -- the type name and errno only
-        en = getattr(e, "errno", None)
-        print("error " + type(e).__name__ + (f" errno={en}" if isinstance(en, int) else ""), file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 -- the type, errno and place in the code only: a message can hold private text
+        en, last = getattr(e, "errno", None), traceback.extract_tb(e.__traceback__)[-1]
+        place = f" at {os.path.basename(last.filename)}:{last.lineno}" if last.filename.endswith(".py") else ""
+        print("error " + type(e).__name__ + (f" errno={en}" if isinstance(en, int) else "") + place, file=sys.stderr)
         return EXIT_ERR
     return EXIT_ERR

@@ -13,8 +13,9 @@ task and a manual run: capture, then index.
 
 Both steps run in this process (the dispatcher has already selected the app). Every step is logged as
 "<UTC> step=<name> rc=<rc> seconds=<n>" in <data_root>/reports/task.log. Capture's stdout is publicout-validated
-(SPEC 11) and appended as is; its stderr is kept only when it is the capture step's own "error <Type> [errno=N]" line. The
-index prints counts; its stdout and the last lines of its stderr are appended, each line cut at 300 characters.
+(SPEC 11) and appended as is; its stderr is kept only when it is the capture step's own "error <Type> [errno=N] at
+<file>:<line>" line. The index prints counts; its stdout and the last lines of its stderr are appended, each line cut at
+300 characters.
 The log rolls over at 4 MiB. Exit code = capture's (Task Scheduler's "last run result"; the task's own time
 limit bounds a step that hangs)."""
 import argparse
@@ -28,7 +29,7 @@ from pathlib import Path
 
 
 LOG_MAX = 4 * 1024 * 1024
-_ERR = re.compile(r"^error [A-Za-z][A-Za-z0-9_]{0,60}( errno=-?[0-9]{1,10})?$")
+_ERR = re.compile(r"^error [A-Za-z][A-Za-z0-9_]{0,60}( errno=-?[0-9]{1,10})?( at [A-Za-z0-9_]{1,60}\.py:[0-9]{1,6})?$")
 _LINE_MAX = 300
 _STDERR_KEEP = 20
 
