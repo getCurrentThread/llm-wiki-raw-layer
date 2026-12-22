@@ -19,7 +19,7 @@ PNG = b"\x89PNG\r\n\x1a\n"
 
 
 def picture(i):
-    return images.Picture(f"pic:{i}", f"msg:{i}", 0, "room", i, None)
+    return images.Picture(f"pic:{i}", f"msg:{i}", 0, ("room",), i, None)
 
 
 class TestRun(unittest.TestCase):

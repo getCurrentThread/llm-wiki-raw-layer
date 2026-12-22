@@ -53,12 +53,13 @@ SCHEMA = {"type": "object", "required": ["images"], "properties": {"images": {"t
 
 
 class Picture(NamedTuple):
-    """A picture of a message in the ledger. place: the label of its room or channel; ts_ms: the message's time;
+    """A picture of a message in the ledger. names: what the owner's include list may call its place, whole names, so
+    that a room whose name only contains another's is never sent by mistake; ts_ms: the message's time;
     source: what the app's fetch needs to get it."""
     id: str
     message: str
     n: int
-    place: str
+    names: tuple
     ts_ms: int
     source: object
 

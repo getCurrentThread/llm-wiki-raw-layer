@@ -33,7 +33,7 @@ class Images(unittest.TestCase):
     def setUp(self):
         self.fx = Fixture()
         self.addCleanup(h.force_rmtree, self.fx.base)
-        self.fx.write_config(mm_url="https://mm.example", mm_images_include=["개발"])
+        self.fx.write_config(mm_url="https://mm.example", mm_images_include=["개발 채널"])
         self.posts, self.asked, self.sent = [], [], []  # the archive; the server paths fetched; the [file=N] lines sent
 
     def capture(self, *posts):
@@ -124,7 +124,8 @@ class Images(unittest.TestCase):
         self.assertEqual({p.id for p in self.pictures()}, {"mm:imgtext:f2", "mm:imgtext:f3"})
         self.capture({**gone, "delete_at": NOW})
         p, = self.pictures()
-        self.assertEqual((p.id, p.message, p.n, p.place, p.ts_ms), ("mm:imgtext:f2", "mm:post:p1", 1, "개발 채널", NOW))
+        self.assertEqual((p.id, p.message, p.n, p.names, p.ts_ms),
+                         ("mm:imgtext:f2", "mm:post:p1", 1, ("개발 채널", "t", "t/개발 채널"), NOW))
 
     def test_a_capture_that_is_committing_is_left_alone(self):
         self.capture(post("p1", "ca", "", NOW, files=[picture("f1", "p1")]))
@@ -159,6 +160,17 @@ class Images(unittest.TestCase):
         rc, out, _err = self.run_step("--limit", "1")
         self.assertEqual((rc, "candidates=2 new=2 text=1 " in out, " left=1 " in out, self.asked),
                          (0, True, True, ["/files/f1/preview"]))
+
+    def test_an_include_is_a_whole_name(self):
+        photo = lambda n, c: [post(f"p{n}", c, "", NOW, files=[picture(f"f{n}", f"p{n}")])]     # noqa: E731
+        self.fx.mm_write({"ca": {"path": "o/ca.jsonl", "display": "Dev", "team": "one", "posts": photo(1, "ca")},
+                          "cb": {"path": "o/cb.jsonl", "display": "Dev 잡담", "team": "one", "posts": photo(2, "cb")},
+                          "cc": {"path": "o/cc.jsonl", "display": "Dev", "team": "two", "posts": photo(3, "cc")}})
+        self.recapture()
+        for include, n in ((["dev"], 2), (["Dev 잡"], 0), (["ONE"], 2), (["two/Dev"], 1), (["two/Dev", "one"], 3)):
+            with self.subTest(include=include):
+                self.fx.write_config(mm_url="https://mm.example", mm_images_include=include)
+                self.assertEqual(self.run_step("--dry-run")[1], f"images: mattermost dry-run candidates={n} new={n}")
 
     def test_a_run_that_ends_early_says_why(self):
         self.fakes([])

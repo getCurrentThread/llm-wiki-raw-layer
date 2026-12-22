@@ -8,7 +8,8 @@ INCLUDE, ORIGIN = "mm_images_include", "mm_image_text"
 
 def pictures(cfg, con, now_ms):
     """The pictures of the posts in the ledger that are neither gone nor deleted; con is the app's index."""
-    labels = {cid: label or name for cid, label, name in con.execute("SELECT channel_id, label, name FROM channels")}
+    names = {cid: (label or name, team, f"{team}/{label or name}") for cid, label, name, team in con.execute(
+        "SELECT channel_id, label, name, team FROM channels")}
     since = now_ms - cfg.mm_images_days * 86_400_000
     out = []
     for rec in latest(cfg.raw, "mm_archive", "post", since):
@@ -16,7 +17,7 @@ def pictures(cfg, con, now_ms):
         if rec["op"] != "put" or post.get("delete_at") or ts_ms < since:        # an old post can have a new version
             continue
         files = (post.get("metadata") or {}).get("files") or []
-        out += [Picture(f"mm:{KIND}:{f['id']}", rec["key"], n, labels.get(post["channel_id"], ""), ts_ms, f)
+        out += [Picture(f"mm:{KIND}:{f['id']}", rec["key"], n, names.get(post["channel_id"], ()), ts_ms, f)
                 for n, f in enumerate(files) if str(f.get("mime_type")).startswith("image/")]
     return out
 

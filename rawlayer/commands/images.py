@@ -7,7 +7,8 @@ that a search finds the picture's message. All the text of a picture is kept, up
 mm-brief, where the idea comes from, kept only what it needed for a schedule.
 
 It sends private pictures to Claude: run it only on the owner's explicit yes. It takes the pictures of the rooms and
-channels the config names (mm_images_include, kk_images_include: substrings of the label, casefolded; empty = none,
+channels the config names (mm_images_include, kk_images_include: whole names, casefolded: a room's title; a channel's,
+its team's or team/channel; empty = none,
 refused) in the messages the ledger already has: mattermost, the last mm_images_days days; kakaotalk, the 3 days a
 photo's link works. It runs as the owner, whose sign-in to Claude Code it uses, and is refused as LocalSystem.
 
@@ -57,14 +58,14 @@ def main(argv=None):
             raise s.usage(f"{a.app} has no pictures to read (no {a.app}/images.py)")
         app = importlib.import_module(a.app + ".images")
         cfg = Config(a.config or registry.default_config(a.app))
-        include = [part.casefold() for part in getattr(cfg, app.INCLUDE)]
+        include = {name.casefold() for name in getattr(cfg, app.INCLUDE)}
         if not include:
             raise s.usage(f"{app.INCLUDE} is empty in the config: it names the rooms or channels whose pictures may go "
                           "to Claude")
         con, _meta, _fresh = s.open_search(cfg.data_root, s.complete(registry.search_modules()[a.app].APP))
         try:
             pictures = [p for p in app.pictures(cfg, con, int(time.time() * 1000))
-                        if any(part in p.place.casefold() for part in include)]
+                        if include & {name.casefold() for name in p.names}]
         finally:
             con.close()
         rc, counts = images.run(cfg.data_root, app.ORIGIN, pictures, None if a.dry_run else app.fetcher(cfg),

@@ -50,7 +50,7 @@ def pictures(cfg, con, now_ms):
         for n, link in enumerate(links(rec["native"])):
             expires = EXPIRES.search(link)
             if not expires or int(expires[1]) * 1000 > now_ms:
-                out.append(Picture(f"kakao:{key[1]}:{KIND}:{key[2]}:{n}", rec["key"], n, titles.get(key[1], ""),
+                out.append(Picture(f"kakao:{key[1]}:{KIND}:{key[2]}:{n}", rec["key"], n, (titles.get(key[1], ""),),
                                    ts_ms, link))
     return out
 

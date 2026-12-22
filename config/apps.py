@@ -77,8 +77,8 @@ APPS = {app.label: app for app in (
                                                 "the app password file", "app password")),
 
     # config.json "sources": absolute paths that must exist
-    # kk_images_include: the rooms whose photos `manage.py images kakaotalk` sends to Claude (substrings of the
-    # title, casefolded; [] = none)
+    # kk_images_include: the rooms whose photos `manage.py images kakaotalk` sends to Claude (whole titles,
+    # casefolded; [] = none)
     App("kakaotalk", source_keys=("backup_decrypted", "kakao_user_dir", "keystore"),
         options=(Option("kk_images_include", [], identifiers),),
         wiki=(None, "chat"),        # `manage.py collect`: a chat layout, no config keys (settings: the command line)
@@ -92,8 +92,8 @@ APPS = {app.label: app for app in (
     # runs the app's fetch step first (mattermost/fetch.py); mm_url is the server and mm_token_file a private file
     # under the data parent holding the session token `--login` writes. mm_files_max_mb: the fetch step also keeps
     # each attached file of at most this many MB (0: none). mm_images_include: the channels whose pictures
-    # `manage.py images mattermost` sends to Claude (substrings of the label, casefolded; [] = none), of the posts of
-    # the last mm_images_days days.
+    # `manage.py images mattermost` sends to Claude, of the posts of the last mm_images_days days: whole
+    # names, casefolded, of channels, of teams (every channel of it; the name in the URL) or team/channel; [] = none.
     App("mattermost", archive="mm",
         options=(Option("mm_exclude_patterns", [], identifiers, attr="mm_exclude"),
                  Option("mm_sync", False, boolean), Option("mm_url", "", _https),

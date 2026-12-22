@@ -576,8 +576,9 @@ counts only. Source files removed by Claude Code's cleanup remain archived; do n
 under its message. It sends private pictures to Claude, on the owner's own Claude Code sign-in: turn it on, run it or
 schedule it only on the owner's explicit yes. What it takes, keeps and prints: `python -s -B manage.py images <app> --help`.
 
-1. The owner names the channels or rooms in `mm_images_include` / `kk_images_include`: a list of plain text fragments
-   of their names, ignoring case. Never report them.
+1. The owner names the channels or rooms in `mm_images_include` / `kk_images_include`: a list of whole names, ignoring
+   case; for mattermost a channel, `team/channel` or a team (all its channels; the team's name in the URL). A renamed
+   room falls out of the list. Never report them.
 2. `python -s -B manage.py images <app> --dry-run`. Gate: exit 0; report `candidates` and `new`.
 3. A first `python -s -B manage.py images <app> --limit 10`. Gate: exit 0 and a `text` above 0; report the counts and
    `cost_usd`. The next capture records and indexes the texts. The answers are in `<DATA_ROOT>\image_text.json`: never

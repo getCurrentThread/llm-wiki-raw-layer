@@ -41,7 +41,7 @@ class Images(unittest.TestCase):
         make_room(self.fx.backup / "301.sqlite", 301, 0)        # what titles the room
         (self.fx.backup / "_manifest.json").write_text(json.dumps({"decrypted": [{"chatId": "301", "title": "우리 반"}]}), encoding="utf-8")
         self.fx.config_path.write_text(json.dumps({**json.loads(self.fx.config_path.read_text(encoding="utf-8")),
-                                                   "kk_images_include": ["우리"]}), encoding="utf-8")
+                                                   "kk_images_include": ["우리 반"]}), encoding="utf-8")
         self.key = E.key_for(301)
         E.write_keystore(self.fx.keystore, {301: self.key})
 
