@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .. import conf
 from ..core import search as s
+from ..search import fts
 
 _KEPT = ("mode", "total", "normalized_query", "relaxed", "index", "notes", "error", "message", "rc")
 ALSO = ("app", "date", "room", "channel", "team", "guild", "sender")       # what --dedup's also names of a folded row
@@ -15,18 +16,28 @@ CUT = ("text", "tools", "recipients")                                       # wh
 PLACE_KEYS = ("room", "channel", "page_title", "subject", "project")        # where a row is from, by app
 
 
-def merge(envs, limit=20, sort="rank", dedup=False, fields=None, max_text=0):
+def _searched(row):
+    """The parts of a row that its app's search reads, as one text."""
+    return "\n".join([row.get("text") or "", row.get("tools") or "", *map(str, row.get("files") or ())])
+
+
+def merge(envs, limit=20, sort="rank", dedup=False, fields=None, max_text=0, literal=False):
     """One envelope from each app's ({app: envelope}): the rows tagged with their app -- by date for --sort
     newest/oldest (undated rows last), timeline rows by month (the newest `limit`, as an app keeps its own: taking
-    turns cut each app's newest months), else taking turns (ranks of different indexes do not compare) -- cut to
-    `limit`, their texts cut at `max_text` after --dedup compared them whole; the apps' totals added up; each app's
-    own total, index, notes or error under "apps"."""
+    turns cut each app's newest months), else by how far each falls short of the query (fts.shortfall), the apps
+    taking turns among equals (ranks of different indexes do not compare) -- cut to `limit`, their texts cut at
+    `max_text` after --dedup compared them whole; the apps' totals added up; each app's own total, index, notes or
+    error under "apps"."""
     per = [[dict(r, app=app) for r in env.get("rows", [])] for app, env in envs.items()]
     timeline = any(env.get("mode") == "timeline" for env in envs.values())
     if timeline:
         rows = s.clip_buckets(sorted(itertools.chain(*per), key=lambda r: r.get("bucket") or ""), limit)[0]
     elif sort == "rank":
         rows = [r for turn in itertools.zip_longest(*per) for r in turn if r is not None]
+        query = next((env["query"] for env in envs.values() if env.get("query") and env.get("mode") == "hits"), None)
+        if query:
+            marks = s.compile_query(query, literal)[0].marks
+            rows.sort(key=lambda r: fts.shortfall(_searched(r), marks, bool(envs[r["app"]].get("relaxed"))))
     else:
         rows = list(itertools.chain(*per))
         undated = [r for r in rows if (r.get("date") or "?") == "?"]
@@ -136,7 +147,7 @@ def search_all(apps, argv):
     s.setup_stdio()
     env = merge(envs, own.limit, own.sort, own.dedup,
                 [f.strip() for f in own.fields.split(",")] if own.fields and own.fields != "all" else None,
-                own.max_text)
+                own.max_text, "--literal" in rest)
     if not full:
         env = s.compact_env(env)
     print(s.lines(env, int(own.width) if own.width.isdigit() else 140, PLACE_KEYS) if own.format == "lines"

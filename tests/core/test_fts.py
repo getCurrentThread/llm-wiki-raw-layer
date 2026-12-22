@@ -489,6 +489,22 @@ class HighlightTest(unittest.TestCase):
         h.forall(check, SNIPPET_CASES)
         self.assertGreater(min(seen.values()), 30, seen)
 
+    def test_shortfall(self):
+        """A row that matched lacks nothing; one of a relaxed search lacks the share of terms it does not hold, of the OR
+        group it lacks least of. Without OR the second value grows with the distance between the terms."""
+        gap = lambda n: "서버" + "." * n + "장애"  # noqa: E731
+        for query, text, relaxed, want in (
+                ("서버 장애", gap(1), False, (0, 0)), ("서버 장애", gap(16), False, (0, 0)), ("서버 장애", gap(17), False, (0, 1)),
+                ("서버 장애", gap(616), False, (0, 4)), ("서버 장애", gap(617), False, (0, 5)), ("서버 장애", "자료", False, (0, 5)),
+                ("서버", "자료", False, (0, 0)), ("서버 OR 장애", gap(300), False, (0, 0)),
+                ("서버 장애 회의 api", gap(17), True, (0.5, 1)), ("서버 장애 회의 api", "서버 서버", True, (0.75, 0)),
+                ("서버 회의 OR 장애", gap(300), True, (0, 0)), ("서버 장애", "", True, (1, 0))):
+            with self.subTest(query=query, text=text[:20], relaxed=relaxed):
+                self.assertEqual(fts.shortfall(text, build_fts_query(query).marks, relaxed), want)
+        made = {}
+        marks = build_fts_query(normalize.rewrite("송금을 보냈다", made=made), made).marks      # two groups of the same terms
+        self.assertEqual([fts.shortfall(t, marks, True) for t in ("송금 보내기", "보냈다 보내")], [(0, 0), (0.5, 0)])
+
     def test_a_long_text_with_a_frequent_term(self):
         """A term on every second character of 200,000: the snippet takes well under a second (it was quadratic)."""
         start = time.perf_counter()

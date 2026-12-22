@@ -666,6 +666,33 @@ class TestOutputForms(unittest.TestCase):
                 self.assertEqual([(r["bucket"], r["app"]) for r in env["rows"]], want[-limit:] if limit else want)
                 self.assertEqual(env["total"], 9)
 
+    def test_search_all_puts_the_best_answers_first(self):
+        """`search all` by rank: rows that hold every term come before the rows of an app that relaxed the query, those by
+        the share of the terms they hold; among equals the rows whose terms stand closer; then the apps take turns.
+        A file's name counts. One word, alternatives and --sort leave the apps taking turns or the dates in order."""
+        far = " 가나다라" * 30
+        rows = lambda *texts, **kw: [{"text": t, "date": f"2024-01-0{9 - i}", **kw} for i, t in enumerate(texts)]  # noqa: E731
+        strict = {"mode": "hits", "total": 2, "rows": rows("서버" + far + " 장애", "서버 장애")}
+        relaxed = {"mode": "hits", "total": 3, "relaxed": True, "rows": rows("서버" + far + " 장애", "장애", "잡담 서버")}
+        files = {"mode": "hits", "total": 1, "rows": rows("자료", files=["서버 장애.pdf"])}
+
+        def order(query, sort="rank", **envs):
+            env = search_cmd.merge({app: {**copy.deepcopy(e), "query": query} for app, e in envs.items()}, 20, sort)
+            return [(r["app"], next(i for i, x in enumerate(envs[r["app"]]["rows"]) if x["text"] == r["text"])) for r in env["rows"]]
+        self.assertEqual(order("서버 장애", a={**relaxed, "rows": rows("장애", "잡담 서버")}, b=strict, c=files),
+                         [("c", 0), ("b", 1), ("b", 0), ("a", 0), ("a", 1)])
+        self.assertEqual(order("서버 장애 없는말", a=relaxed, b={**relaxed, "rows": rows("서버 장애")}),
+                         [("b", 0), ("a", 0), ("a", 1), ("a", 2)])
+        turns = [("a", 0), ("b", 0), ("a", 1), ("b", 1)]
+        for query in ("서버", "서버 OR 장애", "서버 기록 OR 장애"):
+            self.assertEqual(order(query, a=strict, b=strict), turns, query)
+        self.assertEqual(order("서버 장애", "newest", a=strict, b=strict), turns)
+        stem = {**strict, "rows": rows("배포 장애" + far + " 배포가")}
+        for literal, first in ((False, "a"), (True, "b")):          # --literal: "배포" alone is not the term
+            env = search_cmd.merge({"a": {**stem, "query": "배포가 장애"}, "b": {**strict, "rows": rows("배포가" + far[:40] + " 장애")}},
+                                   literal=literal)
+            self.assertEqual(env["rows"][0]["app"], first)
+
     def test_search_all_merges_the_apps(self):
         """For 0-6 apps each answering an envelope (random rows, totals and dates, some missing or "?"), an error
         envelope, text or a JSON non-object, and any --limit and --sort: the total is the sum of the apps' totals; at most

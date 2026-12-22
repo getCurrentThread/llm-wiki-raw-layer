@@ -100,6 +100,7 @@ table's `rank` weigh a `tng` match TITLE_WEIGHT times an `ng` match, so title hi
 """
 
 import functools
+import math
 import re
 import unicodedata
 from operator import add as _concat
@@ -283,6 +284,7 @@ class Mark(NamedTuple):
     text: str           # folded as occurrences() folds a text, without the `*`
     spaced: bool        # a lone space may stand between two of its N characters
     prefix: bool        # its right edge is open
+    group: int          # the number of the OR group it stands in
 
 
 class Query(NamedTuple):
@@ -361,7 +363,7 @@ def build_fts_query(query: str, made=None) -> Query:
         if op != "NOT":
             number = numbers.setdefault((is_phrase, prefix, made.get(text, text)), len(numbers))
             folded = unicodedata.normalize("NFC", text).casefold()
-            marks.append(Mark(number, folded, not (literal or pair), prefix))
+            marks.append(Mark(number, folded, not (literal or pair), prefix, len(groups) - 1))
         if literal:
             needle = t + SEP if prefix else t       # a trailing SEP tells rs_contains the right edge is open ("AES-25*")
             if op == "NOT":
@@ -554,10 +556,10 @@ def occurrences(flat: str, marks) -> list:
     as a space here, so a phrase across one is found although the search does not count it."""
     folded, owner = _fold_map(flat)
     out = set()
-    for m in set(marks):
-        for hit in _pattern(*m[1:]).finditer(folded):
+    for term, *look in {m[:4] for m in marks}:
+        for hit in _pattern(*look).finditer(folded):
             k, e = hit.span()
-            out.add((owner[k], owner[e - 1] + 1, m.term))
+            out.add((owner[k], owner[e - 1] + 1, term))
     return sorted(out, key=lambda o: (o[1], o[0], o[2]))
 
 
@@ -572,6 +574,26 @@ def best_window(found, width: int):
             key = len(starts), min(starts.values()) - b
             best = frozenset(starts), min(starts.values()), b
     return best
+
+
+def shortfall(text: str, marks, relaxed: bool):
+    """A sort key, best first: how far a row a search returned falls short of the query of marks. First the share of
+    the terms it lacks, of the OR group it lacks least of: 0 unless the search was relaxed. Then, for a query without
+    OR, how far apart the terms it holds stand: 0 within 20 characters, 1 within 60, 2 within 140, 3 within 300, 4
+    within 620, 5 beyond or when the text does not hold them (a file name may)."""
+    groups = {}
+    for m in marks:
+        groups.setdefault(m.group, set()).add(m.term)
+    terms, *others = {frozenset(g) for g in groups.values()}      # the forms of one term make groups of the same terms
+    if not relaxed and (others or len(terms) == 1):
+        return 0.0, 0
+    found = occurrences(flatten(text), marks)
+    held = {term for *_, term in found}
+    lacks = min(len(g - held) / len(g) for g in (terms, *others)) if relaxed else 0.0
+    if others or relaxed and len(held) < 2:
+        return lacks, 0
+    near, a, b = best_window(found, 620)
+    return lacks, int(math.log2(1 + (b - a - 1) / 20)) if len(near) == len(held if relaxed else terms) else 5
 
 
 def highlight(message: str, marks, width: int = 140, mark=("[", "]")) -> str:
