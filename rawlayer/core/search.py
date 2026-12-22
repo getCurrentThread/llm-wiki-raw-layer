@@ -36,6 +36,8 @@ APP, the app contract ([default]; a key without one is required):
   deleted_sql          hides a deleted row unless --include-deleted [t.deleted = 0]
   when                 (column of t, its units per second): what --since/--until compare [(ts_ms, 1000)]
   hide(a)              " AND ..." on the rows of the default neighbours [" AND <deleted_sql>" unless --include-deleted]
+  cap_short            a row shorter than the average ranks as one of average length, so the newest of the short rows
+                       comes first instead of the shortest (short_cap()) [false]
   sort_cols            the keyset sort key, outermost first: the browse order and the --before/--after cursor
   cursor(value, flag)  a cursor -> its sort key values (a usage() failure when it is malformed)
   context_col          the column --context's neighbours share
@@ -73,6 +75,7 @@ import datetime as dt
 import gzip
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -123,7 +126,7 @@ def complete(app):
            "text_col": "message", "deleted_sql": "t.deleted = 0", "arguments": (), "check": lambda a: None,
            "unit": None, "sender_help": "substring of the sender name (or an exact user id)", "hits_noun": "messages",
            "shared": (), "also": ("date", "sender"), "cut": ("text",), "place": None, "title": False, "list": None,
-           "when": ("ts_ms", 1000), **app}
+           "cap_short": False, "when": ("ts_ms", 1000), **app}
     if "origin" in out:
         out.setdefault("origins", (out["origin"],))
     out.setdefault("container", out.get("context_col"))
@@ -925,20 +928,32 @@ def body(app, q, flt, extra_where=(), extra_params=()):
     return f"FROM {frm} WHERE " + (" AND ".join(where) or "1"), [*params, *flt["params"], *extra_params]
 
 
+def short_cap(con, app, q):
+    """FTS5's rank for a row of average length that holds each phrase of q once: bm25's length and frequency parts
+    cancel out there, which leaves the sum of the phrases' idf."""
+    fts, rows = app["table"] + "_fts", con.execute(f"SELECT coalesce(max(id), 0) FROM {app['table']}").fetchone()[0]
+    held = [con.execute(f"SELECT count(*) FROM {fts} WHERE {fts} MATCH ?", (phrase,)).fetchone()[0]
+            for phrase in q.fts.split(" AND ")]
+    return -sum(max(math.log((rows - n + 0.5) / (n + 0.5)), 1e-6) for n in held)
+
+
 def ranked(con, app, q, flt, n, sort="rank", terms=()):
     """The ids of the best n rows matching q (by how many of terms, a Query each, a row matches; then rank, then
-    recency; or by date). Matches whose text still needs a
-    check (a literal, two-character or excluded term) are sorted first and checked in that order until n pass: the
-    check reads a row's whole text, so checking every match before the sort costs seconds on long texts."""
+    recency; or by date). Matches whose text still needs a check (a literal, two-character or excluded term) are sorted
+    first and checked in that order until n pass: the check reads a row's whole text, so checking every match before
+    the sort costs seconds on long texts."""
     cols, fts, op = app["sort_cols"], app["table"] + "_fts", []
     if sort != "rank":
         order = ", ".join(f"t.{c}" + (" DESC" if sort == "newest" else "") for c in cols)
     else:
-        order = (f"{fts}.rank, " if q.fts else "") + ", ".join(f"t.{c} DESC" for c in cols)
+        rank = [f"{fts}.rank"] if q.fts else []
+        if rank and app["cap_short"] and " OR " not in q.fts:
+            rank, op = [f"max({fts}.rank, ?)"], [short_cap(con, app, q)]
+        order = ", ".join(rank + [f"t.{c} DESC" for c in cols])
         if terms:
             held = [body(app, term, {"where": [], "params": []}) for term in terms]
             order = " + ".join(f"(t.id IN (SELECT t.id {sql}))" for sql, _ in held) + " DESC, " + order
-            op = [p for _, ps in held for p in ps]
+            op = [p for _, ps in held for p in ps] + op
     if q.fts and (q.verify or q.weak or q.alt or q.exclude):
         inner, ip = body(app, q._replace(verify=[], weak=[], alt=(), exclude=[]), flt)
         _frm, checks, cp = tx.sql_parts(q._replace(fts="", exclude_fts=""), app["query_table"], fts,

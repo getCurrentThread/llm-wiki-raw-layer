@@ -507,6 +507,7 @@ APP = {
     "fold": fold, "derive": derive, "finish": finish,
     "doc": __doc__.split("\n\n")[0], "when": ("ts", 1),
     "sort_cols": ("ts", "log_no", "id"),    # the row id: rows can share (ts, log_no)
+    "cap_short": True,                      # most messages are a few words: bm25 put the ones of one word first
     "cursor": cursor, "context_col": "chat_id",
     "fields": ("date", "room", "sender", "text", "deleted", "edited", "gone"),
     "shared": ("room",), "also": ("date", "room", "sender"), "place": "room",

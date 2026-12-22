@@ -910,6 +910,20 @@ class TestQueries(unittest.TestCase):
         h.forall(check, self.CASES)
         self.assertTrue(all(seen[k] > 5 for k in ("verify", "weak", "alt", "exclude")), seen)
 
+    def test_cap_short_leaves_the_order_of_short_rows_to_their_dates(self):
+        """With cap_short a row shorter than the average ranks as one of average length: such rows come newest first, a
+        row of twice the length or more after them. Without it, or beside OR, the shortest comes first."""
+        texts = ["회의", "회의 자료", "회의 자료 정리", "회의 " + "긴 설명 " * 12] + ["다른 이야기가 여기 이어진다"] * 20
+        con = self.corpus([rec(f"toy:{i}", 1, v=t, ts=T.T0 + i) for i, t in enumerate(texts)])
+        a = args()
+        flt = s.filters(APP, a, 0)
+        ranks = lambda app, query: [r["key"][4:] for r in s.hits(con, app, a, s.compile_query(query)[0], flt, 0)["rows"]]  # noqa: E731
+        capped = {**APP, "cap_short": True}
+        self.assertEqual((ranks(APP, "회의"), ranks(capped, "회의")), (["0", "1", "2", "3"], ["2", "1", "0", "3"]))
+        self.assertEqual((ranks(APP, "회의 자료"), ranks(capped, "회의 자료")), (["1", "2"], ["2", "1"]))
+        self.assertEqual(ranks(capped, "회의 OR 없는말"), ranks(APP, "회의 OR 없는말"))
+        self.assertEqual(s.hits(self.corpus([]), capped, a, s.compile_query("회의")[0], flt, 0)["total"], 0)
+
     def test_a_relaxed_ranking_counts_the_typed_terms(self):
         """For all toy corpora and relaxed queries (literal, one-character and excluded terms, verb forms): ranked() with
         the terms gives the rows it gives without them, by how many of the terms' own matches a row is in, the

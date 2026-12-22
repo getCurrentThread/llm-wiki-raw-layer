@@ -3,6 +3,7 @@
 never-indexed rows, hit fields, the fold's purge and origin bits. Not covered, on purpose: source precedence
 (kakao.merge), filter/mode variants (core)."""
 import json
+import sqlite3
 import unittest
 from contextlib import closing
 
@@ -185,6 +186,17 @@ class TestApplier(unittest.TestCase):
         self.assertNotIn(1, kakao.RANK.values())
         for mask in range(8):
             self.assertEqual(kakao.origin_names(mask), [o for o, r in before.items() if mask >> r & 1 and o != "mac_db"])
+
+    def test_a_recent_message_comes_before_an_old_one_of_one_word(self):
+        """Among messages shorter than the average the newest comes first, not the shortest."""
+        texts = ["회의", "회의 언제", "내일 회의 자료 준비"] + ["점심에 무엇을 먹을지 이야기하는 다른 대화입니다"] * 9
+        appfix.fold_manifest(self.con, kakao.APP, self.st, 1, [
+            self.rec("backup_decrypted", f"kakao:9:msg:{i}", 1, native={"message": t, "type": 1, "sendAt": kst(2024, 12, 1) + i})
+            for i, t in enumerate(texts, 1)])
+        app, self.con.row_factory = s.complete(kakao.APP), sqlite3.Row
+        a = s.search_parser(app).parse_args(["회의"])
+        got = s.hits(self.con, app, a, s.compile_query("회의")[0], s.filters(app, a, 0), 0)
+        self.assertEqual([r["log_id"] for r in got["rows"]], ["3", "2", "1"])
 
     def test_purge_stale_and_bad_records(self):
         key = "kakao:9:msg:1"
