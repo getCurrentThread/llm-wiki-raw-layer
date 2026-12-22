@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -68,6 +69,10 @@ class DigestTest(unittest.TestCase):
         self.put("d-none-작업기록", worklog("alpha", "", ""))                             # no period: skipped
         self.state = self.root / "jobs"
         self.state.mkdir()
+        self.commit_vault = D.R.commit_vault
+        p = mock.patch.object(D.R, "commit_vault")
+        self.commit = p.start()
+        self.addCleanup(p.stop)
 
     def put(self, stem, text):
         (self.wl / f"{stem}.md").write_bytes(text.encode("utf-8"))
@@ -205,7 +210,8 @@ class DigestTest(unittest.TestCase):
         rep, _ = self.go(f, project="alpha", month="2026-01")
         self.assertEqual((wl.read_bytes(), stub.read_text("utf-8")), (before, "stub\n"))
         self.assertFalse((self.root / "wiki" / "concepts" / "new.md").exists())
-        self.assertEqual(len(list((self.state / "rejected").rglob("new.md"))), 1)
+        self.assertEqual(sorted(p.name for p in (self.state / "rejected").rglob("*.md")),
+                         ["a-2026-01-x-작업기록.md", "new.md", "s.md"])   # what the call wrote there is kept
         self.assertEqual((self.root / "wiki" / "entities" / "alpha.md").read_text("utf-8"), "changed\n")
         e = D.load_state(self.state)["digests"]["alpha|2026-01"]
         self.assertEqual((rep["digests_done"], rep["outcomes"], e["status"]), (1, {"error": 1}, "done"))
@@ -276,11 +282,37 @@ class DigestTest(unittest.TestCase):
         cmd = D.argv("x")
         allowed = cmd[cmd.index("--allowedTools") + 1:cmd.index("--permission-mode")]
         self.assertNotIn("Read(./**)", allowed)
-        self.assertEqual(cmd[cmd.index("--disallowedTools") + 1], "Read(./raw/**)")
+        denied = cmd[cmd.index("--disallowedTools") + 1:cmd.index("--permission-mode")]
+        self.assertEqual(cmd.count("--disallowedTools"), 1)
+        for a in ("Read(./raw/**)", "Edit(./wiki/schedules/**)", "Write(./wiki/overview.md)"):
+            self.assertIn(a, denied)
         for a in ("Read(./wiki/**)", "Read(./schema.md)", "Write(./wiki/**)", "Edit(./wiki/**)"):
             self.assertIn(a, allowed)
         for flag in ("--safe-mode", "--restricted", "--no-session-persistence", "--append-system-prompt-file"):
             self.assertIn(flag, cmd)
+
+    def test_a_run_commits_the_vault_before_and_after_its_calls(self):
+        noop = mock.Mock(return_value=Fake.OK)
+        self.go(dry=True)
+        self.commit.assert_not_called()
+        self.go(noop, limit=0)
+        self.assertEqual([c[0][2] for c in self.commit.call_args_list], ["before a digest run"])
+        self.commit.side_effect = RuntimeError("git")
+        with self.assertRaises(RuntimeError):
+            self.go(noop)
+        noop.assert_not_called()                                                 # no call without a commit
+
+    def test_the_history_is_the_one_of_the_dev_ingest(self):
+        self.commit.side_effect = self.commit_vault                              # the real one
+        vault, state = self.root / "dev-brain", self.root / "data-jobs" / "digest"
+        vault.mkdir()
+        (self.root / "wiki").rename(vault / "wiki")
+        state.mkdir(parents=True)
+        with mock.patch.object(D.R, "touched_lint", return_value={}):
+            D.run(vault, state, None, None, 1, False, Fake())
+        out = subprocess.run(["git", f"--git-dir={state.parent / 'vault-history' / 'dev-brain.git'}", "log",
+                              "--format=%s"], capture_output=True, check=True, creationflags=D.R.NO_WINDOW).stdout
+        self.assertEqual(out.decode().splitlines(), ["after a digest run", "before a digest run"])
 
     def test_main_dry_run_and_lock(self):
         args = ["--vault", str(self.root)]

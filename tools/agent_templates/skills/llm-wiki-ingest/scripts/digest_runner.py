@@ -19,11 +19,14 @@ done when its page, written by the call, names every one of its worklogs in `sou
 <--state>\state.json {"v": 1, "digests": {"<project>|<YYYY-MM>": {sha256 (of the worklogs' stems and SHA-256s),
 status (done, pending, failed), attempts, at, and for parts: parts, parts_done}}}; a changed bundle is due again from
 part 1. A run holds the dev ingest's lock (jobs\ingest-dev\ingest.lock). A call may write only its digest pages, its
-projects' entity pages, index.md and log.md: any other wiki file it changes is put back and a file it creates is moved
-to jobs\digest\rejected\ (the outcome is "error"; its digests still count when complete). The call takes the
-ingest runner's flags with Read narrowed to wiki/, schema.md and purpose.md, and Read(./raw/**) denied.
+projects' entity pages, index.md and log.md: any other wiki file it changes is put back, with what the call wrote kept
+in <--state>\rejected\<time>\, and a file it creates is moved there (the outcome is "error"; its digests still count
+when complete). The call takes the ingest runner's flags with Read narrowed to wiki/, schema.md and purpose.md, and
+Read(./raw/**) denied. The vault is committed to its history before the calls and after them (ingest_runner.py,
+commit_vault).
 
-Exit codes: 0 done | 75 another run holds the lock, or the run stopped on a limit | 1 error.
+Exit codes: 0 done | 75 another run holds the lock, or the run stopped on a limit | 1 error (the reason is in run.log;
+no call is made when the commit before the calls fails).
 """
 import argparse
 import collections
@@ -47,12 +50,7 @@ DIGEST_PAGES = 6         # digests per call: each also edits its entity page, in
 UNSAFE = re.compile(r'[\\/:*?"<>|\s]+')
 MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
 DAY = re.compile(r"\d{4}-\d\d-\d\d")
-
-
-def front(text):
-    """Frontmatter scalars by line (a title YAML cannot parse still yields project and period)."""
-    m = re.match(r"---\r?\n(.*?)\r?\n---", text, re.S)
-    return {k: v.strip().strip("\"'") for k, v in re.findall(r"^(\w+):[ \t]*(.*?)\r?$", m[1], re.M)} if m else {}
+front = R.front          # project_vaults.py uses it from here
 
 
 def period(fm):
@@ -209,8 +207,8 @@ def argv(text):
     cmd = R.argv(text)
     i = cmd.index("Read(./**)")
     cmd = cmd[:i] + ["Read(./wiki/**)", "Read(./schema.md)", "Read(./purpose.md)"] + cmd[i + 1:]
-    j = cmd.index("--permission-mode") + 2
-    return cmd[:j] + ["--disallowedTools", "Read(./raw/**)"] + cmd[j:]
+    j = cmd.index("--disallowedTools") + 1   # into the runner's list
+    return cmd[:j] + ["Read(./raw/**)"] + cmd[j:]
 
 
 def call(vault, text):
@@ -280,12 +278,11 @@ def guard(vault, items):
 
 
 def undo(vault, items, kept, reject_dir):
-    """Put back the files the call changed or deleted but must not write; move files it created there aside.
-    Returns the count."""
+    """Put back the files the call changed or deleted but must not write; what it wrote, and the files it created
+    there, go to reject_dir. Returns the count."""
     for p, old in kept.items():
         if not p.exists() or p.read_bytes() != old:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(old)
+            R.put_back(vault, p, old, reject_dir)
             kept[p] = None
     ok = writable(vault, items)
     new = [p for p in (vault / "wiki").rglob("*") if p.is_file() and p not in kept and p not in ok]
@@ -306,9 +303,9 @@ def one(vault, state, items, part, today, runner, partial_, reject_dir):
     start = time.time() - 1
     r = runner(vault, prompt(items, today, part, partial_))
     result = R.outcome(r)
-    damaged = R.restore_logs(guarded)   # a call that dropped a line: the old file is back, the call failed
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    outside = undo(vault, items, kept, reject_dir / stamp)
+    reject_dir /= time.strftime("%Y%m%d-%H%M%S")
+    damaged = R.restore_logs(vault, guarded, reject_dir)   # a dropped line: the old file is back, the call failed
+    outside = undo(vault, items, kept, reject_dir)
     if (damaged or outside) and result == "ok":
         result = "error"
     now = datetime.datetime.now().isoformat(timespec="seconds")
@@ -356,6 +353,7 @@ def run(vault, state_dir, project, month, limit, dry, runner=call, ingest_state=
                "parts_expected": sum(1 for _, p in calls if p), "worklogs_in_remaining": sum(len(t[2]) for t in todo)}
     if dry:
         return dict(summary, dry_run=True, would_run=min(limit, len(calls))), 0
+    R.commit_vault(vault, state_dir, "before a digest run")   # raises: no call without a way back
     partial_ = partial(vault, ingest_state)
     start, today, rc, records, blocked = time.time() - 1, datetime.date.today().isoformat(), 0, [], set()
     for items, part in calls:
@@ -379,6 +377,8 @@ def run(vault, state_dir, project, month, limit, dry, runner=call, ingest_state=
     if report["digests_done"]:
         report["lint"] = R.touched_lint(vault, start)
     R.log(state_dir, report)
+    if records:
+        R.commit_vault(vault, state_dir, "after a digest run")
     return report, rc
 
 

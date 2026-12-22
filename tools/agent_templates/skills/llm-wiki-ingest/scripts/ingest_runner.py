@@ -17,15 +17,19 @@ headings, and inside a day longer than the cap at line boundaries. A call gets "
 and reads that range itself: no copy of the text is written.
 
 Each call: claude.exe -p in the vault with --safe-mode and --restricted, tools Read Write Edit Glob Grep only (no Bash:
-sources are other people's messages), reads inside the vault only, writes under wiki/ only, no session saved (a saved
-transcript would come back as a claudecode source), SKILL.md as the appended system prompt. No console window: the
-scheduled task runs it with pythonw.
+sources are other people's messages), reads inside the vault only, writes under wiki/ only and not to DENIED, no session
+saved (a saved transcript would come back as a claudecode source), SKILL.md as the appended system prompt. No console
+window: the scheduled task runs it with pythonw.
+
+The way back: a run commits the vault to a history outside it before its calls (also when it has none) and after them
+(commit_vault). A call that damages a page or drops a line of index.md or log.md gets the old file back and counts as
+failed (restore_pages, restore_logs); what it wrote is kept in <state>\rejected\<time>\.
 
 After a run of dev-brain (not --dry-run, not busy) while jobs\project-vaults\registry.json exists: project_vaults.py
 apply, then mirror (plan D: pages move to the project vaults), once the lock is released; the result goes to run.log.
 
 Exit codes: 0 done (failures are recorded in state.json) | 75 another run holds the lock, or the run stopped on a
-limit | 1 error.
+limit | 1 error (the reason is in run.log; no call is made when the commit before the calls fails).
 """
 import argparse
 import collections
@@ -61,6 +65,12 @@ BATCH_FILES = 8          # each source still costs a summary page, index and log
 OVERSIZE = 60_000        # a call takes at most this much of one file (60k characters already fill a third of a call)
 MAX_ATTEMPTS = 3
 CALL_TIMEOUT = 1800
+GIT_TIMEOUT = 300
+DENIED = ("schedules/**", "synthesis/*-허브.md", "overview.md")   # under wiki/: no call writes these
+LOGS = ("index.md", "log.md")
+KEEP_BODY = 0.8          # a call that leaves less of a page's body has damaged the page
+KEEP_OWN = 0.5           # the same for a page made only from sources the call ingests again: it is written anew
+LOCK_AGE = 3600          # a git lock file older than this (GIT_TIMEOUT is less) was left by a git that was killed
 LOG_CAP = 1024 * 1024
 FM = re.compile(r"^---\r?\n(.*?)\r?\n---", re.S)
 # only read when a call failed: a source about rate limits must not stop a run that went well
@@ -202,7 +212,7 @@ def prompt(batch, today, part=None):
         return (f"Headless ingest run (ingest_runner.py), today {today}. Ingest part {part['i']} of {part['n']} of "
                 f"raw/sources/{batch[0]}, lines {part['a']}-{part['b']} (read only those lines), following the "
                 "appended llm-wiki-ingest rules (section \"Oversize parts\"). "
-                + ("This is part 1: create the summary page." if part["i"] == 1 else page))
+                + ("This is part 1: create the summary page, or update it when it exists." if part["i"] == 1 else page))
     lines = [f"Headless ingest run (ingest_runner.py), today {today}. Ingest these {len(batch)} sources, in this "
              "order, following the appended llm-wiki-ingest rules (section \"Headless batch run\"):"]
     lines += [f"{i}. raw/sources/{rel}" for i, rel in enumerate(batch, 1)]
@@ -211,10 +221,13 @@ def prompt(batch, today, part=None):
 
 def argv(text):
     """The claude command line for prompt `text`. --restricted already confines the file tools to the vault; Read is
-    scoped too, so a prompt-injected source cannot make the model read a token or key outside it."""
+    scoped too, so a prompt-injected source cannot make the model read a token or key outside it. Claude Code checks
+    a Write against the Edit(path) rules (https://code.claude.com/docs/en/permissions). A list option ends only at the
+    next option."""
     return [str(CLAUDE), "-p", text, "--model", "sonnet", "--effort", "medium",
             "--safe-mode", "--restricted", "--tools", "Read,Write,Edit,Glob,Grep",
             "--allowedTools", "Read(./**)", "Glob", "Grep", "Write(./wiki/**)", "Edit(./wiki/**)",
+            "--disallowedTools", *(f"{tool}(./wiki/{x})" for x in DENIED for tool in ("Write", "Edit")),
             "--permission-mode", "dontAsk", "--no-session-persistence",
             "--append-system-prompt-file", str(SKILL), "--output-format", "json"]
 
@@ -249,21 +262,114 @@ def outcome(r):
     return "stop" if STOP.search(text) else "error"
 
 
+# ---------- what a call may not do to the wiki ----------
+
+def commit_vault(vault, state_dir, message):
+    """Commit wiki/, schema.md and purpose.md, when one changed, to the vault's local history, vault-history\\<vault
+    name>.git beside the state folder: a .git in the vault or the data folder would make a work tree, and capture
+    refuses a data root in one. A vault with its own .git (a project vault) is skipped. Raises when git fails. The
+    caller holds the ingest lock, so an old git lock file has no owner and is removed.
+    The owner's git config does not apply (no hook, signing or line-ending change), and git packs the history inside a
+    commit (gc.autoDetach), never beside a call."""
+    vault = vault.resolve()
+    if (vault / ".git").exists():
+        return
+    git_dir = state_dir.resolve().parent / "vault-history" / f"{vault.name}.git"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+    def git(*args):
+        p = subprocess.run(["git", "-c", "user.name=llm-wiki", "-c", "user.email=llm-wiki@localhost",
+                            "-c", "gc.autoDetach=false", f"--git-dir={git_dir}", f"--work-tree={vault}", *args],
+                           cwd=vault, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_TIMEOUT,
+                           creationflags=NO_WINDOW)
+        if p.returncode:
+            raise RuntimeError(f"vault history: git {args[0]}: {p.stderr.decode('utf-8', errors='replace')[-500:]}")
+        return p.stdout
+
+    if not (git_dir / "HEAD").exists():
+        git_dir.parent.mkdir(parents=True, exist_ok=True)
+        git("init", "--quiet", "--template=")
+        # in the repository's own config: a restore by hand runs under the owner's, where autocrlf may be on
+        git("config", "core.autocrlf", "false")
+        git("config", "core.quotepath", "false")
+        git("config", "core.longpaths", "true")
+    for p in (git_dir / "index.lock", git_dir / "HEAD.lock", *(git_dir / "refs" / "heads").glob("*.lock")):
+        if p.exists() and time.time() - p.stat().st_mtime > LOCK_AGE:
+            p.unlink()
+    git("add", "--all", "--force", "--", *(x for x in ("wiki", "schema.md", "purpose.md") if (vault / x).exists()))
+    if git("diff", "--cached", "--name-only"):
+        git("commit", "--quiet", "-m", message)
+
+
+def put_back(vault, p, old, reject_dir):
+    """Write the bytes `old` to the wiki file p; the text p holds now is kept under reject_dir."""
+    if p.exists():
+        dst = reject_dir / p.relative_to(vault)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(p.read_bytes())
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(old)
+
+
 def guard_logs(vault):
     """The bytes of index.md and log.md: a call may only add lines to them (digest_runner.py uses this too)."""
-    paths = [vault / "wiki" / n for n in ("index.md", "log.md")]
+    paths = [vault / "wiki" / n for n in LOGS]
     return {p: p.read_bytes() for p in paths if p.exists()}
 
 
-def restore_logs(guarded):
+def restore_logs(vault, guarded, reject_dir):
     """Put back each guarded file that lost a line; returns their names."""
     text = lambda b: b.decode("utf-8", errors="replace")  # noqa: E731
     damaged = [p for p, old in guarded.items()
                if not p.exists() or collections.Counter(text(old).splitlines())
                - collections.Counter(text(p.read_bytes()).splitlines())]
     for p in damaged:
-        p.write_bytes(guarded[p])
+        put_back(vault, p, guarded[p], reject_dir)
     return [p.name for p in damaged]
+
+
+def guard_pages(vault):
+    """The bytes of every page but index.md and log.md (guard_logs) and the DENIED ones, which other jobs write during a
+    call: a restore could undo their edits."""
+    w = vault / "wiki"
+    return {p: p.read_bytes() for p in w.rglob("*.md")
+            if not any(p.relative_to(w).full_match(x) for x in DENIED + LOGS)}
+
+
+def damaged_page(old, new, again=()):
+    """True when the page text `new` changes the type, title or created of `old`, lacks one of its sources, or holds
+    less than KEEP_BODY of its body. A page whose sources are all in `again` may get a new title and shrink to
+    KEEP_OWN."""
+    a, b, sources = front(old), front(new), set(page_sources(old))
+    own = bool(sources) and sources <= set(again)
+    return (any(a.get(k) and a[k] != b.get(k) for k in ("type", "created", *(() if own else ("title",))))
+            or not sources <= set(page_sources(new))
+            or len(FM.sub("", new)) < (KEEP_OWN if own else KEEP_BODY) * len(FM.sub("", old)))
+
+
+def restore_pages(vault, kept, reject_dir, again=()):
+    """Put back each page of `kept` (guard_pages) that is damaged now (damaged_page); returns, per page, the sources its
+    old and new text name.
+    Not covered: who made the change (a page the owner retitles or cuts during the call is put back too, and what
+    someone else added to a damaged page goes with it; reject_dir has that text), a page that is gone (no call can
+    delete one, so someone moved it: it stays gone), smaller losses (the old text is in the history, when a run
+    committed it), and a write between the read and the restore."""
+    out = []
+    for p, old in kept.items():
+        if not p.exists() or (new := p.read_bytes()) == old:
+            continue
+        a, b = (x.decode("utf-8", errors="replace") for x in (old, new))
+        if damaged_page(a, b, again):
+            put_back(vault, p, old, reject_dir)
+            out.append({*page_sources(a), *page_sources(b)})
+    return out
+
+
+def front(text):
+    """Frontmatter scalars by line (a title YAML cannot parse still yields the other fields)."""
+    m = FM.match(text)
+    return {k: v.strip().strip("\"'") for k, v in re.findall(r"^(\w+):[ \t]*(.*?)\r?$", m[1], re.M)} if m else {}
 
 
 def _unquote(x):
@@ -300,20 +406,25 @@ def named(vault, since):
     return out
 
 
-def run_batch(vault, state, batch, today, runner=call, part=None):
+def run_batch(vault, state, batch, today, reject_dir, runner=call, part=None):
     """One call for `batch`; updates state. Returns the run.log record. `part` is the 0-based index of the part when
-    the call is one part of the oversize file batch[0]."""
+    the call is one part of the oversize file batch[0]. A call that damaged a page, index.md or log.md gets the old
+    file back (the new text goes to a folder of its own under reject_dir). The sources a damaged page names are not
+    done; none of the batch is when index.md or log.md lost a line, or a damaged page names none of them."""
     info = None
     if part is not None:
         e = state["files"][batch[0]]
         info = {"i": part + 1, "n": e["parts_total"], "a": e["ranges"][part][0], "b": e["ranges"][part][1],
                 "page": e.get("page")}
-    guarded = guard_logs(vault)
+    guarded, kept = guard_logs(vault), guard_pages(vault)
     start = time.time() - 1
     r = runner(vault, batch, today, info)
     result = outcome(r)
-    damaged = restore_logs(guarded)   # a call that dropped a line: the old file is back, the batch counts as failed
-    if damaged and result == "ok":
+    reject_dir /= time.strftime("%Y%m%d-%H%M%S")
+    logs = restore_logs(vault, guarded, reject_dir)
+    pages_back = restore_pages(vault, kept, reject_dir, () if part else batch)   # a later part adds, it does not rewrite
+    blamed = set(batch) if logs or any(s.isdisjoint(batch) for s in pages_back) else set().union(*pages_back)
+    if (logs or pages_back) and result == "ok":
         result = "error"
     found = named(vault, start)
     now = datetime.datetime.now().isoformat(timespec="seconds")
@@ -322,7 +433,7 @@ def run_batch(vault, state, batch, today, runner=call, part=None):
         e = state["files"][rel]
         pages = found.get(rel, set())
         # a later part must update the summary page part 1 made, not write a second one
-        if pages and not damaged and (not info or not info["page"] or info["page"] in pages):
+        if pages and rel not in blamed and (not info or not info["page"] or info["page"] in pages):
             if info:
                 e.update(parts_done=info["i"], part_attempts=0, page=info["page"] or min(pages), at=now,
                          status="done" if info["i"] == info["n"] else "oversize")
@@ -338,10 +449,10 @@ def run_batch(vault, state, batch, today, runner=call, part=None):
     extra = {"part": f"{info['i']}/{info['n']}", "file_done": int(state["files"][batch[0]]["status"] == "done")} \
         if info else {}
     return {**extra, "time": now, "kind": "part" if info else "batch", "outcome": result, "files": len(batch),
-            "done": len(done), "not_done": [rel for rel in batch if rel not in done], "restored": damaged, "rc": r["rc"],
-            "timeout": r["timeout"], "cost_usd": j.get("total_cost_usd"), "turns": j.get("num_turns"),
-            "seconds": round(time.time() - start), "denials": len(j.get("permission_denials") or []),
-            "result": str(j.get("result") or r["stderr"])[:1500]}
+            "done": len(done), "not_done": [rel for rel in batch if rel not in done], "restored": logs,
+            "restored_pages": len(pages_back), "rc": r["rc"], "timeout": r["timeout"], "cost_usd": j.get("total_cost_usd"),
+            "turns": j.get("num_turns"), "seconds": round(time.time() - start),
+            "denials": len(j.get("permission_denials") or []), "result": str(j.get("result") or r["stderr"])[:1500]}
 
 
 # ---------- after the batches ----------
@@ -442,10 +553,11 @@ def run(vault, state_dir, apps, limit, max_chars, dry, runner=call, skip_oversiz
         left = sum(state["files"][r]["parts_total"] - state["files"][r]["parts_done"] for r in oversize)
         return dict(summary, dry_run=True, would_run=batches[:limit],
                     would_run_parts=min(max(limit - len(batches), 0), left)), 0
+    commit_vault(vault, state_dir, "before an ingest run")   # raises: no call without a way back
     save_state(state_dir, state)  # new, changed and oversize files recorded before any call
     start, today, rc, records = time.time() - 1, datetime.date.today().isoformat(), 0, []
     for batch, part in itertools.islice(jobs(state, batches, oversize), limit):
-        rec = run_batch(vault, state, batch, today, runner, part)
+        rec = run_batch(vault, state, batch, today, state_dir / "rejected", runner, part)
         save_state(state_dir, state)
         log(state_dir, rec)
         records.append(rec)
@@ -462,6 +574,8 @@ def run(vault, state_dir, apps, limit, max_chars, dry, runner=call, skip_oversiz
         report["hub_sync"] = hub_sync(vault, hub_state(state_dir)) if has_hubs(vault) else {"skipped": "no hub pages"}
         report["lint"] = touched_lint(vault, start)
     log(state_dir, {k: v for k, v in report.items() if k != "failed"})
+    if records:
+        commit_vault(vault, state_dir, "after an ingest run")
     return report, rc
 
 

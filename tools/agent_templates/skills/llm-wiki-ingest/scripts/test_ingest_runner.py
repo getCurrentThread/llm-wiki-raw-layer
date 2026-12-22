@@ -1,5 +1,5 @@
-"""python -s -B test_ingest_runner.py -- the runner's plan, the split of oversize files, its checks after a call, and
-its lock (no claude call)."""
+"""python -s -B test_ingest_runner.py -- the runner's plan, the split of oversize files, its checks after a call, the
+vault's history and its lock (no claude call)."""
 import contextlib
 import hashlib
 import io
@@ -32,9 +32,9 @@ def doc(days, per_day, line="- 10:00 abcdefghi"):
 
 
 class Vault:
-    def __init__(self):
+    def __init__(self, name=""):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = pathlib.Path(self.tmp.name)
+        self.root = pathlib.Path(self.tmp.name) / name
         (self.root / "wiki" / "sources").mkdir(parents=True)
         (self.root / "wiki" / "index.md").write_bytes(b"# Index\n\n## Sources\n- [[old]] \xe2\x80\x94 old\n")
         (self.root / "wiki" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -172,7 +172,7 @@ class PartsTest(unittest.TestCase):
         self.addCleanup(self.v.tmp.cleanup)
         self.state_dir = self.v.root / "jobs"
         self.state_dir.mkdir()
-        for name in ("hub_sync", "touched_lint"):
+        for name in ("hub_sync", "touched_lint", "commit_vault"):
             p = mock.patch.object(R, name, return_value={})
             p.start()
             self.addCleanup(p.stop)
@@ -345,6 +345,9 @@ class PartsTest(unittest.TestCase):
         allowed = cmd[cmd.index("--allowedTools") + 1:cmd.index("--permission-mode")]
         self.assertIn("Read(./**)", allowed)
         self.assertNotIn("Read", allowed)
+        denied = cmd[cmd.index("--disallowedTools") + 1:cmd.index("--permission-mode")]
+        self.assertEqual(denied, [f"{t}(./wiki/{p})" for p in ("schedules/**", "synthesis/*-허브.md", "overview.md")
+                                  for t in ("Write", "Edit")])      # and no option between: the list is not cut short
         p = R.prompt([self.BIG], "2026-11-05", {"i": 2, "n": 5, "a": 10, "b": 20, "page": "p.md"})
         for s in ("part 2 of 5", self.BIG, "lines 10-20", "wiki/sources/p.md"):
             self.assertIn(s, p)
@@ -358,9 +361,20 @@ class BatchTest(unittest.TestCase):
         self.addCleanup(self.v.tmp.cleanup)
         self.batch = ["m/c/2026-01.md", "m/c/2026-02.md"]
         self.state = {"v": 1, "files": {r: {"sha256": "x", "status": "pending", "attempts": 0} for r in self.batch}}
+        self.rejected = self.v.root / "jobs" / "rejected"
 
-    def fake(self, result="ok", write=(), index=None):
+    def go(self, runner):
+        return R.run_batch(self.v.root, self.state, self.batch, "2026-11-05", self.rejected, runner)
+
+    def kept(self):
+        """{path in the vault: bytes} of what the calls lost, and the number of calls that lost something."""
+        return ({p.relative_to(d).as_posix(): p.read_bytes() for d in self.rejected.glob("*")
+                 for p in d.rglob("*") if p.is_file()}, len(list(self.rejected.glob("*"))))
+
+    def fake(self, result="ok", write=(), index=None, change=None):
         def runner(vault, batch, today, part=None):
+            for p, data in (change or {}).items():
+                p.write_bytes(data) if data is not None else p.unlink()
             for rel in write:
                 (vault / "wiki" / "sources" / f"{rel.replace('/', '-')}").write_text(page(rel), encoding="utf-8")
             if index is not None:
@@ -371,8 +385,7 @@ class BatchTest(unittest.TestCase):
 
     def test_ok_marks_only_named_files(self):
         old = (self.v.root / "wiki" / "index.md").read_text(encoding="utf-8")
-        rec = R.run_batch(self.v.root, self.state, self.batch, "2026-11-05",
-                          self.fake(write=[self.batch[0]], index=old + "- [[new]] — new\n"))
+        rec = self.go(self.fake(write=[self.batch[0]], index=old + "- [[new]] — new\n"))
         self.assertEqual((rec["outcome"], rec["done"]), ("ok", 1))
         self.assertEqual(self.state["files"][self.batch[0]]["status"], "done")
         self.assertEqual(self.state["files"][self.batch[1]], {"sha256": "x", "status": "pending", "attempts": 1,
@@ -380,22 +393,106 @@ class BatchTest(unittest.TestCase):
 
     def test_rewritten_index_is_restored(self):
         before = (self.v.root / "wiki" / "index.md").read_bytes()
-        rec = R.run_batch(self.v.root, self.state, self.batch, "2026-11-05",
-                          self.fake(write=self.batch, index="# Index\n- [[new]]\n"))
+        rec = self.go(self.fake(write=self.batch, index="# Index\n- [[new]]\n"))
         self.assertEqual((rec["outcome"], rec["done"], rec["restored"]), ("error", 0, ["index.md"]))
         self.assertEqual((self.v.root / "wiki" / "index.md").read_bytes(), before)
+        self.assertIn(b"- [[new]]", self.kept()[0]["wiki/index.md"])     # the call's lines are not lost
+
+    OLD = ('---\r\ntype: entity\r\ntitle: "가나: 다"\r\ncreated: 2026-01-01\r\nupdated: 2026-01-01\r\ntags: [a]\r\n'
+           'sources: ["m/a, b.md", "m/b.md"]\r\n---\r\n' + "본문의 한 줄은 이만큼 길다\r\n" * 100)
+
+    def pages(self, *rels):
+        for rel in rels:
+            p = self.v.root / "wiki" / rel
+            p.parent.mkdir(exist_ok=True)
+            p.write_bytes(self.OLD.encode())
+        return [self.v.root / "wiki" / rel for rel in rels]
+
+    def test_a_damaged_page_is_put_back_and_the_call_fails(self):
+        p, = self.pages("entities/가나.md")
+        old = self.OLD
+        cases = {"type": old.replace("type: entity", "type: concept"), "title": old.replace("가나: 다", "가나"),
+                 "created": old.replace("created: 2026-01-01", "created: 2026-11-05"),
+                 "a source": old.replace('"m/b.md"', '"m/c.md"'), "no frontmatter": "x" * len(old),
+                 "a short body": old[:-21 * len("본문의 한 줄은 이만큼 길다\r\n")]}
+        for i, (name, new) in enumerate(cases.items()):
+            with self.subTest(name), mock.patch.object(R.time, "strftime", return_value=f"t{i}"):
+                self.assertNotEqual(new, old)
+                rec = self.go(self.fake(write=self.batch, change={p: new.encode()}))
+                self.assertEqual((rec["outcome"], rec["done"], rec["restored"], rec["restored_pages"]),
+                                 ("error", 0, [], 1))
+                self.assertEqual(p.read_bytes(), old.encode())
+                self.assertEqual((self.rejected / f"t{i}" / "wiki" / "entities" / "가나.md").read_bytes(), new.encode())
+                self.assertNotIn("가나", json.dumps(rec, ensure_ascii=False))         # a count, no page name
+        self.assertEqual(self.kept()[1], len(cases))
+
+    def test_a_page_made_only_from_the_batch_may_be_written_anew(self):
+        p, = self.pages("entities/가나.md")
+        for lines, title, keep in ((60, "다른 제목", True), (40, "가나: 다", False)):
+            with self.subTest(lines=lines):
+                p.write_bytes(self.OLD.encode())
+                self.batch = ["m/a, b.md", "m/b.md"]
+                self.state["files"] = {r: {"status": "pending", "attempts": 0} for r in self.batch}
+                new = self.OLD.replace("가나: 다", title)[:-(100 - lines) * len("본문의 한 줄은 이만큼 길다\r\n")]
+                rec = self.go(self.fake(write=self.batch, change={p: new.encode()}))
+                self.assertEqual((rec["outcome"], rec["done"], p.read_bytes() == new.encode()),
+                                 ("ok", 2, True) if keep else ("error", 0, False))
+
+    def test_a_later_part_does_not_write_a_page_anew(self):
+        p, = self.pages("entities/가나.md")
+        self.batch = ["m/b.md"]
+        old = self.OLD.replace('"m/a, b.md", ', "")
+        p.write_bytes(old.encode())
+        new = old[:-40 * len("본문의 한 줄은 이만큼 길다\r\n")].encode()
+        for part, back in ((0, 0), (1, 1)):
+            with self.subTest(part=part):
+                p.write_bytes(old.encode())
+                self.state["files"] = {"m/b.md": {"status": "oversize", "parts_total": 3, "parts_done": part,
+                                                  "ranges": [[1, 2], [3, 4], [5, 6]]}}
+                rec = R.run_batch(self.v.root, self.state, self.batch, "2026-11-05", self.rejected,
+                                  self.fake(write=self.batch, change={p: new}), part)
+                self.assertEqual(rec["restored_pages"], back)
+
+    def test_a_damaged_page_fails_only_the_sources_it_names(self):
+        p, = self.pages("entities/가나.md")
+        short = self.OLD[:-90 * len("본문의 한 줄은 이만큼 길다\r\n")]
+        a, b = self.batch
+        for named, done in ((a, [b]), ("m/c.md", [])):      # of the batch; none of it: nobody can tell, so all fail
+            with self.subTest(named=named):
+                p.write_bytes(self.OLD.encode())
+                self.state["files"] = {r: {"status": "pending", "attempts": 0} for r in self.batch}
+                rec = self.go(self.fake(write=self.batch, change={
+                    p: short.replace('"m/b.md"]', f'"m/b.md", "{named}"]').encode()}))
+                self.assertEqual((rec["outcome"], rec["restored_pages"]), ("error", 1))
+                self.assertEqual([r for r in self.batch if self.state["files"][r]["status"] == "done"], done)
+
+    def test_an_update_by_the_rules_is_kept(self):
+        p, = self.pages("entities/가나.md")
+        new = self.OLD.replace("\r\n", "\n").replace('"가나: 다"', "'가나: 다'").replace(
+            "updated: 2026-01-01", "updated: 2026-11-05").replace('"m/b.md"]', '"m/b.md", "m/c.md"]')
+        new = new[:-10 * len("본문의 한 줄은 이만큼 길다\n")]             # other quotes and line ends, a tidied body
+        rec = self.go(self.fake(write=self.batch, change={p: new.encode()}))
+        self.assertEqual((rec["outcome"], rec["done"], rec["restored_pages"]), ("ok", 2, 0))
+        self.assertEqual((p.read_bytes(), self.kept()), (new.encode(), ({}, 0)))
+
+    def test_pages_of_other_jobs_and_moved_pages_are_left_alone(self):
+        ps = self.pages("schedules/일정-일간-2026-11-05.md", "synthesis/a-허브.md", "overview.md", "entities/moved.md")
+        rec = self.go(self.fake(write=self.batch, change=dict.fromkeys(ps[:3], b"rewritten") | {ps[3]: None}))
+        self.assertEqual((rec["outcome"], rec["done"], rec["restored_pages"]), ("ok", 2, 0))
+        self.assertEqual([p.read_bytes() for p in ps[:3]], [b"rewritten"] * 3)
+        self.assertFalse(ps[3].exists())
 
     def test_limit_stops_without_counting(self):
         # the second is the subscription's wording, seen live on 2026-11-05
         for msg in ("Claude AI usage limit reached|1793", "You've hit your 5-hour limit · resets 10:30am (Asia/Seoul)"):
             with self.subTest(msg=msg):
-                rec = R.run_batch(self.v.root, self.state, self.batch, "2026-11-05", self.fake(msg))
+                rec = self.go(self.fake(msg))
                 self.assertEqual(rec["outcome"], "stop")
                 self.assertTrue(all(e["attempts"] == 0 for e in self.state["files"].values()))
 
     def test_failed_after_max_attempts(self):
         for _ in range(R.MAX_ATTEMPTS):
-            R.run_batch(self.v.root, self.state, self.batch, "2026-11-05", self.fake("boom"))
+            self.go(self.fake("boom"))
         self.assertEqual({e["status"] for e in self.state["files"].values()}, {"failed"})
 
     def test_timeout_is_an_error(self):
@@ -410,9 +507,10 @@ class HubSyncTest(unittest.TestCase):
         self.state_dir = self.v.root / "jobs"
         self.state_dir.mkdir()
         self.v.src("c/small/2026-01.md", "tiny")
-        p = mock.patch.object(R, "touched_lint", return_value={})
-        p.start()
-        self.addCleanup(p.stop)
+        for name in ("touched_lint", "commit_vault"):
+            p = mock.patch.object(R, name, return_value={})
+            p.start()
+            self.addCleanup(p.stop)
 
     def go(self):
         with mock.patch.object(R, "hub_sync", return_value={"rc": 0}) as hs:
@@ -438,6 +536,101 @@ class HubSyncTest(unittest.TestCase):
         cmd = run.call_args[0][0]
         self.assertEqual((cmd[cmd.index("--project") + 1], cmd[cmd.index("--state") + 1]), ("V", "S"))
         self.assertIn("--force", cmd)
+
+
+class HistoryTest(unittest.TestCase):
+    """The vault's history, with real git: data\\<vault>, data\\jobs\\ingest and data\\jobs\\vault-history."""
+
+    def setUp(self):
+        self.v = Vault("brain")
+        self.addCleanup(self.v.tmp.cleanup)
+        self.data = self.v.root.parent
+        self.v.src("c/small/2026-01.md", "tiny")
+        (self.v.root / "schema.md").write_bytes(b"# Schema\r\n")
+        self.state_dir = self.data / "jobs" / "ingest"
+        self.state_dir.mkdir(parents=True)
+        self.git_dir = self.data / "jobs" / "vault-history" / "brain.git"
+        p = mock.patch.object(R, "touched_lint", return_value={})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def go(self, fake=None, limit=1, dry=False):
+        return R.run(self.v.root, self.state_dir, set(), limit, 100, dry, fake or Fake())
+
+    def git(self, *args):
+        """A git command as the owner gives it: only --git-dir, from another folder, under a config with autocrlf."""
+        conf = self.data / "gitconfig"
+        conf.write_text("[core]\n\tautocrlf = true\n", encoding="utf-8")
+        p = subprocess.run(["git", f"--git-dir={self.git_dir}", *args], cwd=self.data, capture_output=True, check=True,
+                           env=dict(os.environ, GIT_CONFIG_GLOBAL=str(conf)), creationflags=R.NO_WINDOW)
+        return p.stdout.decode("utf-8")
+
+    def subjects(self):
+        return self.git("log", "--reverse", "--format=%s").splitlines()
+
+    def test_a_run_commits_the_vault_before_and_after_its_calls(self):
+        seen = []
+
+        def fake(*a):
+            seen.append(self.subjects())
+            return Fake()(*a)
+        self.assertEqual(self.go(fake)[1], 0)
+        self.assertEqual(seen, [["before an ingest run"]])
+        self.assertEqual(self.subjects(), ["before an ingest run", "after an ingest run"])
+        self.assertEqual(self.git("ls-files").splitlines(),               # no raw/, whose text is other people's
+                         ["schema.md", "wiki/index.md", "wiki/log.md", "wiki/sources/c-small-2026-01.md"])
+        self.assertEqual(set(self.git("log", "--format=%an <%ae> %cn <%ce>").splitlines()),
+                         {"llm-wiki <llm-wiki@localhost> llm-wiki <llm-wiki@localhost>"})
+        self.assertEqual(self.git("show", "HEAD:schema.md"), "# Schema\r\n")
+        self.assertEqual((self.git("remote"), (self.git_dir / "hooks").exists()), ("", False))
+        for folder in (self.data, self.v.root):                             # capture refuses a data root in a work tree
+            self.assertFalse((folder / ".git").exists())
+            self.assertNotEqual(subprocess.run(["git", "-C", str(folder), "rev-parse", "--is-inside-work-tree"],
+                                               capture_output=True, creationflags=R.NO_WINDOW).returncode, 0)
+
+    def test_a_run_without_calls_commits_only_a_change(self):
+        self.go()                                                           # the only source: done
+        self.go()
+        self.assertEqual(self.subjects(), ["before an ingest run", "after an ingest run"])
+        page = self.v.root / "wiki" / "schedules" / "일정.md"              # what the weekly job wrote
+        page.parent.mkdir()
+        page.write_bytes(b"a\nb\n")
+        self.go()
+        self.assertEqual(self.subjects(), ["before an ingest run", "after an ingest run", "before an ingest run"])
+        page.unlink()
+        self.git("restore", "--source=HEAD", "--", "wiki/schedules/일정.md")   # the way back, byte for byte
+        self.assertEqual(page.read_bytes(), b"a\nb\n")
+        self.assertIn("일정.md", self.git("log", "--stat"))                     # not as octal escapes
+
+    def test_no_call_without_a_commit(self):
+        self.go(limit=0)
+        (self.v.root / "wiki" / "log.md").write_text("# Log\nmore\n", encoding="utf-8")
+        (self.git_dir / "index.lock").write_bytes(b"")
+        with mock.patch.object(R, "execute", side_effect=AssertionError("must not call")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(R.main(["--vault", str(self.v.root), "--state", str(self.state_dir)]), 1)
+        last = json.loads((self.state_dir / "run.log").read_text("utf-8").splitlines()[-1])
+        self.assertEqual(last["status"], "error")
+        self.assertIn("vault history: git add", last["traceback"])
+        self.assertIn("index.lock", last["traceback"])
+        old = R.time.time() - R.LOCK_AGE - 60
+        os.utime(self.git_dir / "index.lock", (old, old))                   # left by a git that was killed
+        self.go(limit=0)
+        self.assertFalse((self.git_dir / "index.lock").exists())
+        self.assertEqual(self.subjects(), ["before an ingest run"] * 2)
+
+    def test_the_owners_git_settings_do_not_apply(self):
+        (self.data / ".gitconfig").write_text("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = none\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, HOME=str(self.data), GIT_INDEX_FILE=str(self.data / "other")):
+            self.go()
+        self.assertEqual(len(self.subjects()), 2)
+        self.assertFalse((self.data / "other").exists())
+
+    def test_a_dry_run_and_a_vault_with_its_own_git_make_no_history(self):
+        self.go(dry=True)
+        (self.v.root / ".git").mkdir()
+        self.go()
+        self.assertFalse(self.git_dir.parent.exists())
 
 
 class LockTest(unittest.TestCase):

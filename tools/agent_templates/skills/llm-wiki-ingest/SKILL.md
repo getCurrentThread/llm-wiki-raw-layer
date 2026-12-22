@@ -63,15 +63,25 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [
   paths, which name people and rooms: report counts, not paths.
 - State, per vault: `{{DATA}}\jobs\ingest\` (second-brain), `jobs\ingest-dev\` (dev-brain) —
   `state.json` (per source: sha256, status, attempts, at), `run.log` (a JSON line per call and per run: outcome,
-  files done, cost, hub placements, lint counts) and `ingest.lock` (held while a run goes; hub-sync waits for the
-  second-brain one).
+  files done, cost, `restored_pages`, hub placements, lint counts), `rejected\<time>\` (what a call wrote over a page
+  that was put back) and `ingest.lock` (held while a run goes; hub-sync waits for the second-brain one).
+- Way back: a run commits `wiki/`, `schema.md` and `purpose.md` before its calls (also when it has none) and after them
+  to a local git history outside the vault, `{{DATA}}\jobs\vault-history\<vault name>.git`. When the first commit fails
+  it makes no call and exits 1 (reason in `run.log`).
+  - Look at a page: `git --git-dir={{DATA}}\jobs\vault-history\second-brain.git log -p -- wiki/<folder>/<page>.md`.
+    Restore it: the same with `restore --source=<commit>` in place of `log -p`. Never run `git init` in a vault.
+  - After a call, a page whose `type`, `title` or `created` changed, that lost a source or more than 20% of its body
+    gets its old text back, and the sources it names count as not done; an `index.md` or `log.md` that lost a line
+    too, and then no source of the call is done. A page made only from the sources the call ingests again may be
+    written anew: a new title, and down to half its body.
 - Task Scheduler (pythonw, hidden, 5 h time limit; neither runs `collect`):
   - `\llm-wiki\wiki-ingest`: second-brain, daily 03:00, `--limit 150`. 150 calls (about $50 of usage) leave room in
     the 5-hour usage window for the 06:57 morning brief.
   - `\llm-wiki\wiki-ingest-dev`: dev-brain, daily 02:00, `--skip-oversize --limit 50`.
 - Each call is `claude.exe -p` with the vault as its working folder, `--safe-mode` (no hooks, plugins, CLAUDE.md or
   skills), `--restricted` (file tools confined to the vault), only Read, Write, Edit, Glob and Grep, `Read(./**)`,
-  writes under `wiki/` only, `--no-session-persistence`, and this file as the appended system prompt.
+  writes under `wiki/` only and refused for `wiki/schedules/`, the hub pages and `wiki/overview.md`,
+  `--no-session-persistence`, and this file as the appended system prompt.
 
 ## Ingest rules (every source, by the runner or by hand)
 
@@ -155,8 +165,8 @@ In a part call (the prompt says "part i of n of raw/sources/…, lines A-B"):
 - Read only lines A-B: Read with `offset` and `limit` in consecutive reads of about 300 lines (fewer when a read is
   refused for size), up to line B. The range may start or end inside an entry. When line A is not a `## ` heading,
   the day is the nearest `## ` heading above it: Grep the source for `^## ` with line numbers.
-- Part 1: the normal rules for this range: the summary page (exactly one), the worklog for a claudecode source
-  (exactly one, schema.md Worklogs), entity and concept pages, `index.md` lines, the log entry.
+- Part 1: the normal rules for this range: the summary page (exactly one; update it when it exists), the worklog
+  for a claudecode source (exactly one, schema.md Worklogs), entity and concept pages, `index.md` lines, the log entry.
 - Part 2 and later: the summary page (named in the prompt) and the worklog exist. Read them first, then update them
   (rule "Updating an existing page"): union `tags`, `related` and `sources` (the summary page must keep the source
   path), keep what earlier parts wrote, and merge this range's points by topic. The summary stays a summary: a few
@@ -191,8 +201,9 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\digest_runner.py --vault {{DATA}
 - A run holds the dev ingest's lock (`jobs\ingest-dev\ingest.lock`): a digest run and a dev-brain ingest run never
   write at once. A call may write only its digest pages, its projects' entity pages (the one named after the
   project, or a non-stub entity its worklogs list in `related:`), `index.md` and `log.md`; any
-  other wiki file it changes is put back and a file it creates goes to `jobs\digest\rejected\` (outcome `error`;
-  its digests still count when their pages are complete).
+  other wiki file it changes is put back, and what it wrote there goes to `jobs\digest\rejected\` (outcome `error`;
+  its digests still count when their pages are complete). The run commits the vault to the same history as an ingest
+  run, before and after its calls (not a project vault, which has its own `.git`).
 
 ## Digest run
 
