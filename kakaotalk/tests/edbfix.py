@@ -142,13 +142,17 @@ def write_keystore(path, keys):
     Path(path).write_text(json.dumps(d), encoding="utf-8")
 
 
-def place_room(fx, chat, rows, key, salt=None, hist=(), wal_rows=None):
-    """A plaintext room (rows in main, wal_rows one more transaction left in the WAL), encrypted into fx's chat_data."""
+def place_room(fx, chat, rows, key, salt=None, hist=(), wal_rows=None, attachments=None):
+    """A plaintext room (rows in main, wal_rows one more transaction left in the WAL), encrypted into fx's chat_data.
+    attachments {logId: text}: the client's column of that name, as it spells it."""
     salt = salt or hashlib.sha256(b"salt-%d" % chat).digest()[:16]
     (Path(fx.base) / "plain").mkdir(exist_ok=True)
     pr = PlainRoom(Path(fx.base) / "plain" / f"{chat}.sqlite", rows, hist)
     if wal_rows:
         pr.add(wal_rows)
+    if attachments:
+        pr.con.execute("ALTER TABLE chatLogs ADD COLUMN attachement TEXT")
+        pr.con.executemany("UPDATE chatLogs SET attachement=? WHERE logId=?", [(a, i) for i, a in attachments.items()])
     main, wal = pr.snapshot()
     write_edb(Path(fx.user_dir) / "chat_data", chat, enc_main(key, salt, main), enc_wal(key, salt, wal))
     pr.close()

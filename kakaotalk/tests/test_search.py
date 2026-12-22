@@ -73,7 +73,7 @@ def dump(con):
            "ksrc": sorted(tuple(r) for r in con.execute(
                "SELECT k.chat_id, k.log_id, s.origin, s.rev, s.seq, s.held, s.th, s.deleted, s.ts, s.author_id, "
                "s.type, s.edited, s.has_text FROM ksrc s JOIN kakao k ON k.id = s.mid"))}
-    for t in ("texts", "room_src", "authors", "rooms", "counts"):
+    for t in ("texts", "img_text", "room_src", "authors", "rooms", "counts"):
         out[t] = sorted(tuple(r) for r in con.execute(f"SELECT * FROM {t}"))
     return out
 
@@ -110,15 +110,17 @@ class Scenario(unittest.TestCase):
         appfix.force_rmtree(cls.sc.fx.base)
 
     def test_incremental_equals_rebuild(self):
-        """For all ledgers mixing the scenario's records with synthetic ones (either origin, any op, stale revisions,
-        texts, tombstones, senders, titles), cut into manifests and catch-up runs at random: catching up run by run
+        """For all ledgers mixing the scenario's records with synthetic ones (any origin, any op, stale revisions,
+        texts, tombstones, senders, titles, texts of photos), cut into manifests and catch-up runs at random: catching up run by run
         gives the index one full build gives (invariant)."""
         texts = ("수정 전 문장", "수정 후 문장", "  ", "", None, {"$b64": "QUJD"}, 7)
         revs = {}
 
         def synthetic(rng):
-            origin, chat = rng.choice(tuple(kakao.RANK)), rng.choice(("101", "301", "9"))
-            key = rng.choice((f"kakao:{chat}", f"kakao:{chat}:msg:{rng.choice((5, 8, BIG))}"))
+            origin, chat = rng.choice((*kakao.RANK, kakao.IMAGES)), rng.choice(("101", "301", "9"))
+            log = rng.choice((5, 8, BIG))
+            key = f"kakao:{chat}:imgtext:{log}:{rng.randint(0, 1)}" if origin == kakao.IMAGES else \
+                rng.choice((f"kakao:{chat}", f"kakao:{chat}:msg:{log}"))
             revs[origin, key] = rev = revs.get((origin, key), 0) + rng.choice((1, 1, 1, 0))
             op, native, derived = rng.choice(("put", "put", "put", "absent", "purged")), None, None
             if op == "put" and ":msg:" in key:
@@ -126,9 +128,11 @@ class Scenario(unittest.TestCase):
                           "authorId": rng.choice((A_ALPHA, A_DELTA, None)), "sendAt": kst(2024, 12, rng.randint(1, 3)),
                           "deleted": rng.choice((0, 0, 1))}
                 derived = {"sender": rng.choice(("Alpha", "Delta", "", "123"))}
+            elif op == "put" and origin == kakao.IMAGES:
+                native = {"outcome": "text", "text": rng.choice(texts)}
             elif op == "put":
                 derived = {"title": rng.choice(("방", "개명된 방", ""))}
-            return {"v": 1, "kind": "msg" if ":msg:" in key else "room", "origin": origin, "key": key, "rev": rev,
+            return {"v": 1, "kind": "msg" if ":msg:" in key else "imgtext" if ":imgtext:" in key else "room", "origin": origin, "key": key, "rev": rev,
                     "op": op, "native": native, "derived": derived, "ts_ms": None}
 
         def check(rng):

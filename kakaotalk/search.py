@@ -8,11 +8,11 @@
   python -s -B manage.py search kakaotalk --config CFG --in 스터디 --before 1727758980.12345.678
   python -s -B manage.py search kakaotalk --config CFG --list
 
-WHAT IS INDEXED (extractor "kakao-4")
--------------------------------------
-Ledger records of the Kakao origins (backup_decrypted, edb; kakao-4 dropped the retired
+WHAT IS INDEXED (extractor "kakao-5": the text in the photos)
+-------------------------------------------------------------
+Ledger records of the Kakao origins (backup_decrypted, edb, and kk_image_text for the photos; kakao-4 dropped the retired
 kakatok exports merged_out / live_out / decrypted_live: the app reads the client itself now).
-One row per message KEY kakao:<chatId>:msg:<logId> across origins
+One row per message KEY kakao:<chatId>:msg:<logId> across the message origins
 (UNIQUE(chat_id, log_id), like the knowledge-base corpus), built from a per-origin fold `ksrc` that keeps the
 latest record of every origin for every key:
 
@@ -30,6 +30,10 @@ latest record of every origin for every key:
 * deleted: some origin's latest put has the 0x4000 bit in `type` (delete for everyone; the body is then a
   base64 blob, never indexed), a non-zero is_encrypt_delete_msg, or a non-zero `deleted` (local deletion).
   Deleted rows are hidden unless --include-deleted.
+* Photos: a record kakao:<chatId>:imgtext:<logId>:<n> (`manage.py images kakaotalk`, appkit/images.py) holds the text
+  Claude read in a photo of that message. The message a search reads is the text above and then a line per photo with
+  text, "(첨부 이미지 내용) ...", in the photos' order. It changes neither source nor edited, and a purge of its record
+  drops it. It waits in img_text for a message the ledger does not have yet: only a message makes a row.
 * edited: an origin put a usable text and later a different usable text for the same key.
 * sender: author names come from the client's own user database -- TalkUserDB read beside the rooms (edb) and
   from the backup's decrypted copy (backup_decrypted). The names are the accounts' display names (nickName; the owner's own alias for a
@@ -54,6 +58,7 @@ import itertools
 import re
 import sqlite3
 
+from appkit.images import compose
 from rawlayer.capture.canon import as_int, as_str
 from rawlayer.core import search as s
 from rawlayer.core.ledger import OPS
@@ -61,6 +66,7 @@ from rawlayer.search import fts as tx
 
 RANK = {"edb": 0, "backup_decrypted": 2}   # text, best first; bit 1 is retired, the index on disk uses these values
 ORIGIN_OF = {r: o for o, r in RANK.items()}
+IMAGES = "kk_image_text"
 TITLE_RANK = {RANK[o]: i for i, o in enumerate(("edb", "backup_decrypted"))}    # ties within seq
 NAME_RANK = {"edb": 1, "backup_decrypted": 0}   # name sources; the live client's names win a tie
 DELETE_ALL = 0x4000
@@ -69,6 +75,7 @@ TYPE_NAMES = {0: "system", 1: "text", 2: "photo", 3: "video", 5: "audio", 6: "em
               14: "vote", 16: "map", 18: "file", 20: "emoticon", 26: "reply", 27: "photos", 51: "call",
               52: "join/leave", 71: "link", 72: "card"}
 MSG_KEY = re.compile(r"^kakao:([0-9]+):msg:(.+)$", re.S)
+IMG_KEY = re.compile(r"^kakao:([0-9]+):imgtext:([0-9]+):([0-9]{1,9})$")
 ROOM_KEY = re.compile(r"^kakao:([0-9]+)$")
 LOG_NO = re.compile(r"^[0-9]{1,19}$")
 CURSOR = re.compile(r"^(-?[0-9]{1,19})\.(-?[0-9]{1,19})(?:\.(-?[0-9]{1,19}))?$")      # what hit() prints
@@ -104,6 +111,9 @@ CREATE TABLE ksrc(
   has_text INTEGER NOT NULL,           -- the origin's latest put carries usable text (th is that text)
   PRIMARY KEY(mid, origin)) WITHOUT ROWID;
 CREATE TABLE texts(h BLOB PRIMARY KEY, message TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE img_text(
+  chat_id TEXT NOT NULL, log_id TEXT NOT NULL, n INTEGER NOT NULL, rev INTEGER NOT NULL, text TEXT NOT NULL,
+  PRIMARY KEY(chat_id, log_id, n)) WITHOUT ROWID;
 CREATE TABLE room_src(
   chat_id TEXT NOT NULL, origin INTEGER NOT NULL, rev INTEGER NOT NULL, seq INTEGER NOT NULL,
   held INTEGER NOT NULL, title TEXT NOT NULL, PRIMARY KEY(chat_id, origin)) WITHOUT ROWID;
@@ -145,14 +155,16 @@ def by_name(con, sql, params=()):
 # ------------------------------------------------------------------------------------------------ fold
 
 def fold(con, rec, seq, st):
-    """One ledger record of either origin into ksrc and texts (a message) or room_src (a room)."""
+    """One ledger record into ksrc and texts (a message), room_src (a room) or img_text (a photo's text)."""
     c = st["counts"]
     if not isinstance(rec, dict):
         c["bad_record"] += 1
         return
     kind, origin, op, rev, key = rec.get("kind"), rec.get("origin"), rec.get("op"), rec.get("rev"), rec.get("key")
-    if origin not in RANK or op not in OPS or not s.is_int(rev) or not isinstance(key, str):
+    if origin not in (*RANK, IMAGES) or op not in OPS or not s.is_int(rev) or not isinstance(key, str):
         c["bad_record"] += 1
+    elif origin == IMAGES:
+        fold_img(con, rec, seq, op, rev, key, st)
     elif kind == "msg":
         fold_msg(con, rec, seq, origin, op, rev, key, st)
     elif kind == "room":
@@ -225,6 +237,28 @@ def fold_msg(con, rec, seq, origin, op, rev, key, st):
                 (mid, rank, rev, seq, held, th, deleted, ts, author, typ, edited, has_text))
     if not st["full"]:
         st["touched"].add(mid)
+
+
+def fold_img(con, rec, seq, op, rev, key, st):
+    m = IMG_KEY.fullmatch(key)
+    if not m:
+        st["counts"]["bad_key"] += 1
+        return
+    at = m[1], m[2], int(m[3])
+    cur = con.execute("SELECT rev, text FROM img_text WHERE chat_id=? AND log_id=? AND n=?", at).fetchone()
+    if cur is not None and rev <= cur[0]:
+        st["counts"]["stale_rev"] += 1
+        return
+    text = cur[1] if cur else ""
+    if op == "put":
+        native = rec.get("native")
+        text = native.get("text") if isinstance(native, dict) else None
+        text = s.clean(text.strip()) if isinstance(text, str) else ""
+    elif op == "purged":
+        text = ""
+    con.execute("INSERT OR REPLACE INTO img_text(chat_id, log_id, n, rev, text) VALUES(?,?,?,?,?)", (*at, rev, text))
+    if not st["full"]:          # never mid_of(): a row without a message record would show as an empty message
+        st["touched"].update(r[0] for r in con.execute("SELECT id FROM kakao WHERE chat_id=? AND log_id=?", at[:2]))
 
 
 def fold_name(con, author, name, cand, st):
@@ -318,6 +352,9 @@ def write_row(con, mid, d, room, author, old_msg):
     if d["th"] is not None:
         r = con.execute("SELECT message FROM texts WHERE h=?", (d["th"],)).fetchone()
         msg = r[0] if r else ""
+    msg = compose(msg, [t for t, in con.execute(
+        "SELECT i.text FROM kakao k JOIN img_text i ON i.chat_id=k.chat_id AND i.log_id=k.log_id "
+        "WHERE k.id=? AND i.text!='' ORDER BY i.n", (mid,))])
     vals = (d["ts"], room, author(d["author_id"]), d["author_id"], d["type"], d["origins"], d["source"], d["edited"],
             d["deleted"], d["gone"])
     sets = ", ".join(col + "=?" for col in ROW_COLS)
@@ -464,9 +501,8 @@ def chunk_units(con, container):
 
 
 APP = {
-    "name": "kakaotalk", "origins": tuple(RANK), "schema": SCHEMA, "table": "kakao",
-    "schema_version": "kakao-4",        # kakao-4: the kakatok exports (merged_out/live_out/decrypted_live) left
-    "extractor_version": "kakao-4",     # kakao-4: names from the client's TalkUserDB (edb, backup_decrypted)
+    "name": "kakaotalk", "origins": (*RANK, IMAGES), "schema": SCHEMA, "table": "kakao",
+    "schema_version": "kakao-5", "extractor_version": "kakao-5",        # kakao-5: the text in the photos
     "state": lambda: {"touched": set(), "title_chats": set(), "authors_changed": set()},
     "fold": fold, "derive": derive, "finish": finish,
     "doc": __doc__.split("\n\n")[0], "when": ("ts", 1),

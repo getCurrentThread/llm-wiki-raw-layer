@@ -77,7 +77,10 @@ APPS = {app.label: app for app in (
                                                 "the app password file", "app password")),
 
     # config.json "sources": absolute paths that must exist
+    # kk_images_include: the rooms whose photos `manage.py images kakaotalk` sends to Claude (substrings of the
+    # title, casefolded; [] = none)
     App("kakaotalk", source_keys=("backup_decrypted", "kakao_user_dir", "keystore"),
+        options=(Option("kk_images_include", [], identifiers),),
         wiki=(None, "chat"),        # `manage.py collect`: a chat layout, no config keys (settings: the command line)
         schedule={"task": r"\llm-wiki\kakaotalk-capture", "start": "01:14", "every_hours": 3, "limit_hours": 2,
                   "description": "llm-wiki-raw-layer kakaotalk: capture the KakaoTalk inputs into the raw ledger every "

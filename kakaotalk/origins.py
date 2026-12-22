@@ -10,9 +10,12 @@ that does not read completely is routine (no key yet, rekeyed, mid-write), so mi
 behind the shrink guard. The client's own chat-list and user databases beside the rooms title the rooms and name the
 senders (readers/edb.py; pycryptodome is imported only when edb is read).
 Every origin keys messages the same way (kakao:<chatId>:msg:<logId>), so a message seen by several of them can be
-matched across origins. Both fold schema_base into state.sqlite, edb also edb_salt (kakaotalk/state.py)."""
+matched across origins. Both fold schema_base into state.sqlite, edb also edb_salt (kakaotalk/state.py).
+kk_image_text: the text of the messages' photos, kakao:<chatId>:imgtext:<logId>:<n>, from the store
+`manage.py images kakaotalk` writes (appkit/images.py)."""
 from pathlib import Path
 
+from appkit import images
 from rawlayer.capture import fsio
 from rawlayer.core.capture import Guard, Policy
 
@@ -68,4 +71,5 @@ ORIGINS = {
     "edb": Policy(read=read_edb, kinds=KINDS, day_kinds=("msg",), guard=Guard(0.9, 50, 0.01),
                   fail=("unreadable", "unstable", "rekeyed", "no_key"),
                   tables=(SCHEMA_BASE, kstate.EDB_SALT + (kstate.apply_edb_salt,)), peak=edb_peak),
+    "kk_image_text": Policy(read=images.reader, kinds=(images.KIND,)),
 }
