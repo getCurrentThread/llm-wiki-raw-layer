@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """appkit/images.py: which pictures a run sends, what it keeps of them, and how a call to Claude ends. Claude and the
 pictures are fakes; nothing is sent."""
+import contextlib
+import io
 import json
 import subprocess
 import tempfile
@@ -9,6 +11,9 @@ from pathlib import Path
 from unittest import mock
 
 from appkit import archive, images
+from rawlayer import registry
+from rawlayer.commands import images as command
+from tests.core import toyfix as T
 
 PNG = b"\x89PNG\r\n\x1a\n"
 
@@ -116,6 +121,12 @@ class TestClaude(unittest.TestCase):
 
 
 class TestPieces(unittest.TestCase):
+    def test_an_app_without_pictures_is_refused(self):
+        with registry.use([T.TOY]), mock.patch.object(command, "is_system", return_value=False), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            rc = command.main([T.TOY, "--config", "none.json"])
+        self.assertEqual((rc, "has no pictures to read" in err.getvalue()), (2, True))
+
     def test_media_type_reads_the_first_bytes(self):
         for data, kind in ((PNG + b"..", "image/png"), (b"\xff\xd8\xff\xe0..", "image/jpeg"), (b"GIF89a", "image/gif"),
                            (b"RIFF\0\0\0\0WEBPVP8 ", "image/webp"), (b"RIFF\0\0\0\0WAVEfmt ", None), (b"<svg/>", None),

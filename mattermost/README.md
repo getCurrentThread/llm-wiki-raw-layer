@@ -14,6 +14,12 @@ fetch step are in the code: `mattermost/origins.py`, the docstring of `mattermos
 - Edits and deletions of posts already archived are not fetched again.
 - mattertok 0.1.0, the archiver `fetch.py` was ported from, is in git history only: `git checkout bee1809 -- mattermost/contrib`.
 
+## Pictures
+
+`manage.py images mattermost` sends the pictures posted in the channels named in `mm_images_include` (empty by
+default) to Claude and keeps the text in them for the next capture, so that a search finds their post. It sends
+private data out: run it only on the owner's explicit yes. What it takes and prints: `manage.py images mattermost --help`.
+
 ## Administration (admin.py)
 
 Commands, spec format and exit codes: the docstring of `mattermost/admin.py`.

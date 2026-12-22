@@ -1,17 +1,21 @@
 # -*- coding: utf-8 -*-
 """The pictures of the posts, from a captured photo post through the images step to a search that finds their text.
 The server and Claude are fakes."""
+import contextlib
+import io
 import json
 import time
 import unittest
 from unittest import mock
 
-from appkit import images as step
+from appkit import archive, images as step
 from mattermost import fetch as mm
 from mattermost import images
 from mattermost.search import APP
 from mattermost.tests.fixtures import Fixture, mm_file, post
+from rawlayer import cli
 from rawlayer.capture.config import Config
+from rawlayer.commands import images as command
 from rawlayer.core import ledger
 from rawlayer.core import search as s
 from tests.core import appfix as h
@@ -65,9 +69,12 @@ class Images(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def run_step(self):
-        cfg = Config(self.fx.config_path)
-        return step.run(cfg.data_root, self.pictures(), images.fetcher(cfg), 100)
+    def run_step(self, *argv, system=False):
+        """`manage.py images mattermost` -> (exit code, stdout, stderr)."""
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err, \
+                mock.patch.object(command, "is_system", return_value=system):
+            rc = cli.main(["images", "mattermost", "--config", str(self.fx.config_path), *argv])
+        return rc, out.getvalue().strip(), err.getvalue().strip()
 
     def search(self, query):
         rc, out, err = h.run_rawsearch(["mattermost", "--config", self.fx.config_path, "--json", "--fields", "all", query])
@@ -79,15 +86,17 @@ class Images(unittest.TestCase):
         photo = post("p1", "ca", "포스터 안내", NOW, files=[picture("f1", "p1"), picture("f2", "p1"), picture("f3", "p1")])
         self.capture(photo, post("p2", "ca", "글만", NOW))
         self.assertEqual(self.search("시간표"), [])
-        rc, counts = self.run_step()
-        self.assertEqual((rc, counts["text"], counts["empty"], self.sent), (0, 2, 1, ["[file=1]", "[file=2]", "[file=3]"]))
+        self.assertEqual(self.run_step(), (0, "images: mattermost candidates=3 new=3 text=2 empty=1 unread=0 unsupported=0 "
+                                              "too_large=0 not_fetched=0 left=0 cost_usd=0.01", ""))
+        self.assertEqual(self.sent, ["[file=1]", "[file=2]", "[file=3]"])
         self.assertEqual(self.asked, [f"/files/f{i}/preview" for i in (1, 2, 3)])
         self.recapture()
         row, = self.search("시간표")
         self.assertEqual((row["key"], row["text"], row["edited"], row["body_from"]), (
             "mm:post:p1", "포스터 안내\n(첨부 이미지 내용) 10월 시간표 1교시 국어\n(첨부 이미지 내용) 발표회", False, "message"))
-        rc, counts = self.run_step()
-        self.assertEqual((rc, counts["candidates"], counts["new"], len(self.sent)), (0, 3, 0, 3))
+        rc, out, _err = self.run_step()
+        self.assertEqual((rc, len(self.sent)), (0, 3))
+        self.assertTrue(out.startswith("images: mattermost candidates=3 new=0 "), out)
         # a later version of the post keeps the text of its pictures, and is no edit
         self.capture({**photo, "reply_count": 2})
         row, = self.search("발표회")
@@ -108,6 +117,40 @@ class Images(unittest.TestCase):
         seg = ledger.read_manifest(ledger.manifests(raw)[-1][2])["segments"][0]
         raw.joinpath(seg["path"] + ".part").touch()
         self.assertEqual(self.pictures(), [])
+
+    def test_what_the_command_refuses(self):
+        self.fakes(["글"])
+        self.capture(post("p1", "ca", "", NOW, files=[picture("f1", "p1")]))
+        rc, out, _err = self.run_step(system=True)
+        self.assertEqual((rc, "running as LocalSystem" in out), (2, True))
+        with archive.locked(self.fx.data_root):
+            self.assertEqual(self.run_step(), (75, "", "images: collector_busy"))
+        self.fx.write_config(mm_url="https://mm.example")
+        rc, out, err = self.run_step()
+        self.assertEqual((rc, out, "mm_images_include is empty" in err), (2, "", True))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:
+            self.run_step("--limit", "0")
+        self.assertEqual((e.exception.code, self.asked, self.sent), (2, [], []))
+
+    def test_only_the_included_channels_and_the_limit_are_sent(self):
+        self.fakes(["글"])
+        self.posts = [post(f"p{i}", "ca", "", NOW, files=[picture(f"f{i}", f"p{i}")]) for i in (1, 2)]
+        other = post("p3", "cb", "", NOW, files=[picture("f3", "p3")])
+        self.fx.mm_write({"ca": {"path": "o/ca.jsonl", "display": "개발 채널", "posts": self.posts},
+                          "cb": {"path": "o/cb.jsonl", "display": "잡담", "posts": [other]}})
+        self.recapture()
+        with mock.patch.object(mm, "token", side_effect=AssertionError("a dry run needs no sign-in")):
+            self.assertEqual(self.run_step("--dry-run"), (0, "images: mattermost dry-run candidates=2 new=2", ""))
+        rc, out, _err = self.run_step("--limit", "1")
+        self.assertEqual((rc, "candidates=2 new=2 text=1 " in out, " left=1 " in out, self.asked),
+                         (0, True, True, ["/files/f1/preview"]))
+
+    def test_a_run_that_ends_early_says_why(self):
+        self.fakes([])
+        self.capture(post("p1", "ca", "", NOW, files=[picture("f1", "p1")]))
+        with mock.patch.object(step, "claude", return_value=(75, {}, 0.0)):
+            rc, out, err = self.run_step()
+        self.assertEqual((rc, " left=1 " in out, err), (75, True, "images: a usage limit ended the run"))
 
     def test_a_picture_without_a_preview_is_read_as_attached(self):
         self.fakes([])

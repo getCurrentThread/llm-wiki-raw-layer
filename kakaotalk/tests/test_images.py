@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """The photos of the messages, from a captured photo message through the images step to a search that finds their
 text. The photo server is a local one or a fake, Claude is a fake."""
+import contextlib
+import io
 import json
 import threading
 import time
@@ -13,8 +15,10 @@ from appkit.archive import FetchError
 from kakaotalk import images
 from kakaotalk.search import APP
 from kakaotalk.tests import edbfix as E
-from kakaotalk.tests.fixtures import Fixture
+from kakaotalk.tests.fixtures import Fixture, make_room
+from rawlayer import cli
 from rawlayer.capture.config import Config
+from rawlayer.commands import images as command
 from rawlayer.core import search as s
 from tests.core import appfix as h
 
@@ -34,7 +38,10 @@ class Images(unittest.TestCase):
     def setUp(self):
         self.fx = Fixture()
         self.addCleanup(h.force_rmtree, self.fx.base)
-        (self.fx.backup / "_manifest.json").write_text(json.dumps({"decrypted": []}), encoding="utf-8")
+        make_room(self.fx.backup / "301.sqlite", 301, 0)        # what titles the room
+        (self.fx.backup / "_manifest.json").write_text(json.dumps({"decrypted": [{"chatId": "301", "title": "우리 반"}]}), encoding="utf-8")
+        self.fx.config_path.write_text(json.dumps({**json.loads(self.fx.config_path.read_text(encoding="utf-8")),
+                                                   "kk_images_include": ["우리"]}), encoding="utf-8")
         self.key = E.key_for(301)
         E.write_keystore(self.fx.keystore, {301: self.key})
 
@@ -69,17 +76,22 @@ class Images(unittest.TestCase):
         def claude(blocks):
             sent.append(sum(b["type"] == "image" for b in blocks))
             return 0, dict(enumerate(("준비물\n체육복", "", "급식표"), 1)), 0.01
-        with mock.patch.object(step, "claude", claude):
-            run = lambda: step.run(self.fx.data_root, self.pictures(), lambda p: PNG, 100)   # noqa: E731
-            rc, counts = run()
-            self.assertEqual((rc, counts["text"], counts["empty"], sent), (0, 2, 1, [3]))
+        def run():
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = cli.main(["images", "kakaotalk", "--config", str(self.fx.config_path)])
+            return rc, out.getvalue().strip()
+        with mock.patch.object(step, "claude", claude), mock.patch.object(images, "fetch", lambda p: PNG), \
+                mock.patch.object(command, "is_system", return_value=False):
+            self.assertEqual((run(), sent), ((0, "images: kakaotalk candidates=3 new=3 text=2 empty=1 unread=0 "
+                                                 "unsupported=0 too_large=0 not_fetched=0 left=0 cost_usd=0.01"), [3]))
             self.recapture()
             row, = self.search("준비물")
             self.assertEqual((row["key"], row["text"], row["edited"], row["source"]), (
                 "kakao:301:msg:5", "사진\n(첨부 이미지 내용) 준비물 체육복", False, "edb"))
             self.assertEqual([r["key"] for r in self.search("급식표")], ["kakao:301:msg:6"])
-            rc, counts = run()
-            self.assertEqual((rc, counts["candidates"], counts["new"], sent), (0, 3, 0, [3]))
+            rc, line = run()
+            self.assertEqual((rc, sent), (0, [3]))
+            self.assertTrue(line.startswith("images: kakaotalk candidates=3 new=0 "), line)
 
     def test_which_photos_are_candidates(self):
         self.capture([photo(4, sent=NOW - 4 * 86_400), photo(5), photo(6, typ=images.PHOTOS), photo(7),

@@ -58,6 +58,11 @@ def collect(app, argv):
     return collect.main([app] + argv)
 
 
+def images(app, argv):
+    from .commands import images  # noqa: PLC0415
+    return images.main([app] + argv)
+
+
 def schedule(app, argv):
     from . import schedule  # noqa: PLC0415
     return schedule.main(argv)
@@ -93,6 +98,9 @@ COMMANDS = {
     "collect": Command(collect, "export an app's index as Markdown sources of the wiki vault (owner only; --prune "
                        "deletes source files)", "[--config CFG] [--project DIR] [--include S ...] [--exclude S ...] "
                        "[--since YYYY-MM] [--dry-run] [--prune]", "required", True),
+    "images": Command(images, "have Claude read the text in the pictures people post, for the next capture to index "
+                      "(owner only; sends the pictures of the rooms and channels the config names)",
+                      "[--limit N] [--dry-run] [--config CFG]", "required", True),
     "schedule": Command(schedule, "the apps' scheduled tasks (capture as SYSTEM, through schtasks.exe): install | "
                         "status | run | remove", "install [<app>] [--config CFG] [--python EXE] [--dry-run] | status "
                         "[<app>] [--config CFG] | run <app> | remove <app>"),

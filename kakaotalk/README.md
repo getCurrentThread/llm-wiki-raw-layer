@@ -8,8 +8,11 @@ searches is in the code: `kakaotalk/origins.py` (two origins, `backup_decrypted`
 
 - Own data only: the owner's own, signed-in KakaoTalk account on this machine (the client's local databases and
   keystore, the owner's device backups). Not a tool for anyone else's data.
-- Everything stays local: plaintext only under `<DATA_ROOT>`, nothing captured is sent anywhere. Keys are
-  credentials: they never leave the data root and are never printed or copied.
+- Everything stays local: plaintext only under `<DATA_ROOT>`, nothing captured is sent anywhere, with one exception
+  the owner opts into. `manage.py images kakaotalk` downloads the photos of the rooms named in `kk_images_include`
+  (empty by default) from KakaoTalk's image server and sends them to Claude, which returns the text in them. Run it
+  only on the owner's explicit yes.
+- Keys are credentials: they never leave the data root and are never printed or copied.
 - `admin.py` sends only as that account, one message at a time, only when the owner asks.
 
 ## Setup and key recovery

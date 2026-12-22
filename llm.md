@@ -66,7 +66,7 @@ repeating them.
 
 1. Always invoke Python as `python -s -B` (or `& '<PY>' -s -B`).
 2. **kakaotalk** is a local-archive connector for the owner's own, signed-in KakaoTalk client on this machine
-   (own data, local-only; see `kakaotalk/README.md`): operate, search and edit it like any other app (6.5). Its keys
+   (own data, local-only except the photos of 6.7; see `kakaotalk/README.md`): operate, search and edit it like any other app (6.5). Its keys
    never leave its data root and are never printed.
    `mattermost/admin.py` and `kakaotalk/admin.py` write outward (Mattermost channels, webhooks and posts; messages
    through the owner's client): no step of this runbook runs them; run one only when the owner asks for that write.
@@ -109,8 +109,9 @@ repeating them.
 | `check` | 0 · 1 errors (including `differing_rows>0`) · 2 config refused. It does not test the ACL or Windows Search. |
 | `tools/bootstrap.py` | 0 ok · 3 needs attention (`doctor`: an item under `need attention`; `config`: placeholders left or the config refused; `agents status`: an item not current; `agents uninstall`: an item kept) · 2 refused, nothing written (usage, kakaotalk, a key or value the app refuses, an edit that would make an accepted config refused) · 1 error |
 
-The exit codes of `search`, `setup`, `schedule` and `mattermost.fetch --login` are in the docstrings of
-`rawlayer/core/search.py`, `rawlayer/commands/setup.py`, `rawlayer/schedule.py` and `appkit/archive.py`.
+The exit codes of `search`, `setup`, `images`, `schedule` and `mattermost.fetch --login` are in the docstrings of
+`rawlayer/core/search.py`, `rawlayer/commands/setup.py`, `rawlayer/commands/images.py`, `rawlayer/schedule.py` and
+`appkit/archive.py`.
 
 - **`check <app>` lines:**
   - `config: ok`
@@ -488,6 +489,7 @@ Values (5.1 fills the token file):
 - `mm_files_max_mb` = `0` (no attached files kept) unless the owner wants them kept: then the size cap in MB
   they give. Kept files go to `<DATA_ROOT>\archive\files\` outside the ledger, and the first runs after turning
   it on may end with `"limited": true` until every file is kept.
+- `mm_images_include` = `[]` (no picture is sent to Claude) and `mm_images_days` = `30`: 6.7.
 
 **Sign-in [human].** The owner runs, in their own terminal from `<PROJECT>`:
 `python -s -B -m mattermost.fetch --login --config <CFG>`
@@ -542,6 +544,7 @@ refuse it, so check it with section 8 steps 2-5 directly.
 4. **Index.** `python -s -B manage.py capture kakaotalk` builds the index. Like every capture, run it only when the
    owner asks (AGENTS.md).
 5. **Schedule.** 5.7–5.10 with `kakaotalk` (`\llm-wiki\kakaotalk-capture`, 01:14 / 3 h / 2 h; `config/apps.py`).
+6. **Photos (optional).** `kk_images_include` = `[]` (no photo is sent to Claude): 6.7. The owner writes it by hand.
 
 ### 6.6 claudecode
 
@@ -566,6 +569,30 @@ Steps:
 Recovery: `source_missing` means `cc_claude_dir` is not an absolute existing folder; correct it with
 `config set claudecode cc_claude_dir` (5.3), then repeat the source gate. Nonzero `errors` is a stop: report
 counts only. Source files removed by Claude Code's cleanup remain archived; do not delete archive partitions.
+
+### 6.7 Text in pictures: mattermost and kakaotalk (optional, the owner's choice)
+
+`manage.py images <app>` has Claude transcribe the pictures people post, and the next capture makes the text searchable
+under its message. It sends private pictures to Claude, on the owner's own Claude Code sign-in: turn it on, run it or
+schedule it only on the owner's explicit yes. What it takes, keeps and prints: `python -s -B manage.py images <app> --help`.
+
+1. The owner names the channels or rooms in `mm_images_include` / `kk_images_include`: a list of plain text fragments
+   of their names, ignoring case. Never report them.
+2. `python -s -B manage.py images <app> --dry-run`. Gate: exit 0; report `candidates` and `new`.
+3. A first `python -s -B manage.py images <app> --limit 10`. Gate: exit 0 and a `text` above 0; report the counts and
+   `cost_usd`. The next capture records and indexes the texts.
+4. The daily task, under the owner's account, with no elevation and never as SYSTEM (`images` refuses as LocalSystem,
+   exit 2). A photo's link in KakaoTalk works for 3 days, so a task that runs less often misses photos. List only the
+   apps whose include is set: the others exit 2.
+```powershell
+$acts = 'mattermost','kakaotalk' | ForEach-Object {
+  New-ScheduledTaskAction -Execute '<PY>' -Argument "-s -B manage.py images $_" -WorkingDirectory '<PROJECT>' }
+Register-ScheduledTask -TaskName 'llm-wiki-images' -Action $acts -Trigger (New-ScheduledTaskTrigger -Daily -At 03:45) `
+  -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 1))
+```
+Gate: `Start-ScheduledTask llm-wiki-images`, then `(Get-ScheduledTaskInfo llm-wiki-images).LastTaskResult` is 0, or 75
+after a usage limit (the next run goes on). `schedule status` does not report this task, and `Unregister-ScheduledTask
+llm-wiki-images` removes it.
 
 ## 7. Human-in-the-loop handshakes
 
