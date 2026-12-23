@@ -165,7 +165,8 @@ class Parse(unittest.TestCase):
                    "`" * n + "a", " ".join("`" * i for i in range(300)), ">" * n,
                    "\n".join("  " * i + "- a" for i in range(500)), "|" + "[[" * n + "|\n|-|",
                    "|-" * n + "\n" + "|-" * n, "- a" + "\n" * n + "b", "a" + " " * n + "b", "\\" * n,
-                   "http://" + "a)" * n, "x|\n" * n, "<!--" * n]
+                   "http://" + "a)" * n, "x|\n" * n, "<!--" * n,
+                   "[x](" + " " * 8 * n + "y", "http://a" + "." * 8 * n + "x", "` " + "a" * 8 * n + "`"]
         done = subprocess.run([NODE, "--input-type=module", "-e", """
             const {parse} = await import(process.argv[1]);
             let input = "";

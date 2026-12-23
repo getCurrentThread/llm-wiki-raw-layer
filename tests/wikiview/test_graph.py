@@ -61,7 +61,7 @@ class Weights(unittest.TestCase):
             [a, d, 3 + 0.5]])
 
     def test_affinity(self):
-        """The table of the brief, in both orders."""
+        """Every pair of types, in both orders."""
         for kinds, value in {"entity concept": 1.2, "concept synthesis": 1.2, "entity entity": 0.8,
                              "concept concept": 0.8, "synthesis synthesis": 0.8, "entity query": 0.8,
                              "source query": 0.8, "source source": 0.5, "query query": 0.5, "entity source": 1.0,
@@ -187,7 +187,7 @@ class Toy(unittest.TestCase):
 
     def test_the_answer(self):
         """Nodes are the pages but index, log and overview; an edge is a pair of pages one of which links the other,
-        also by its path; communities and their labels and cohesion are those of the nodes."""
+        also by its path; communities and their labels are those of the nodes."""
         g, pages = self.graph, self.vault.pages
         keys = [node["key"] for node in g["nodes"]]
         self.assertEqual(keys, [key for key in pages if key not in ("index", "log", "overview")])
@@ -199,10 +199,9 @@ class Toy(unittest.TestCase):
             self.assertEqual(node["degree"], sum(i in edge[:2] for edge in g["edges"]))
         for c, community in enumerate(g["communities"]):
             members = [node for node in g["nodes"] if node["community"] == c]
-            inside = sum(g["nodes"][i]["community"] == g["nodes"][j]["community"] == c for i, j, _ in g["edges"])
             top = max(node["degree"] for node in members)
             self.assertEqual(community, {
-                "id": c, "size": len(members), "cohesion": round(inside / max(math.comb(len(members), 2), 1), 3),
+                "id": c, "size": len(members),
                 "label": next(node["title"] for node in members if node["degree"] == top)})
 
     def test_hubs_are_those_of_hub_sync(self):

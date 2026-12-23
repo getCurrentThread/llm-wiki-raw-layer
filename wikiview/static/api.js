@@ -9,7 +9,8 @@ export class ApiError extends Error {
   }
 }
 
-/** Take the token out of the address, so that it is in no history and no bookmark. True when there was one. */
+/** Take the token out of the address, so that it is in no bookmark and no copied address. The browser's history keeps the
+ *  address as it was opened; its token ends with the server. True when there was one. */
 export function takeToken() {
   const token = /^#t=([\w-]+)$/.exec(location.hash);
   if (!token) return false;
@@ -28,6 +29,8 @@ async function call(method, path, body) {
     throw new ApiError(0, {error: "offline", message: "서버가 답하지 않습니다."});
   }
   const data = await answer.json();
+  if (data.error === "token")
+    data.message = "서버가 다시 시작되었습니다. manage.py view를 실행한 창에 표시된 주소로 엽니다.";
   if (!answer.ok) throw new ApiError(answer.status, data);
   return data;
 }

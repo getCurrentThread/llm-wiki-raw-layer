@@ -137,4 +137,4 @@ function round(n) {
   return [1, 2, 5, 10].map(step => step * unit).find(step => step >= n);
 }
 
-export default {name: "progress", title: "진행", css: "views/progress.css", mount};
+export default {title: "진행", css: "views/progress.css", mount};

@@ -21,9 +21,10 @@ const NEW = [           // the types a person makes: [type, folder, name, what i
   ["comparison", "comparisons", "비교", "여럿을 나란히 놓고 본 것"],
   ["synthesis", "synthesis", "종합", "여러 페이지를 묶은 정리"],
 ];
-const FRONT = /^---\n[^]*?\n---/;                                       // these three are lint_structural's
-const CODE = /```[^]*?```|`[^`\n]*`/g;
-const LINK = /\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
+const FRONT = /^---\n[^]*?\n---[ \t]*(?:\n|$)/;                         // markdown.js's
+const TITLE = /^\s*(?:# .*\s*)?/;
+const CODE = /```[^]*?```|`[^`\n]*`/g;                                  // these two are lint_structural's
+const LINK = /\[\[([^[\]|#]+)(?:#[^[\]|]*)?(?:\|[^[\]]*)?\]\]/g;
 const ITEM = /^( *)([-*+]|\d+[.)])(?= |$)/;
 const OFFERS = 8;
 
@@ -83,8 +84,8 @@ export function edit(root, ctx, page, close) {
   render();
   refresh();
   area.focus();
-  const body = FRONT.exec(page.text)?.[0].length ?? 0;
-  area.setSelectionRange(body, body);
+  const front = FRONT.exec(page.text)?.[0].length ?? 0, body = front + TITLE.exec(page.text.slice(front))[0].length;
+  area.setSelectionRange(body, body);               // the first line below the title
   area.scrollTop = 0;
 
   function dirty() {

@@ -190,7 +190,7 @@ class Picture {
 
   redraw() { this.queued ??= requestAnimationFrame(() => this.draw()) }
 
-  /** A colour of the style sheets as the canvas takes it: the text of a variable may be light-dark(...). */
+  /** A colour of the style sheets as the canvas takes it. */
   css(name) {
     if (!this.colours.has(name)) {
       this.canvas.style.color = `var(${name})`
@@ -345,9 +345,7 @@ function mount(root, ctx) {
     { open: select, go: (i) => ctx.go("wiki", graph.nodes[i].key), clear: () => light(null) })
   const watch = new ResizeObserver(([{ contentRect: box }]) => picture.resize(box.width, box.height))
   watch.observe(field)
-  const theme = new MutationObserver(picture.recolour), system = matchMedia("(prefers-color-scheme: dark)")
-  theme.observe(document.documentElement, { attributeFilter: ["data-theme"] })
-  system.addEventListener("change", picture.recolour)
+  addEventListener("themechange", picture.recolour)
   frame.addEventListener("keydown", (event) => { if (event.key === "Escape" && graph) light(null) })
 
   // ---- what is shown
@@ -531,10 +529,9 @@ function mount(root, ctx) {
     state.camera = picture.whole ? null : picture.camera      // the canvas may have another size by then
     worker.terminate()
     watch.disconnect()
-    theme.disconnect()
-    system.removeEventListener("change", picture.recolour)
+    removeEventListener("themechange", picture.recolour)
     ctx.setPanel(null)
   }
 }
 
-export default { name: "graph", title: "그래프", icon: ICONS.graph, css: "views/graph.css", mount }
+export default { title: "그래프", css: "views/graph.css", mount }

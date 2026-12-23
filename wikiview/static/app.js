@@ -214,6 +214,7 @@ function arrived() {
   here = history.state.n;
   back.disabled = here === 1;
   forward.disabled = here === last;
+  if (named().vault === at.vault) drawVaults(at.vault); // a switch that was left before the vault was read
   if (here === at.n) {                                  // back before the other view was there
     latest++;
     bar.hidden = true;
@@ -224,17 +225,20 @@ function arrived() {
 function stay() {
   bar.hidden = true;
   if (here !== at.n) history.go(at.n - here);
+  view.querySelector("textarea").focus();
 }
 
 function leave() {
   setDirty(false);
-  show();
 }
 
+/** Once nothing is unsaved, by a save too, the place that waits behind the bar is opened. */
 function setDirty(on) {
+  const waits = !on && !bar.hidden;
   dirty = on;
   bar.hidden = true;
   drawTitle();
+  if (waits) show();
 }
 
 /** The right panel, headed by the node's aria-label. It opens for what the reader asked to see there; `beside`, what
@@ -290,7 +294,7 @@ async function show() {
  *  stays: rename(arg) puts it in the address without a new entry. */
 function make({vault, view: name, arg}) {
   return {vault, arg, api, go, setPanel, toast, setDirty, refresh,
-          get tree() { return tree; }, get theme() { return theme(); },
+          get tree() { return tree; },
           setTitle(text) {
             title = text;
             drawTitle();

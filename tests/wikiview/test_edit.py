@@ -50,19 +50,9 @@ class Site:
         self.vaults.pop(name, None)
 
 
-def answer(site, query, _body):
-    """Of GET /api/page, which is the server's."""
-    p = site.vault(query["vault"]).pages[query["key"]]
-    return 200, {field: getattr(p, field) for field in ("key", "title", "type", "text", "sha256", "broken")}
-
-
-SERVER = SimpleNamespace(ROUTES={("GET", "/api/page"): answer})
-
-
 class Case(unittest.TestCase):
     def setUp(self):
         self.data = fixtures.make(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-edit-")))
-        self.enterContext(mock.patch.dict(sys.modules, {"wikiview.server": SERVER}))
         self.enterContext(mock.patch.object(edit, "date", SimpleNamespace(today=lambda: date.fromisoformat(TODAY))))
         self.site = Site(self.data)
         self.root, self.state = self.data / "second-brain", self.data / "jobs/ingest"

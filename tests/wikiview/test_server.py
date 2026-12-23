@@ -174,15 +174,14 @@ class Pages(Served):
         self.httpd.site.vault("second-brain")
         status, body = self.get("/api/vaults")
         self.assertEqual((status, [list(v) for v in body["vaults"]]),
-                         (200, [["name", "ready", "pages", "ingesting"]] * 2))
+                         (200, [["name", "ready", "ingesting"]] * 2))
         self.assertEqual([(v["name"], v["ingesting"]) for v in body["vaults"]],
                          [("second-brain", False), ("dev-brain", False)])
-        self.assertEqual(body["vaults"][0]["pages"], len(vault.load("second-brain", self.data).pages))
         with server.ingest_runner.locked(self.data / "jobs/ingest/ingest.lock"):
             self.assertTrue(self.get("/api/vaults")[1]["vaults"][0]["ingesting"])
         _status, body = self.get("/api/tree", vault="second-brain")
         self.assertEqual((list(body), len(body["pages"])),
-                         (["version", "pages"], self.httpd.site.state("second-brain")["pages"]))
+                         (["version", "pages"], len(vault.load("second-brain", self.data).pages)))
         rows = {p["key"]: p for p in body["pages"]}
         self.assertEqual(rows["schedules/일간-일정"], {
             "key": "schedules/일간-일정", "title": "일간 일정", "type": "schedule", "path": "schedules/일간-일정.md",
@@ -281,7 +280,7 @@ class Site(unittest.TestCase):
             warm.start()
             reading.wait(20)
             self.assertEqual(self.site.state("second-brain"),
-                             {"name": "second-brain", "ready": False, "pages": 0, "ingesting": False})
+                             {"name": "second-brain", "ready": False, "ingesting": False})
             go.set()
             warm.join(20)
         self.assertTrue(all(self.site.state(name)["ready"] for name in self.site.names()))

@@ -7,6 +7,7 @@ let type = "";                                          // the filter stays whil
 
 function mount(root, ctx) {
   let asked = 0, chosen = -1, rows = [], timer;
+  let waits = false, enter = false;                     // the rows are not yet those of the words; Enter came before them
   const input = h("input", {type: "search", value: ctx.arg, placeholder: `${ctx.vault}에서 찾기`, "aria-label": "검색어",
                             autocomplete: "off", spellcheck: "false",
                             role: "combobox", "aria-expanded": "true", "aria-controls": "results"});
@@ -16,6 +17,7 @@ function mount(root, ctx) {
 
   function drawFilters() {
     const there = new Set([...ctx.tree.values()].map(page => page.type));
+    if (!there.has(type)) type = "";                    // that of another vault
     filters.replaceChildren(...["", ...Object.keys(TYPES).filter(name => there.has(name))].map(name =>
       h("button", {class: "chip", "aria-pressed": String(name === type), onclick: () => {
         type = name;
@@ -32,6 +34,9 @@ function mount(root, ctx) {
     rows.forEach((row, i) => row.dataset.key = found[i].key);
     list.replaceChildren(...rows);
     choose(rows.length ? 0 : -1);
+    const go = enter && rows.length;
+    waits = enter = false;
+    if (go) open(0);
   }
 
   function choose(i) {
@@ -71,12 +76,16 @@ function mount(root, ctx) {
   input.addEventListener("input", () => {
     clearTimeout(timer);
     timer = setTimeout(ask, 120);
+    waits = true;
+    enter = false;
+    choose(-1);
   });
   input.addEventListener("keydown", event => {
     if (event.isComposing) return;                      // Enter and the arrows belong to the Korean input first
     if (event.key === "ArrowDown") choose(Math.min(chosen + 1, rows.length - 1));
     else if (event.key === "ArrowUp") choose(Math.max(chosen - 1, 0));
     else if (event.key === "Enter" && rows[chosen]) open(chosen);
+    else if (event.key === "Enter" && waits) enter = true;
     else return;
     event.preventDefault();
   });
@@ -110,4 +119,4 @@ function titleMarks(query) {
   return title => found ? title.split(found).map((part, i) => i % 2 ? h("mark", null, part) : part) : title;
 }
 
-export default {name: "search", title: "검색", mount};
+export default {title: "검색", mount};

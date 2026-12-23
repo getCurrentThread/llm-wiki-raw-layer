@@ -163,4 +163,4 @@ function section(title, rows) {
   return h("details", {open: true}, h("summary", null, title, h("span", {class: "count"}, rows.length)), list);
 }
 
-export default {name: "wiki", title: "위키", mount};
+export default {title: "위키", mount};

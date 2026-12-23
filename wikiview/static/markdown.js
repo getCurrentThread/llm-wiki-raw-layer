@@ -10,10 +10,10 @@ const ITEM = /^([ \t]*)([-*+]|\d{1,3}[.)])(?:[ \t]+|$)/;            // no year: 
 const FENCE = /^[ \t]*(`{3,}|~{3,})[ \t]*([^`]*)$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+|$)/;
 const QUOTE = /^ {0,3}> ?/;
-const WIKI = /\[\[([^\]|#]+)(?:#([^\]|]*))?(?:\|([^\]]*))?\]\]/y;       // lint_structural.LINK
+const WIKI = /\[\[([^[\]|#]+)(?:#([^[\]|]*))?(?:\|([^[\]]*))?\]\]/y;       // lint_structural.LINK
 const LABEL = /(?:[^[\]\\]|\\[^]|\[[^[\]]*\])*/.source;
 const PLACE = /<[^<>\n]*>|(?:[^\s()\\]|\\[^\s]|\([^\s()]*\))*/.source;
-const LINK = new RegExp(String.raw`\[(${LABEL})\]\(\s*(${PLACE})(?:\s+"[^"]*")?\s*\)`, "y");
+const LINK = new RegExp(String.raw`\[(${LABEL})\]\(\s*(?!\s)(${PLACE})(?:\s+"[^"]*")?\s*\)`, "y");
 const URL_ = /https?:\/\/[!-;=?-~]+/y;                                  // ASCII: a particle may follow it
 const PLAIN = /[^\\`[!<*_\nh]+/y;
 const VAULTS = ["second-brain", "dev-brain"];
@@ -206,7 +206,7 @@ function inline(s) {
         text(m[0]);
       } else {
         const code = s.slice(i + m[0].length, end).replaceAll("\n", " ");
-        out.push({type: "code", text: /^ .*[^ ].* $/.test(code) ? code.slice(1, -1) : code});
+        out.push({type: "code", text: /^ .* $/.test(code) && code.trim() ? code.slice(1, -1) : code});
         i = end;                                        // and the length of the run, below
       }
     } else if (c === "[" && s[i + 1] === "[" && (failed.has("]]") || s.indexOf("]]", i) < 0)) {
@@ -226,7 +226,7 @@ function inline(s) {
     } else if (c === "<" && (m = match(/<(https?:\/\/[^\s<>]+)>/y, i)) && (to = destination(m[1])))
       out.push({...to, children: [{type: "text", text: m[1]}]});
     else if (c === "h" && !/\w/.test(s[i - 1] ?? "") && (m = match(URL_, i))
-             && (m = [m[0].replace(/[.,;:!?'"*_~`\]]+$/, "").replace(/^([^(]*)\).*$/, "$1")])
+             && (m = [m[0].replace(/(?<![.,;:!?'"*_~`\]])[.,;:!?'"*_~`\]]+$/, "").replace(/^([^(]*)\).*$/, "$1")])
              && (to = destination(m[0])))
       out.push({...to, children: [{type: "text", text: m[0]}]});
     else if (c === "*" || c === "_") {

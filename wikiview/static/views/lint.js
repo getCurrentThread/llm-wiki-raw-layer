@@ -34,8 +34,10 @@ function draw(root, ctx, {pages, findings}) {
   const types = new Set([...Object.keys(FINDINGS), ...todo.map(finding => finding.type)]);
   const groups = [...types].map(type => group(ctx, type, todo.filter(finding => finding.type === type))).filter(Boolean);
   const none = h("p", {class: "found", role: "status"}, "거르는 말이 든 항목이 없습니다.");
-  const input = h("input", {type: "search", placeholder: "제목이나 내용으로 거르기", "aria-label": "점검 항목 거르기",
-                            value: root.querySelector("input")?.value ?? ctx.arg});
+  // drawn again after a page changed, the reader stays where they were
+  const old = root.querySelector("input"), typing = old && old === document.activeElement, top = root.scrollTop;
+  const opened = new Map([...root.querySelectorAll("details")].map(node => [node.dataset.type, node.open]));
+  const input = h("input", {type: "search", placeholder: "제목이나 내용으로 거르기", "aria-label": "점검 항목 거르기", value: old?.value ?? ctx.arg});
   const filter = () => {
     ctx.rename(input.value);                            // back from a page comes to the same rows
     none.hidden = groups.map(show => show.filter(input.value.trim().toLowerCase())).some(Boolean);
@@ -48,6 +50,12 @@ function draw(root, ctx, {pages, findings}) {
     todo.length < findings.length && h("p", {class: "found"}, `다른 vault의 페이지를 대신하는 자리표시 페이지에서 나온 ${
       (findings.length - todo.length).toLocaleString()}건은 고칠 것이 아니라서 뺐습니다.`)));
   filter();
+  for (const node of root.querySelectorAll("details")) node.open = opened.get(node.dataset.type) ?? node.open;
+  root.scrollTop = top;
+  if (typing) {
+    input.focus({preventScroll: true});
+    input.setSelectionRange(old.selectionStart, old.selectionEnd);
+  }
 }
 
 /** The card of one type: {node, filter(word)}, which leaves the rows that hold the word and returns their number. */
@@ -57,7 +65,7 @@ function group(ctx, type, findings) {
   const rows = findings.map(finding => row(ctx, finding, part && (part.exec(finding.detail)?.[1] ?? finding.detail)));
   const words = rows.map(node => node.textContent.toLowerCase());
   const count = h("span", {class: "count"});
-  const node = h("details", {class: "card"},
+  const node = h("details", {class: "card", "data-type": type},
     h("summary", null, h("span", {class: `severity ${findings[0].severity}`}, SEVERITY[findings[0].severity]),
       h("strong", null, name), count, h("p", null, why)),
     h("div", {class: "list"}, rows));
@@ -82,4 +90,4 @@ function row(ctx, finding, note) {
         `비슷한 페이지: ${title(finding.suggestedTarget)}`));
 }
 
-export default {name: "lint", title: "점검", css: "views/lint.css", mount};
+export default {title: "점검", css: "views/lint.css", mount};

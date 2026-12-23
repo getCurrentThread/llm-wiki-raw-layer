@@ -31,7 +31,8 @@ VIEW = """python -s -B manage.py view [--port 8765] [--no-open] [--data DIR]
 
 The wiki vaults in the browser: read, search and edit their pages. The server answers on 127.0.0.1 only and to the
 address it prints and opens, which holds a new key each start: whoever has it can read the vaults. A page changed on
-disk is shown as it is now at the next request. Ctrl+C ends it.
+disk is shown as it is now at the next request. The browser's history keeps the names of the pages opened and the words
+searched for, and a browser that syncs its history sends them along; a private window keeps none. Ctrl+C ends it.
 
 Exit codes: 0 ended by Ctrl+C | 2 refused (usage, no vault in the data folder) | 75 the port is taken | 1 error."""
 

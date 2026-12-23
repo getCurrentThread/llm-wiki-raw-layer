@@ -79,7 +79,7 @@ def search_all(argv):
     if "-h" in argv or "--help" in argv:        # first: a reader may cut the page short
         print("search wiki: ranked search over the pages of the wiki vaults, not the messages:\n"
               "search wiki QUERY [--vault second-brain|dev-brain] [--type T] [--limit N] [--format lines]; the same\n"
-              "query language, none of the options below (search wiki --help).\n", flush=True)
+              "query language, and of the options below --literal too (search wiki --help).\n", flush=True)
     return search.search_all(registry.discover(), argv)
 
 

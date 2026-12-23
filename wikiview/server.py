@@ -38,7 +38,7 @@ HEADERS = {
 MAX_BODY = 4 * 1024 * 1024
 MAX_ROWS = 200          # of one search
 SNIPPET = 160           # characters around a link to the page
-LINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]")       # lint's, with the alias
+LINK = re.compile(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|([^\[\]]*))?\]\]")     # lint's, with the alias
 
 
 class Site:
@@ -66,8 +66,7 @@ class Site:
 
     def state(self, name):
         """The row of /api/vaults. It waits for no read."""
-        got = self._vaults.get(name)
-        return {"name": name, "ready": name in self._read, "pages": len(got.pages) if got else 0,
+        return {"name": name, "ready": name in self._read,
                 "ingesting": ingest_runner.held(self.data / "jobs" / vault.STATES[name] / "ingest.lock")}
 
     def vault(self, name):

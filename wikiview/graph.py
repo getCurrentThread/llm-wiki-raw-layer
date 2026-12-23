@@ -18,8 +18,8 @@ SURPRISING, GAPS, BRIDGES = 5, 8, 3     # how many of each are reported
 
 def graph(vault):
     """{"nodes": [{"key", "title", "type", "degree" (pages it is linked with), "community", "hub"}],
-    "edges": [[i, j, weight]] (i < j, places in nodes), "communities": [{"id" (its place), "label", "size",
-    "cohesion"}], largest first, "insights"}: see insights()."""
+    "edges": [[i, j, weight]] (i < j, places in nodes), "communities": [{"id" (its place), "label", "size"}],
+    largest first, "insights"}: see insights()."""
     pages = [page for key, page in vault.pages.items() if lint.base(key) not in lint.AGGREGATE]
     place = {page.key: i for i, page in enumerate(pages)}
     out = [{place[key] for key in page.links if key in place} for page in pages]
@@ -38,13 +38,9 @@ def graph(vault):
     groups = [[] for _ in set(community)]
     for i, c in enumerate(community):
         groups[c].append(i)
-    inside = [0] * len(groups)
-    for i, j, _ in edges:
-        inside[community[i]] += community[i] == community[j]
     return {"nodes": nodes, "edges": edges, "communities": [
-        {"id": c, "label": nodes[max(group, key=lambda i: nodes[i]["degree"])]["title"], "size": len(group),
-         "cohesion": round(inside[c] / max(math.comb(len(group), 2), 1), 3)} for c, group in enumerate(groups)],
-        "insights": insights(nodes, edges)}
+        {"id": c, "label": nodes[max(group, key=lambda i: nodes[i]["degree"])]["title"], "size": len(group)}
+        for c, group in enumerate(groups)], "insights": insights(nodes, edges)}
 
 
 def affinity(a, b):

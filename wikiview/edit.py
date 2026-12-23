@@ -141,7 +141,7 @@ def _alone(site, name, work):
 
 def _answer(site, name, key):
     from . import server  # noqa: PLC0415 -- server.py imports this module for its ROUTES
-    return server.ROUTES["GET", "/api/page"](site, {"vault": name, "key": key}, None)[1]
+    return server.page(site, {"vault": name, "key": key}, None)[1]
 
 
 def _touched(text):
