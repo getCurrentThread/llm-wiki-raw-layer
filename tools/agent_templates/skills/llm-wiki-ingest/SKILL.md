@@ -204,7 +204,7 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\digest_runner.py --vault {{DATA}
   project, or a non-stub entity its worklogs list in `related:`), `index.md` and `log.md`; any
   other wiki file it changes is put back, and what it wrote there goes to `jobs\digest\rejected\` (outcome `error`;
   its digests still count when their pages are complete). The run commits the vault to the same history as an ingest
-  run, before and after its calls (not a project vault, which has its own `.git`).
+  run, before its calls and after each (not a project vault, which has its own `.git`).
 
 ## Digest run
 
