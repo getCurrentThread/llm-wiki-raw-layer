@@ -34,8 +34,9 @@ gives "File does not exist".
   dev-brain. Entry points in both: the project entity page (`wiki/entities/<project>.md`) and the monthly
   digests (`wiki/digests/<project>-<YYYY-MM>-월간-작업요약.md`); the worklogs (`wiki/worklogs/`) hold the sessions.
   A page tagged `stub` stands for a page elsewhere: read the page its link names (second-brain, dev-brain, or a
-  project vault). When the vault folder a stub or `{{DATA}}\jobs\project-vaults\registry.json` names is gone, its
-  last copy is `{{DATA}}\jobs\project-vaults\mirror\<id>\wiki` (read only; `<id>`: the vault's key in the registry).
+  project vault). When the vault folder a stub or `{{DATA}}\jobs\project-vaults\registry.json` names is gone, read
+  its copy `{{DATA}}\jobs\project-vaults\mirror\<id>\wiki` (read only; `<id>`: the vault's key in the registry). It is
+  as old as the last run of `project_vaults.py mirror`, which may be long ago: say so in the answer.
 - Everything else (work and training, schedules, education, personal knowledge, why and how): second-brain.
 
 ## 1. Schedule questions read the date page directly (second-brain)
@@ -93,4 +94,5 @@ Offer to save reusable comparisons, analyses and timelines. Save only when the u
   `created`, `tags: []`, plus `related` and `sources` when you have them.
 - Body: the answer only, with no reasoning or tool output.
 - `index.md`: add `- [[queries/<filename without .md>|<title>]]` on the line right after `## Queries`.
-- `log.md`: append `- <date>: Saved query page \`<filename>\``.
+- `log.md`: append `## [YYYY-MM-DD] query | <title>` and under it the bullet `- [[queries/<filename without .md>]]`
+  (the page's own folder when it is another one). Older lines of another form stay as they are.

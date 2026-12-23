@@ -45,8 +45,8 @@ What an app declares per origin (ORIGINS = {name: Policy}: [a-z_]+, its ledger f
                  cleanup(): run after its rows [none]. A reader may set status, asof and facts while its rows are
                  read. ctx: cfg, inputs (InputSet), state (state.sqlite: read only), work_dir (raw/.work/<run>),
                  notes (the origin's Counter of note words), scratch (a dict the run's origins share). A read that
-                 raises OSError or ValueError (without versions: any Exception, printed "origin error <origin>")
-                 leaves the origin error (read_error), nothing of it committed.
+                 raises OSError or ValueError (without versions: any Exception) leaves the origin error (read_error),
+                 nothing of it committed, and prints "origin error <origin> <Type> [errno=N] at <file>:<line>".
   kinds          the record kinds it writes
   day_kinds      kinds counted per KST day in the facts [none]
   versions       read whole, every version kept (above) [False]
@@ -64,7 +64,6 @@ import shutil
 import sqlite3
 import sys
 import time
-import traceback
 import types
 from collections import Counter, defaultdict
 from itertools import groupby
@@ -544,11 +543,9 @@ def run_origin(app, origin, pol, ctx, base, denied):
                 time.sleep(RETRY_SLEEP)
             continue
         except caught as e:
+            publicout.say(lit("origin error"), origin, publicout.fault(e))
             if pol.versions:
                 notes = Counter()               # what the pass noted goes with it
-            else:
-                en = getattr(e, "errno", None)
-                publicout.say(lit("origin error"), origin, errno=en if isinstance(en, int) else None)
             notes["read_error"] += 1
             status = "error"
             break
@@ -685,9 +682,7 @@ def main(command, config, origins=None, check=False):
     except ledger.Corrupt:
         publicout.say(lit("ledger corrupt"))
         return EXIT_ERR
-    except Exception as e:  # noqa: BLE001 -- the type, errno and place in the code only: a message can hold private text
-        en, last = getattr(e, "errno", None), traceback.extract_tb(e.__traceback__)[-1]
-        place = f" at {os.path.basename(last.filename)}:{last.lineno}" if last.filename.endswith(".py") else ""
-        print("error " + type(e).__name__ + (f" errno={en}" if isinstance(en, int) else "") + place, file=sys.stderr)
+    except Exception as e:  # noqa: BLE001
+        print("error " + publicout.fault(e), file=sys.stderr)
         return EXIT_ERR
     return EXIT_ERR

@@ -13,6 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from rawlayer import schedule
+from rawlayer.capture import paths
 from rawlayer.registry import Option, boolean, text
 from tools import bootstrap as B
 
@@ -68,6 +70,81 @@ class NextStep(unittest.TestCase):
         section = doc[doc.index("**5.0 "):doc.index("**5.1 ")]       # 5.0 lists every id `checkpoint mark` takes
         for g in B.GATES:
             self.assertIn(f"`{g}`", section)
+
+
+class WikiTasks(unittest.TestCase):
+    """doctor's wiki part over a made-up answer of schtasks to its one query of the folder."""
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-boot-")))
+        (self.tmp / "second-brain").mkdir()
+        self.enterContext(mock.patch.object(paths, "DATA_PARENT", self.tmp))
+        self.enterContext(mock.patch.object(B, "in_scope_apps", return_value=([], [])))
+        self.enterContext(mock.patch.object(B, "machine", return_value=({}, [])))
+
+    def doctor(self, results, *argv):
+        """(rc, report, how often schtasks ran) of `doctor --json` with the tasks {name: last result} registered."""
+        rows = [f'"PC","\\llm-wiki\\{name}","tomorrow","Ready","Interactive only","today","{code}","N/A","a "b" c"'
+                for name, code in results.items()]
+        with mock.patch.object(schedule, "schtasks", return_value=(0, "\r\n".join(rows), "")) as asked:
+            rc, out, err = run("doctor", "--json", *argv)
+        self.assertEqual(err, "")
+        return rc, json.loads(out), asked.call_count
+
+    OK = {"hub-sync": 0, "images": 0, "morning-brief": 0, "schedule-refresh": 0, "wiki-ingest": 0}
+
+    def test_a_missing_or_failed_task_needs_attention_and_a_stopped_or_new_one_does_not(self):
+        never = 0x41303
+        cases = [
+            ("all ok", self.OK, []),
+            ("75 and never ran", {**self.OK, "wiki-ingest": 75, "images": never}, []),
+            ("1", {**self.OK, "hub-sync": 1}, ["wiki 13.10: \\llm-wiki\\hub-sync: last result 1 (error)"]),
+            ("the optional one is not missed, but its failure counts", {**self.OK, "wiki-ingest-dev": 2},
+             ["wiki 13.10: \\llm-wiki\\wiki-ingest-dev: last result 2 (refused)"]),
+            ("missing", {k: v for k, v in self.OK.items() if k != "images"},
+             ["wiki 6.7: \\llm-wiki\\images: not registered, or not readable from this prompt"]),
+        ]
+        for name, results, attention in cases:
+            with self.subTest(name):
+                rc, report, asked = self.doctor(results)
+                self.assertEqual((rc, report["attention"], asked), (3 if attention else 0, attention, 1))
+                self.assertEqual([k for k, t in report["wiki"].items() if t["registered"]], list(results))
+        _rc, report, _n = self.doctor({**self.OK, "wiki-ingest": 75, "images": never})
+        self.assertEqual({k: (t["last_result"], t["last_run"], t["never_ran"]) for k, t in report["wiki"].items()
+                          if k in ("hub-sync", "images", "wiki-ingest")},
+                         {"hub-sync": ("0 (ok)", "today", False),
+                          "images": ("0x00041303 (has not run yet)", "today", True),
+                          "wiki-ingest": ("75 (stopped on a limit or a lock)", "today", False)})
+
+    def test_no_vault_or_a_named_app_has_no_wiki_part(self):
+        with mock.patch.object(B, "in_scope_apps", return_value=(["gmail"], [])), \
+                mock.patch.object(B, "_probe_child", return_value=probe()), \
+                mock.patch.object(B, "index_state", return_value=OK_INDEX):
+            _rc, report, asked = self.doctor({}, "--app", "gmail")
+        self.assertEqual(("wiki" in report, asked), (False, 0))
+        (self.tmp / "second-brain").rmdir()
+        rc, report, asked = self.doctor({})
+        self.assertEqual((rc, "wiki" in report, asked), (0, False, 0))
+
+    def test_the_table(self):
+        tasks = {"hub-sync": {"registered": True, "state": "Ready", "last_result": "0 (ok)", "last_run": "today",
+                              "never_ran": False},
+                 "images": {"registered": True, "state": "Ready", "last_result": "0x00041303 (has not run yet)",
+                            "last_run": "1999", "never_ran": True},
+                 "wiki-ingest": {"registered": False}}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            B._print_wiki(tasks)
+        self.assertEqual(out.getvalue().splitlines()[1:], [
+            "  hub-sync          registered (Ready); last result 0 (ok); last run today",
+            "  images            registered (Ready); last result 0x00041303 (has not run yet); last run never",
+            "  wiki-ingest       not registered, or not readable from this prompt"])
+
+    def test_every_step_is_in_llm_md_and_registers_the_task(self):
+        doc = (B.PROJECT / "llm.md").read_text(encoding="utf-8")
+        for name, step in B.WIKI_TASKS.items():
+            section = re.split(r"\n(?:#{2,3} |\*\*[0-9])", re.split(rf"\n(?:### |\*\*){re.escape(step)}\b", doc)[1])[0]
+            with self.subTest(name):
+                self.assertIn(name, section)
 
 
 class ConfigWrite(unittest.TestCase):
@@ -223,6 +300,7 @@ class Guards(unittest.TestCase):          # masking, the kakaotalk refusal, an a
                     "elevated": False}, [])
         with mock.patch.object(B, "in_scope_apps", return_value=(["discord"], [])), \
                 mock.patch.object(B, "machine", return_value=machine), \
+                mock.patch.object(B, "wiki", return_value=(None, [])), \
                 mock.patch.object(B, "_probe_child", return_value={"app": "discord", "error": "x", "timeout": True}), \
                 mock.patch.object(B, "index_state", return_value=OK_INDEX):
             rc, out, _err = run("doctor", "--json")

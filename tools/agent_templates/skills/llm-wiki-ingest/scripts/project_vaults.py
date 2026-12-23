@@ -35,9 +35,10 @@ python -s -B project_vaults.py mirror                      # copy every vault in
   bookkeeping of the moves already made), then registry.json. --only ID moves one target; --attic the attic pages.
 - mirror copies changed files only and never deletes there; a gone vault keeps its mirror.
   shortcut: overwriting means a bad edit is mirrored too, keep generations when history is needed
-- hook is the SessionStart hook of ~\.claude\settings.json: it reads the hook's JSON on stdin and, when the session's
-  folder (`cwd`) is in a repository of registry.json whose vault exists, prints one line of context naming the vault;
-  otherwise, or on any error, it prints nothing. Always exit code 0.
+- hook is a command for a SessionStart hook; nothing here registers it, the ingest skill has the settings.json entry.
+  It reads the hook's JSON on stdin and, when the session's folder (`cwd`) is in a repository of registry.json whose
+  vault exists, prints one line of context naming the vault; otherwise, or on any error, it prints nothing. Always
+  exit code 0.
 
 Exit codes: 0 | 1 an error, or a warning (apply, mirror) | 75 the dev ingest lock is held.
 """
