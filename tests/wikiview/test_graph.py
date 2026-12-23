@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """The graph of a vault: weights worked out by hand, planted communities found again, the insights of a small graph, the
 same answer whatever the hash seed. Its layout, run in node: the same picture each time, no page on another. The pages
-found by name, also in node."""
+found by name, and the names in the picture: cut so that they differ, and none on another; also in node."""
 import itertools
 import json
 import math
@@ -322,6 +322,81 @@ class ByName(unittest.TestCase):
         """No sign has a meaning of its own; a title from a Mac may hold its syllables in parts."""
         self.check_found({"C++ (메모)": 1, "a.b": 2, "acb": 3, unicodedata.normalize("NFD", "정리"): 4}, {
             "c++": ["C++ (메모)"], "(메": ["C++ (메모)"], "a.b": ["a.b"], "정리": [unicodedata.normalize("NFD", "정리")]})
+
+
+@unittest.skipUnless(shutil.which("node"), "node names the pages")
+class Names(unittest.TestCase):
+    CODE = ("const { cut, stand } = await import(process.argv[1]); let text = ''; for await (const part of "
+            "process.stdin) text += part; const data = JSON.parse(text); console.log(JSON.stringify(%s))")
+    STAND = ("[...stand(data.x.map((_, i) => i), { ...data, width: (i) => data.width[i], gap: () => 4, "
+             "may: (i) => data.may[i], last: new Map(data.last), stays: (i) => data.stays, "
+             "seen: (box) => box.right < data.wide })].map(([i, { side, left, top }]) => [i, side, left, top])")
+
+    def run_node(self, code, data):
+        done = subprocess.run([shutil.which("node"), "--input-type=module", "-e", self.CODE % code, VIEW.as_uri()],
+                              input=json.dumps(data).encode(), capture_output=True, check=True)
+        return json.loads(done.stdout)
+
+    def stand(self, discs, width, may, last=(), stays=False, wide=1e9):
+        """{page: (side, its name's left, top, right, bottom)}, a name being 16 high."""
+        x, y, r = zip(*discs)
+        found = self.run_node(self.STAND, {"x": x, "y": y, "r": r, "width": width, "may": may, "last": last,
+                                           "stays": stays, "wide": wide})
+        return {i: (side, x[i] + left, y[i] + top, x[i] + left + width[i], y[i] + top + 16)
+                for i, side, left, top in found}
+
+    def test_cut(self):
+        """A long title loses its end. Titles that begin alike keep the word in which they differ."""
+        titles = {
+            "짧은 제목": "짧은 제목",
+            "a title of exactly 24 ch": "a title of exactly 24 ch",
+            "a long title that no other page shares": "a long title that no ot…",
+            "프로젝트 알파 주간 회의록 2026-03-01 정리 및 후속 조치": "프로젝트 알파 주…2026-03-01 정리…",
+            "프로젝트 알파 주간 회의록 2026-03-08 정리 및 후속 조치": "프로젝트 알파 주…2026-03-08 정리…",
+            "Source: research-do-2026-04-08-topic-alpha": "Source: r…08-topic-alpha",
+            "Source: research-do-2026-04-08-topic-beta": "Source: re…08-topic-beta",
+            "Source: research-do-2026-04-09-topic-beta": "Source: re…09-topic-beta",
+            "abcdefghijklmnopqrstuvwxyz0123456789": "abcdefghijklmnopqrstuvw…",
+            "abcdefghijklmnopqrstuvwxyz0123456789 2": "abcdefghijklmnopqrstu… 2"}
+        self.assertEqual(self.run_node("cut(data, 24)", list(titles)), list(titles.values()))
+
+    def test_cut_names_differ(self):
+        """Rooms by month and sessions by date, the date at the end or in the middle: no two names are the same."""
+        titles = [f"아주 긴 이름을 가진 단체 대화방의 기록 {year}-{month:02d}" for year in (2025, 2026) for month in range(1, 13)]
+        titles += [f"Weekly planning meeting, session 2026-{month:02d}-{day:02d}{end}"
+                   for month in (10, 11) for day in range(1, 29) for end in ("", " and what was decided there")]
+        short = self.run_node("cut(data, 24)", titles)
+        self.assertEqual(len(set(short)), len(titles))
+        self.assertLessEqual(max(map(len, short)), 24)
+        self.assertTrue(all(name.startswith(title[:8]) for name, title in zip(short, titles)))
+
+    def test_names_stand_clear(self):
+        """No name lies on another or on a disc of another page; most find a place."""
+        rnd = random.Random(3)
+        discs = [(rnd.uniform(0, 1200), rnd.uniform(0, 800), rnd.choice((3, 6, 9, 45))) for _ in range(120)]
+        names = self.stand(discs, [rnd.uniform(30, 150) for _ in discs], [0] * len(discs))
+        self.assertGreater(len(names), 80)
+        for (_, *a), (_, *b) in itertools.combinations(names.values(), 2):
+            self.assertFalse(a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3], (a, b))
+        for i, (_, left, top, right, bottom) in names.items():
+            for j, (x, y, r) in enumerate(discs):
+                near = math.dist((x, y), (min(max(x, left), right), min(max(y, top + 1), bottom - 1)))
+                self.assertTrue(i == j or near >= r - 1e-6, (i, j))
+
+    def test_a_page_in_a_crowd(self):
+        """It has a name only if that may cover discs."""
+        ring = [(600 + 20 * a, 400 + 20 * b, 9) for a in range(-6, 7) for b in range(-2, 3) if a or b]
+        discs, width = [(600, 400, 9), *ring], [80] + [900] * len(ring)
+        self.assertNotIn(0, self.stand(discs, width, [0] * len(discs)))
+        self.assertIn(0, self.stand(discs, width, [100] + [0] * len(ring)))
+
+    def test_a_name_keeps_its_side(self):
+        """A new one stands on the right, one that had another side stays there. At the edge of the view it goes where
+        all of it is seen, unless it has to stay."""
+        def side(*last, **more):
+            return self.stand([(600, 400, 9)], [80], [0], [(0, one) for one in last], **more)[0][0]
+        self.assertEqual((side(), side(3), side(0, stays=True, wide=650)), (0, 3, 0))
+        self.assertEqual((side(wide=650), side(0, wide=650)), (1, 1))
 
 
 if __name__ == "__main__":

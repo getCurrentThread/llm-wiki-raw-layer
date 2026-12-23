@@ -23,12 +23,14 @@ const COLOURS = 12              // of the communities, --graph-1 to --graph-12; 
 const ALONE = -1                // the legend's one group for all communities of a single page
 const OFFERED = 8               // of the pages found by name
 const CLASSES = 6               // of edges by weight, each drawn as one path
+const LARGEST = 20              // this many pages have their names in bold
+const LINKED = 16               // a page of so many links may have its name over discs
+const MARGIN = [120, 80]        // across and down, left free of pages by fit()
 const DISMISSED = "wiki.graph.dismissed"        // in localStorage: the ids of the insights this browser hides
 const kept = new Map()          // vault -> its state (see mount), so that Back finds the picture as it was
 
 const number = (n) => n.toLocaleString("ko")
 const kind = (node) => Object.hasOwn(TYPES, node.type) ? node.type : "other"
-const cut = (text, n) => text.length > n ? text.slice(0, n - 1).trimEnd() + "…" : text
 
 /** The pages whose titles hold every word of the text, the best first: the title is the text, begins with it, a word of
     it does, any other; of equals the one with more links. A space beside a Korean letter may be there or not. */
@@ -43,15 +45,88 @@ export function matches(nodes, text) {
   }).sort((a, b) => a.rank - b.rank || b.degree - a.degree).map(({ i }) => i)
 }
 
+/** The texts in at most n letters each, cut at the end. Those that would read alike keep less of their beginning, then
+    what follows from the word in which they part. */
+export function cut(texts, n) {
+  const short = texts.map((text) => text.length > n ? text.slice(0, n - 1).trimEnd() + "…" : text), alike = new Map()
+  short.forEach((text, i) => { if (text !== texts[i]) alike.set(text, [...alike.get(text) ?? [], i]) })
+  for (const group of alike.values()) {
+    if (group.length < 2 || n < 6) continue
+    const [first, ...others] = group.map((i) => texts[i]), room = n - 1 - Math.ceil(n / 3)
+    let same = 0
+    while (others.every((text) => same < text.length && text[same] === first[same])) same++
+    const head = first.slice(0, same)
+    const from = [head.lastIndexOf(" ") + 1, head.search(/[\p{L}\p{N}]*$/u), same].find((at) => same - at <= room - 2)
+    const ends = cut(group.map((i) => texts[i].slice(from)),
+      Math.min(room, Math.max(...group.map((i) => texts[i].length - from))))
+    group.forEach((i, at) => { short[i] = texts[i].slice(0, n - 1 - ends[at].length).trimEnd() + "…" + ends[at] })
+  }
+  return short
+}
+
+const LINE = 16                 // the height of a name
+// Where it may stand, seen from the middle of its disc, the best first: right, left, below, above, at the corners.
+const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.75, 0.75], [0.75, -0.75], [-0.75, 0.75], [-0.75, -0.75]]
+
+/** Where the names of these pages stand, none on another: Map of page -> { side, left, top }, the last two from the
+    middle of its disc to the corner of its name. Who comes first in `pages` chooses first: of SIDES the one where the
+    other discs reach least into the name, together no deeper than may(i, clear) px, or the page gets no name. The side
+    in `last` goes before a better one, and is the only one if stays(i).
+    x, y, r: the discs; width(i): of the name; gap(i): between it and its disc; seen(box): clear, that is in full view,
+    where a name stands rather than elsewhere. */
+export function stand(pages, { x, y, r, width, gap, may, last, stays, seen }) {
+  const found = new Map(), discs = new Map(), boxes = new Map(), most = Math.max(0, ...pages.map((i) => r[i]))
+  const row = (v) => Math.floor(v / 40)         // what is near a name is looked for in the rows of the canvas around it
+  const put = (rows, v, one) => rows.has(row(v)) ? rows.get(row(v)).push(one) : rows.set(row(v), [one])
+  const near = (rows, v, far, test) => {
+    const all = []
+    for (let n = row(v - far); n <= row(v + far); n++) for (const one of rows.get(n) ?? []) if (test(one)) all.push(one)
+    return all
+  }
+  for (const i of pages) put(discs, y[i], i)
+  for (const i of pages) {
+    const wide = width(i), far = r[i] + gap(i), reach = far + wide
+    const around = near(discs, y[i], far + LINE + most, (j) => j !== i && Math.abs(x[j] - x[i]) < reach + r[j])
+    const taken = near(boxes, y[i], far + 2 * LINE, (box) => box.left < x[i] + reach && box.right > x[i] - reach)
+    let least = Infinity
+    for (const side of stays(i) ? [last.get(i)] : new Set([last.get(i) ?? 0, ...SIDES.keys()])) {
+      const [across, down] = SIDES[side]
+      const left = across * far - (1 - Math.sign(across)) / 2 * wide, top = down * (far + LINE / 2 - 2) - LINE / 2
+      const box = { left: x[i] + left, top: y[i] + top, right: x[i] + left + wide, bottom: y[i] + top + LINE }
+      if (taken.some((other) => box.left < other.right && box.right > other.left && box.top < other.bottom &&
+        box.bottom > other.top)) continue
+      const clear = seen(box), limit = may(i, clear)
+      let depth = 0
+      for (const j of around) {
+        depth += Math.max(0, r[j] - Math.hypot(Math.max(box.left - x[j], 0, x[j] - box.right),
+          Math.max(box.top + 1 - y[j], 0, y[j] - box.bottom + 1)))
+        if (depth > limit) break
+      }
+      const cost = clear ? depth : depth + 1000
+      if (depth > limit || cost >= least) continue
+      least = cost
+      found.set(i, { side, left, top, box })
+      if (clear && (depth === 0 || side === last.get(i))) break
+    }
+    if (found.has(i)) {
+      const { box } = found.get(i)
+      put(boxes, box.top + LINE / 2, { ...box, left: box.left - 4, right: box.right + 4 })
+    }
+  }
+  return found
+}
+
 /** The canvas: its camera, what is under the pointer, and the drawing. A page is its place in graph.nodes; `at` are the
     places graph-layout.js gave them, null until then. All pages are dimmed but the one under the pointer and its
-    neighbours, else those of the Set `lit`, else the selected one and its neighbours. */
+    neighbours, else those of the Set `lit`, else the selected one and its neighbours. The names: of the picture at
+    `rest`, and `over` it while some pages are dimmed. */
 class Picture {
   /** legend: the box over the lower left corner of the canvas. act: {open(i), go(i), clear()} for a click on a page, a
       double click, a click beside all pages. */
   constructor(canvas, legend, act) {
     Object.assign(this, { canvas, legend, pen: canvas.getContext("2d"), wide: 0, high: 0, camera: null, at: null,
-      shown: [], hover: null, lit: null, selected: null, colours: new Map(), texts: new Map() })
+      shown: [], hover: null, lit: null, selected: null, colours: new Map(), widths: new Map(),
+      rest: { names: new Map() }, over: { names: new Map() } })
     let from = null, dragged = false, timer = 0
     const place = (event) => {
       const box = canvas.getBoundingClientRect()
@@ -107,7 +182,9 @@ class Picture {
   set(graph) {
     const heaviest = Math.max(...graph.edges.map((edge) => edge[2]), 4)
     this.nodes = graph.nodes
-    this.radii = graph.nodes.map((node) => 4 + 2 * Math.sqrt(node.degree))
+    const size = Math.min(2, Math.max(1, (500 / graph.nodes.length) ** 0.25))    // a small graph has room
+    this.radii = graph.nodes.map((node) => size * (4 + 2 * Math.sqrt(node.degree)))
+    this.short = cut(graph.nodes.map((node) => node.title), Math.round(24 * size))
     this.near = graph.nodes.map(() => [])
     this.edges = graph.edges.map(([i, j, weight]) => {
       this.near[i].push(j)
@@ -150,7 +227,8 @@ class Picture {
   room(wide = 1, high = 1) {
     const { offsetLeft, offsetWidth, offsetTop } = this.legend
     const [beside, above] = [[offsetLeft + offsetWidth, this.high], [0, offsetTop]].map(([left, bottom]) => ({
-      x: (left + this.wide) / 2, y: bottom / 2, k: Math.min((this.wide - left - 120) / wide, (bottom - 80) / high) }))
+      x: (left + this.wide) / 2, y: bottom / 2,
+      k: Math.min((this.wide - left - MARGIN[0]) / wide, (bottom - MARGIN[1]) / high) }))
     return beside.k > above.k ? beside : above
   }
 
@@ -163,8 +241,22 @@ class Picture {
       left = Math.min(left, this.at[2 * i]); right = Math.max(right, this.at[2 * i])
       top = Math.min(top, this.at[2 * i + 1]); bottom = Math.max(bottom, this.at[2 * i + 1])
     }
-    const room = this.room(right - left || 1, bottom - top || 1), k = Math.max(0.05, Math.min(2.2, room.k))
-    this.camera = { k, x: room.x - (left + right) / 2 * k, y: room.y - (top + bottom) / 2 * k }
+    const across = right - left || 1, down = bottom - top || 1, room = this.room(across, down)
+    const { offsetLeft, offsetWidth, offsetTop } = this.legend, edge = offsetLeft + offsetWidth + 20
+    const at = (k, x, y) => ({ k, x: x - (left + right) / 2 * k, y: y - (top + bottom) / 2 * k })
+    const [wide, high] = [this.wide - MARGIN[0], this.high - MARGIN[1]]
+    this.camera = at(Math.max(0.05, Math.min(2.2, room.k)), room.x, room.y)
+    // Larger than in that room, if some place on the whole canvas has no page under the legend.
+    for (let k = Math.min(2.2, wide / across, high / down), found; !found && k > this.camera.k; k *= 0.97) {
+      for (let n = 0; !found && n < 25; n++) {              // from the middle to the right, then higher
+        const x = (this.wide + n % 5 / 4 * (wide - across * k)) / 2
+        const y = (this.high - Math.floor(n / 5) / 4 * (high - down * k)) / 2, there = at(k, x, y)
+        found = !pages.some((i) => there.x + this.at[2 * i] * k < edge &&
+          there.y + this.at[2 * i + 1] * k > offsetTop - 20)
+        if (found) this.camera = there
+      }
+    }
+    if (!this.whole) this.rest = { names: new Map() }           // the names as at first sight
     this.whole = pages === this.shown
     this.redraw()
   }
@@ -274,31 +366,68 @@ class Picture {
       circle(selected, r[selected] + 3)
       pen.stroke()
     }
-    this.label(visible, bright, x, y, r)
+    this.label(bright, x, y, r)
   }
 
-  /** The titles, those of the largest pages first, each only where none is yet. Zooming in makes room for more. */
-  label(visible, bright, x, y, r) {
-    const { pen, hover, selected } = this, boxes = []
-    const first = [hover, selected].filter((i) => visible.includes(i))
-    const others = visible.filter((i) => bright ? bright.has(i) : r[i] >= 6.5)
-    pen.font = `600 12px ${getComputedStyle(this.canvas).fontFamily}`
+  /** The names. Where they stand is worked out for all pages, in view or not, and only for another zoom, other pages or
+      another canvas: while the picture is dragged each stays beside its disc. Over the picture at rest, those that are
+      still shown stay as they were, and more come where there is room. */
+  label(bright, x, y, r) {
+    const { pen, hover, selected, shown, at, wide, high, camera: { k } } = this
+    const now = [at, shown, k, wide, high]
+    if (now.some((value, n) => value !== this.rest.now?.[n])) {
+      const last = this.rest.now?.[0] === at ? this.rest.names : new Map()
+      this.rest = { now, names: this.names(shown, [], new Map(), last, x, y, r) }
+    }
+    let { names } = this.rest
+    const first = [hover, selected].filter((i) => shown.includes(i))
+    if (first.length || bright) {
+      const key = [hover, selected, ...bright ?? []].join()
+      if (this.over.key !== key || this.over.rest !== names) {
+        const lit = bright ? shown.filter((i) => bright.has(i)) : shown
+        this.over = { key, rest: names, names: this.names(lit, first, names, this.over.names, x, y, r) }
+      }
+      names = this.over.names
+    }
     pen.textBaseline = "middle"
     pen.lineJoin = "round"
     pen.lineWidth = 3
     pen.strokeStyle = this.css("--ground")
-    pen.fillStyle = this.css("--fg")
-    for (const i of new Set([...first, ...others])) {
-      const text = i === hover ? this.nodes[i].title : cut(this.nodes[i].title, 24)
-      if (!this.texts.has(text)) this.texts.set(text, pen.measureText(text).width)
-      const width = this.texts.get(text), beside = r[i] + (i === selected ? 8 : 4), before = x[i] - beside - width
-      const left = x[i] + beside + width > this.wide && before > 0 ? before : x[i] + beside
-      const right = left + width, top = y[i] - 8, bottom = y[i] + 8
-      if (boxes.some((box) => left < box[2] && right > box[0] && top < box[3] && bottom > box[1])) continue
-      boxes.push([left - 4, top, right + 4, bottom])
-      pen.strokeText(text, left, y[i])
-      pen.fillText(text, left, y[i])
+    for (const [i, { text, font, strong, width, left, top }] of names) {
+      const from = i === hover ? Math.max(4, Math.min(wide - 4 - width, x[i] + left)) : x[i] + left
+      const line = y[i] + top + LINE / 2
+      if (from > wide || from + width < 0 || line < -LINE || line > high + LINE) continue
+      pen.font = font
+      pen.fillStyle = this.css(strong ? "--fg" : "--muted")
+      pen.strokeText(text, from, line)
+      pen.fillText(text, from, line)
     }
+  }
+
+  /** The names of these pages (see stand). The `first` ones choose first, then those with a name in `kept`, which
+      stays, or in `last`, then the largest. Only a page of many links may cover discs: in a large graph its name has no
+      other place, and it is what a reader finds his way by. */
+  names(pages, first, kept, last, x, y, r) {
+    const { pen, nodes, hover, selected, widths, legend: { offsetLeft, offsetWidth, offsetTop } } = this
+    const family = getComputedStyle(this.canvas).fontFamily, says = new Map()
+    const bold = new Set(this.shown.slice(0, LARGEST))
+    for (const i of pages) {
+      const { title } = nodes[i], strong = bold.has(i) || first.includes(i)
+      const font = `${strong ? 600 : 400} 12px ${family}`
+      const text = first.includes(i) && i === hover ? title : this.short[i], key = font + text
+      if (!widths.has(key)) { pen.font = font; widths.set(key, pen.measureText(text).width) }
+      says.set(i, { text, font, strong, width: widths.get(key) })
+    }
+    const rank = (i) => first.includes(i) ? 0 : kept.has(i) ? 1 : last.has(i) ? 2 : 3
+    const found = stand([...pages].sort((i, j) => rank(i) - rank(j)), { x, y, r,
+      last: new Map([...last, ...kept].map(([i, { side }]) => [i, side])), stays: (i) => rank(i) === 1,
+      width: (i) => says.get(i).width, gap: (i) => i === selected ? 8 : 4,
+      may: (i, clear) => first.includes(i) || kept.has(i) ? Infinity
+        : !clear && x[i] > 0 && x[i] < this.wide && y[i] > 0 && y[i] < this.high ? -1       // it would be seen cut
+        : nodes[i].degree < LINKED ? 0 : 2 * Math.sqrt(nodes[i].degree),
+      seen: ({ left, top, right, bottom }) => left > 0 && top > 0 && right < this.wide && bottom < this.high &&
+        (left > offsetLeft + offsetWidth || bottom < offsetTop) })
+    return new Map([...found].map(([i, place]) => [i, { ...says.get(i), ...place }]))
   }
 }
 
