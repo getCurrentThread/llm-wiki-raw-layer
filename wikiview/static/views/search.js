@@ -7,8 +7,9 @@ let type = "";                                          // the filter stays whil
 
 function mount(root, ctx) {
   let asked = 0, chosen = -1, rows = [], timer;
-  const input = h("input", {type: "search", placeholder: `${ctx.vault}에서 찾기`, "aria-label": "검색어", autocomplete: "off", spellcheck: "false",
-                            role: "combobox", "aria-expanded": "true", "aria-controls": "results", value: ctx.arg});
+  const input = h("input", {type: "search", value: ctx.arg, placeholder: `${ctx.vault}에서 찾기`, "aria-label": "검색어",
+                            autocomplete: "off", spellcheck: "false",
+                            role: "combobox", "aria-expanded": "true", "aria-controls": "results"});
   const filters = h("div", {class: "filters", role: "group", "aria-label": "유형"});
   const count = h("p", {class: "found", role: "status"});
   const list = h("div", {class: "results", id: "results", role: "listbox", "aria-label": "찾은 페이지"});
@@ -25,7 +26,8 @@ function mount(root, ctx) {
 
   function draw(found, title) {
     rows = found.map((row, i) => h("div", {class: "result", role: "option", id: `result-${i}`, onclick: () => open(i)},
-      h("div", {class: "result-top"}, typeIcon(row.type), h("strong", null, title(row.title)), h("time", null, row.updated)),
+      h("div", {class: "result-top"}, typeIcon(row.type), h("strong", null, title(row.title)),
+        h("time", null, row.updated)),
       row.snippet && h("p", null, marked(bare(row.snippet))), h("small", null, `${typeName(row.type)} · ${row.path}`)));
     rows.forEach((row, i) => row.dataset.key = found[i].key);
     list.replaceChildren(...rows);
@@ -55,8 +57,8 @@ function mount(root, ctx) {
     }
     ctx.api.get("/api/search", {vault: ctx.vault, q: query, type, limit: LIMIT}).then(answer => {
       if (call !== asked) return;
-      const more = answer.total > answer.rows.length ? `${answer.total}개 가운데 ${answer.rows.length}개` : `${answer.total}개`;
-      count.textContent = !answer.total ? "찾은 페이지가 없습니다."
+      const {total, rows: {length}} = answer, more = total > length ? `${total}개 가운데 ${length}개` : `${total}개`;
+      count.textContent = !total ? "찾은 페이지가 없습니다."
         : answer.relaxed ? `모든 낱말이 있는 페이지는 없어서 일부만 있는 페이지를 찾았습니다: ${more}` : `찾은 페이지 ${more}`;
       draw(answer.rows, titleMarks(answer.normalized_query ?? query));
     }).catch(error => {
@@ -79,8 +81,9 @@ function mount(root, ctx) {
     event.preventDefault();
   });
 
-  root.replaceChildren(h("div", {class: "search"}, h("label", {class: "search-box"}, icon("M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14M16 16l5 5", 18), input),
-                         filters, count, list));
+  root.replaceChildren(h("div", {class: "search"},
+    h("label", {class: "search-box"}, icon("M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14M16 16l5 5", 18), input),
+    filters, count, list));
   drawFilters();
   ask();
   input.select();

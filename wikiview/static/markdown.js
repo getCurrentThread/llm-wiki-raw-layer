@@ -1,6 +1,6 @@
 // The Markdown the vaults write, as a tree (parse) and as DOM nodes (toDom): headings, paragraphs, lists (nested,
-// numbered, tasks), tables, quotes, code, rules, bold, italic, links and [[wiki links]]. Anything else, HTML too, is text
-// and stays visible as typed. The text is other people's: no input makes a node that runs, or takes long to read
+// numbered, tasks), tables, quotes, code, rules, bold, italic, links and [[wiki links]]. Anything else, HTML too, is
+// text and stays visible as typed. The text is other people's: no input makes a node that runs, or takes long to read
 // (every expression here is linear on a line, and DEPTH bounds the nesting).
 import {h, placeLink} from "./dom.js";
 
@@ -11,7 +11,9 @@ const FENCE = /^[ \t]*(`{3,}|~{3,})[ \t]*([^`]*)$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+|$)/;
 const QUOTE = /^ {0,3}> ?/;
 const WIKI = /\[\[([^\]|#]+)(?:#([^\]|]*))?(?:\|([^\]]*))?\]\]/y;       // lint_structural.LINK
-const LINK = /\[((?:[^[\]\\]|\\[^]|\[[^[\]]*\])*)\]\(\s*(<[^<>\n]*>|(?:[^\s()\\]|\\[^\s]|\([^\s()]*\))*)(?:\s+"[^"]*")?\s*\)/y;
+const LABEL = /(?:[^[\]\\]|\\[^]|\[[^[\]]*\])*/.source;
+const PLACE = /<[^<>\n]*>|(?:[^\s()\\]|\\[^\s]|\([^\s()]*\))*/.source;
+const LINK = new RegExp(String.raw`\[(${LABEL})\]\(\s*(${PLACE})(?:\s+"[^"]*")?\s*\)`, "y");
 const URL_ = /https?:\/\/[!-;=?-~]+/y;                                  // ASCII: a particle may follow it
 const PLAIN = /[^\\`[!<*_\nh]+/y;
 const VAULTS = ["second-brain", "dev-brain"];
@@ -76,7 +78,8 @@ function fence(lines, i, [, mark, lang], out) {
   const start = i + 1, indent = width(lines[i]);
   const closes = line => line.trim().length >= mark.length && line.trim().replaceAll(mark[0], "") === "";
   for (i++; i < lines.length && !closes(lines[i]); i++);
-  out.push({type: "code", lang: lang.trim(), text: lines.slice(start, i).map(l => dedent(l, indent)).join("\n").trimEnd()});
+  const text = lines.slice(start, i).map(l => dedent(l, indent)).join("\n").trimEnd();
+  out.push({type: "code", lang: lang.trim(), text});
   return i + 1;
 }
 
@@ -172,8 +175,8 @@ function destination(typed) {
       return null;
     }
   }
-  return VAULTS.includes(query.vault) && query.file?.startsWith("wiki/")
-    ? {type: "page", vault: query.vault, key: query.file.slice(5).replace(/\.md$/i, "").toLowerCase()} : {type: "link", href};
+  if (!VAULTS.includes(query.vault) || !query.file?.startsWith("wiki/")) return {type: "link", href};
+  return {type: "page", vault: query.vault, key: query.file.slice(5).replace(/\.md$/i, "").toLowerCase()};
 }
 
 function inline(s) {
@@ -212,7 +215,8 @@ function inline(s) {
       text(m[0]);
     } else if (c === "[" && (m = match(WIKI, i))) {
       const [, target, heading = "", alias] = m;
-      out.push({type: "wiki", target, heading, text: alias?.trim() || target.trim().split("/").at(-1) + (heading && ` › ${heading}`)});
+      const name = target.trim().split("/").at(-1) + (heading && ` › ${heading}`);
+      out.push({type: "wiki", target, heading, text: alias?.trim() || name});
     } else if (c === "[" && (m = match(LINK, i))) {
       if (to = destination(m[2])) out.push({...to, children: inline(m[1])});
       else text(m[0]);
@@ -222,7 +226,8 @@ function inline(s) {
     } else if (c === "<" && (m = match(/<(https?:\/\/[^\s<>]+)>/y, i)) && (to = destination(m[1])))
       out.push({...to, children: [{type: "text", text: m[1]}]});
     else if (c === "h" && !/\w/.test(s[i - 1] ?? "") && (m = match(URL_, i))
-             && (m = [m[0].replace(/[.,;:!?'"*_~`\]]+$/, "").replace(/^([^(]*)\).*$/, "$1")]) && (to = destination(m[0])))
+             && (m = [m[0].replace(/[.,;:!?'"*_~`\]]+$/, "").replace(/^([^(]*)\).*$/, "$1")])
+             && (to = destination(m[0])))
       out.push({...to, children: [{type: "text", text: m[0]}]});
     else if (c === "*" || c === "_") {
       m = match(c === "*" ? /\*+/y : /_+/y, i);
@@ -283,7 +288,9 @@ function settle(nodes) {
   const out = [];
   for (let node of nodes) {
     if (node.type === "*" || node.type === "_") node = {type: "text", text: node.type.repeat(node.n)};
-    if (node.type === "text" && out.at(-1)?.type === "text") out[out.length - 1] = {type: "text", text: out.at(-1).text + node.text};
+    const before = out.at(-1);
+    if (node.type === "text" && before?.type === "text")
+      out[out.length - 1] = {type: "text", text: before.text + node.text};
     else out.push(node);
   }
   return out;
@@ -315,8 +322,8 @@ export function toDom(blocks, ctx) {
         case "wiki":
           if (Object.hasOwn(targets, node.target))
             return placeLink({class: "wikilink"}, () => openPage(targets[node.target], node.heading), node.text);
-          return missing ? placeLink({class: "wikilink missing", title: "아직 없는 페이지"}, () => missing(node.target), node.text)
-            : h("span", {class: "wikilink missing", title: "아직 없는 페이지"}, node.text);
+          const props = {class: "wikilink missing", title: "아직 없는 페이지"};
+          return missing ? placeLink(props, () => missing(node.target), node.text) : h("span", props, node.text);
       }
     });
   }

@@ -41,7 +41,8 @@ class Served(unittest.TestCase):
 
     def ask(self, path, method="GET", body=None, **headers):
         """(status, headers, body) of a request with the token; headers={name: None} leaves one out."""
-        headers = {"Host": self.host, "X-Wiki-Token": self.httpd.token, **{k.replace("_", "-"): v for k, v in headers.items()}}
+        headers = {"Host": self.host, "X-Wiki-Token": self.httpd.token,
+                   **{k.replace("_", "-"): v for k, v in headers.items()}}
         con = http.client.HTTPConnection("127.0.0.1", self.httpd.server_port, timeout=20)
         with contextlib.closing(con):
             con.putrequest(method, path, skip_host=True)
@@ -93,8 +94,8 @@ class Access(Served):
                          f"/api/tree?vault={quote(key)}", f"/api/search?q=a&vault={quote(key)}"):
                 with self.subTest(path):
                     self.refused(404, "not-found", path)
-        for path in ("/static/none.js", "/static/", "/static/../server.py", "/static/..%2Fserver.py", "/static/views/../app.js",
-                     "/static/APP.JS", "/server.py", "//evil.example/", "/api/none"):
+        for path in ("/static/none.js", "/static/", "/static/../server.py", "/static/..%2Fserver.py",
+                     "/static/views/../app.js", "/static/APP.JS", "/server.py", "//evil.example/", "/api/none"):
             with self.subTest(path):
                 self.refused(404, "not-found", path)
         self.refused(404, "not-found", "/api/tree?vault=second-brain", "POST", b"{}", Content_Type="application/json")
@@ -111,7 +112,8 @@ class Access(Served):
         for method in ("PUT", "POST"):
             status, _headers, body = self.ask("/api/toy?a=1&b=", method, text, Content_Type=kind + "; charset=utf-8",
                                               Content_Length=str(len(text)))
-            self.assertEqual((status, json.loads(body), got.pop()), (201, {"ok": True}, ({"a": "1", "b": ""}, {"text": "글"})))
+            self.assertEqual((status, json.loads(body), got.pop()),
+                             (201, {"ok": True}, ({"a": "1", "b": ""}, {"text": "글"})))
         big = str(server.MAX_BODY + 1)
         for status, error, body, headers in (
                 (415, "content-type", text, {"Content_Type": "text/plain", "Content_Length": str(len(text))}),
@@ -163,26 +165,31 @@ class Access(Served):
             self.assertEqual(body, (server.STATIC / path.removeprefix("/static/")).read_bytes())
 
     def test_no_script_makes_html_or_code_of_a_text(self):
+        makes = r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function|DOMParser|srcdoc"
         for file in server.STATIC.rglob("*.js"):
-            self.assertNotRegex(file.read_text(encoding="utf-8"),
-                                r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function|DOMParser|srcdoc")
+            self.assertNotRegex(file.read_text(encoding="utf-8"), makes)
 
 
 class Pages(Served):
     def test_vaults_and_tree(self):
         self.httpd.site.vault("second-brain")
         status, body = self.get("/api/vaults")
-        self.assertEqual((status, [list(v) for v in body["vaults"]]), (200, [["name", "ready", "pages", "ingesting"]] * 2))
-        self.assertEqual([(v["name"], v["ingesting"]) for v in body["vaults"]], [("second-brain", False), ("dev-brain", False)])
+        self.assertEqual((status, [list(v) for v in body["vaults"]]),
+                         (200, [["name", "ready", "pages", "ingesting"]] * 2))
+        self.assertEqual([(v["name"], v["ingesting"]) for v in body["vaults"]],
+                         [("second-brain", False), ("dev-brain", False)])
         self.assertEqual(body["vaults"][0]["pages"], len(vault.load("second-brain", self.data).pages))
         with server.ingest_runner.locked(self.data / "jobs/ingest/ingest.lock"):
             self.assertTrue(self.get("/api/vaults")[1]["vaults"][0]["ingesting"])
         _status, body = self.get("/api/tree", vault="second-brain")
-        self.assertEqual((list(body), len(body["pages"])), (["version", "pages"], self.httpd.site.state("second-brain")["pages"]))
+        self.assertEqual((list(body), len(body["pages"])),
+                         (["version", "pages"], self.httpd.site.state("second-brain")["pages"]))
         rows = {p["key"]: p for p in body["pages"]}
-        self.assertEqual(rows["schedules/일간-일정"], {"key": "schedules/일간-일정", "title": "일간 일정", "type": "schedule",
-                                                   "path": "schedules/일간-일정.md", "updated": "2026-11-20", "locked": "schedule"})
-        self.assertEqual((rows["notes/loose note"]["path"], rows["notes/loose note"]["type"]), ("notes/Loose Note.md", "other"))
+        self.assertEqual(rows["schedules/일간-일정"], {
+            "key": "schedules/일간-일정", "title": "일간 일정", "type": "schedule", "path": "schedules/일간-일정.md",
+            "updated": "2026-11-20", "locked": "schedule"})
+        loose = rows["notes/loose note"]
+        self.assertEqual((loose["path"], loose["type"]), ("notes/Loose Note.md", "other"))
 
     def test_a_page(self):
         with mock.patch.object(server, "_feature", lambda _name: None):
@@ -190,9 +197,10 @@ class Pages(Served):
         file = self.data / "second-brain/wiki/concepts/발표-준비.md"
         inbound = {ref["key"]: ref for ref in got.pop("inbound")}
         self.assertEqual(got, {
-            "key": "concepts/발표-준비", "title": "발표 준비", "type": "concept", "created": "2026-11-02", "updated": "2026-11-20",
-            "tags": ["모임", "발표"], "path": "concepts/발표-준비.md", "text": file.read_text(encoding="utf-8"),
-            "sha256": hashlib.sha256(file.read_bytes()).hexdigest(), "locked": "",
+            "key": "concepts/발표-준비", "title": "발표 준비", "type": "concept", "created": "2026-11-02",
+            "updated": "2026-11-20", "tags": ["모임", "발표"], "path": "concepts/발표-준비.md",
+            "text": file.read_text(encoding="utf-8"), "sha256": hashlib.sha256(file.read_bytes()).hexdigest(),
+            "locked": "",
             "targets": {"달빛-독서회": "entities/달빛-독서회", "노트앱-비교": "comparisons/노트앱-비교",
                         "sources/독서-모임-공지": "sources/독서-모임-공지", "발표-준비": "concepts/발표-준비"},
             "broken": ["발표-평가표", "concepts/질문-모음"],
@@ -218,7 +226,8 @@ class Pages(Served):
     def test_a_source_name_that_leaves_its_folder_is_not_looked_for(self):
         v = self.httpd.site.vault("second-brain")
         with mock.patch.object(Path, "is_file", side_effect=AssertionError):
-            for name in (r"\\evil.example\share\x.md", "//evil.example/share/x.md", r"C:\Windows\win.ini", "/x", "../../schema.md"):
+            for name in (r"\\evil.example\share\x.md", "//evil.example/share/x.md", r"C:\Windows\win.ini", "/x",
+                         "../../schema.md"):
                 self.assertEqual(server._source(v, name), {"name": name, "kind": "missing"})
 
     def test_a_long_line_is_cut_around_the_link(self):
@@ -234,14 +243,15 @@ class Pages(Served):
         self.assertEqual((status, body["query"], len(body["rows"]), body["rows"][0]["key"]),
                          (200, "회의록을", 1, "concepts/회의록-작성-규칙"))
         self.assertIn("\ue010회의록\ue011", body["rows"][0]["snippet"])
-        for query in ({"q": ""}, {"q": '"회의록'}, {"q": "회의록", "limit": "0"}, {"q": "회의록", "limit": "x"}, {"q": "회의록", "limit": "201"}):
+        for query in ({"q": ""}, {"q": '"회의록'}, *({"q": "회의록", "limit": limit} for limit in ("0", "x", "201"))):
             with self.subTest(query):
                 status, body = self.get("/api/search", vault="second-brain", **query)
                 self.assertEqual((status, list(body), body["error"]), (400, ["error", "message"], "query"))
 
     def test_a_change_on_disk_is_answered(self):
         """in the page, the tree and the search, and by a search that already has its index."""
-        rel, before = self.data / "dev-brain/wiki/concepts/새-쪽.md", self.get("/api/tree", vault="dev-brain")[1]["version"]
+        rel = self.data / "dev-brain/wiki/concepts/새-쪽.md"
+        before = self.get("/api/tree", vault="dev-brain")[1]["version"]
         index = self.httpd.site.index("dev-brain")
         fixtures.write(rel, fixtures.page("concept", "새 쪽", "비로소 적었다."))
         self.assertEqual(self.page("concepts/새-쪽", "dev-brain")["title"], "새 쪽")

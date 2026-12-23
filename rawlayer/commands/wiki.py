@@ -11,8 +11,8 @@ from wikiview import find, server, vault
 from .. import conf
 from ..core import search as s
 
-SEARCH = """python -s -B manage.py search wiki QUERY [--vault second-brain|dev-brain|all] [--type T] [--limit N] [--literal]
-[--format json|lines] [--data DIR]
+SEARCH = """python -s -B manage.py search wiki QUERY [--vault second-brain|dev-brain|all] [--type T] [--limit N]
+[--literal] [--format json|lines] [--data DIR]
 
 Ranked search over the titles and bodies of the wiki vaults' pages, not the messages (`search all`). The index is built
 in memory for the call, so it is always the pages as they are now. Join the key words of a question with OR: the pages

@@ -39,8 +39,8 @@ export function makeTree(mode, rows, opened, open) {
   }
 
   function item(page, label, level) {
-    const row = h("div", {class: "row page", role: "treeitem", tabindex: "-1", "aria-level": level, "data-key": page.key,
-                          title: page.title}, label);
+    const row = h("div", {class: "row page", role: "treeitem", tabindex: "-1", "aria-level": level,
+                          "data-key": page.key, title: page.title}, label);
     items.set(page.key, row);
     return row;
   }
@@ -49,8 +49,9 @@ export function makeTree(mode, rows, opened, open) {
     const of = Object.groupBy(rows, page => known(page.type));
     return Object.entries(TYPES).filter(([type]) => of[type]).map(([type, [name]]) => {
       for (const page of of[type]) parents.set(page.key, [type]);
-      return group(type, [typeIcon(type), h("span", {class: "name"}, name)], of[type].length, 1,
-                   () => of[type].sort(ORDER[type] ?? byTitle).map(page => item(page, h("span", {class: "name"}, page.title), 2)));
+      const fill = () => of[type].sort(ORDER[type] ?? byTitle)
+        .map(page => item(page, h("span", {class: "name"}, page.title), 2));
+      return group(type, [typeIcon(type), h("span", {class: "name"}, name)], of[type].length, 1, fill);
     });
   }
 
@@ -104,7 +105,8 @@ export function makeTree(mode, rows, opened, open) {
     else if (event.key === "ArrowUp") shown[at - 1] && focus(shown[at - 1]);
     else if (event.key === "Home") focus(shown[0]);
     else if (event.key === "End") focus(shown.at(-1));
-    else if (event.key === "ArrowRight" && row.toggle) isOpen ? shown[at + 1] && focus(shown[at + 1]) : row.toggle(true);
+    else if (event.key === "ArrowRight" && isOpen) shown[at + 1] && focus(shown[at + 1]);
+    else if (event.key === "ArrowRight" && row.toggle) row.toggle(true);
     else if (event.key === "ArrowLeft" && isOpen) row.toggle(false);
     else if (event.key === "ArrowLeft") {
       const parent = shown.slice(0, at).findLast(r => Number(r.ariaLevel) < level);

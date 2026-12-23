@@ -29,7 +29,11 @@ console.log(JSON.stringify(JSON.parse(input).map(({text, ctx, clicks}) => {
   if (!ctx) return tree;
   const note = name => (...args) => called.push([name, ...args.filter(arg => typeof arg !== "object")]);
   const dom = toDom(tree, {...ctx, openPage: note("page"), openDay: note("day"), missing: note("missing")});
-  const visit = node => { if (node instanceof Node) { node.on?.click?.({currentTarget: node}); node.kids.forEach(visit); } };
+  const visit = node => {
+    if (!(node instanceof Node)) return;
+    node.on?.click?.({currentTarget: node});
+    node.kids.forEach(visit);
+  };
   if (clicks) { visit(dom); return called; }
   return dom.kids.map(kid => kid.shape());
 })));
@@ -100,8 +104,8 @@ class Parse(unittest.TestCase):
                 wiki("concepts/x", "x › y", "y")],
             "[안내](https://example.com/a_(b)?x=1&y=2 \"제목\")": [link("https://example.com/a_(b)?x=1&y=2", t("안내"))],
             "https://example.com/a. (http://b.kr)를 <https://c.kr/가>": [
-                link("https://example.com/a", t("https://example.com/a")), t(". ("), link("http://b.kr", t("http://b.kr")),
-                t(")를 "), link("https://c.kr/가", t("https://c.kr/가"))],
+                link("https://example.com/a", t("https://example.com/a")), t(". ("),
+                link("http://b.kr", t("http://b.kr")), t(")를 "), link("https://c.kr/가", t("https://c.kr/가"))],
             "![그림](https://a.kr/b.png)": [t("![그림](https://a.kr/b.png)")],
             "[x](other.md) [y] (z)": [t("[x](other.md) [y] (z)")]})
 
@@ -109,7 +113,8 @@ class Parse(unittest.TestCase):
         inside = fixtures.obsidian(vault="second-brain", file="wiki/Entities/달빛-독서회.md")
         project, foreign = fixtures.obsidian(path=fixtures.LAMP), fixtures.obsidian(vault="other", file="wiki/x")
         self.inline({
-            f"[a]({inside})": [{"type": "page", "vault": "second-brain", "key": "entities/달빛-독서회", "children": [t("a")]}],
+            f"[a]({inside})": [
+                {"type": "page", "vault": "second-brain", "key": "entities/달빛-독서회", "children": [t("a")]}],
             f"[a]({project})": [{"type": "link", "href": project, "children": [t("a")]}],
             f"[a]({foreign})": [{"type": "link", "href": foreign, "children": [t("a")]}],
             "[a](obsidian://new?vault=x&content=y)": [t("[a](obsidian://new?vault=x&content=y)")]})
@@ -137,11 +142,14 @@ class Parse(unittest.TestCase):
 
     def test_blocks(self):
         texts = {
-            "---\ntype: x\n---\n\n## 순서 ##\n글\n***": [{"type": "heading", "level": 2, "children": [t("순서")]}, p(t("글")), {"type": "rule"}],
+            "---\ntype: x\n---\n\n## 순서 ##\n글\n***": [
+                {"type": "heading", "level": 2, "children": [t("순서")]}, p(t("글")), {"type": "rule"}],
             "---\ntype: x\n글": [{"type": "rule"}, p(t("type: x"), {"type": "break"}, t("글"))],     # it never ends: text
-            "```python\n# [[a]]\n\n  b\n```\n글": [{"type": "code", "lang": "python", "text": "# [[a]]\n\n  b"}, p(t("글"))],
-            "> a\n>\n> - b": [{"type": "quote", "blocks": [p(t("a")), {"type": "list", "ordered": False, "start": 1, "loose": False,
-                                                                     "items": [{"checked": None, "blocks": [p(t("b"))]}]}]}],
+            "```python\n# [[a]]\n\n  b\n```\n글": [
+                {"type": "code", "lang": "python", "text": "# [[a]]\n\n  b"}, p(t("글"))],
+            "> a\n>\n> - b": [{"type": "quote", "blocks": [
+                p(t("a")), {"type": "list", "ordered": False, "start": 1, "loose": False,
+                            "items": [{"checked": None, "blocks": [p(t("b"))]}]}]}],
             "#태그\n==강조== ~~줄~~ [^1]": [p(t("#태그"), {"type": "break"}, t("==강조== ~~줄~~ [^1]"))],
             "| a | b\\|c |\n|:-:|--:|\n| [[x|y]] |\n끝": [
                 {"type": "table", "align": ["center", "right"], "head": [[t("a")], [t("b|c")]],
@@ -153,9 +161,10 @@ class Parse(unittest.TestCase):
 
     def test_no_text_takes_long_or_nests_deep(self):
         n = 20000
-        hostile = ["[[" * n, "[" * n + "]]", "[a](" * n, "*a " * n + "a* " * n, "*" * n + "a" + "*" * n, "_a **b " * n, "`" * n + "a",
-                   " ".join("`" * i for i in range(300)), ">" * n, "\n".join("  " * i + "- a" for i in range(500)),
-                   "|" + "[[" * n + "|\n|-|", "|-" * n + "\n" + "|-" * n, "- a" + "\n" * n + "b", "a" + " " * n + "b", "\\" * n,
+        hostile = ["[[" * n, "[" * n + "]]", "[a](" * n, "*a " * n + "a* " * n, "*" * n + "a" + "*" * n, "_a **b " * n,
+                   "`" * n + "a", " ".join("`" * i for i in range(300)), ">" * n,
+                   "\n".join("  " * i + "- a" for i in range(500)), "|" + "[[" * n + "|\n|-|",
+                   "|-" * n + "\n" + "|-" * n, "- a" + "\n" * n + "b", "a" + " " * n + "b", "\\" * n,
                    "http://" + "a)" * n, "x|\n" * n, "<!--" * n]
         done = subprocess.run([NODE, "--input-type=module", "-e", """
             const {parse} = await import(process.argv[1]);
@@ -165,8 +174,8 @@ class Parse(unittest.TestCase):
             console.log(JSON.stringify(JSON.parse(input).map(text => {
               const start = performance.now(), tree = parse(text);
               return [performance.now() - start, depth(tree.slice(0, 50))];
-            })));""", (server.STATIC / "markdown.js").as_uri()], input=json.dumps(hostile), capture_output=True, encoding="utf-8",
-                              timeout=120, check=True)
+            })));""", (server.STATIC / "markdown.js").as_uri()], input=json.dumps(hostile), capture_output=True,
+                              encoding="utf-8", timeout=120, check=True)
         for text, (ms, depth) in zip(hostile, json.loads(done.stdout), strict=True):
             with self.subTest(text[:12]):
                 self.assertLess(ms, 3000)
@@ -188,7 +197,8 @@ class ToDom(unittest.TestCase):
                 return
             tag, attrs, *kids = node
             self.assertIn(tag, {"h1", "p", "a", "br"})
-            self.assertFalse([name for name in attrs if name.startswith("on") or name in ("href", "src", "style")], attrs)
+            runs = [name for name in attrs if name.startswith("on") or name in ("href", "src", "style")]
+            self.assertFalse(runs, attrs)
             for kid in kids:
                 walk(kid)
         for node in dom:
@@ -201,8 +211,10 @@ class ToDom(unittest.TestCase):
 
     def test_links_and_days(self):
         ctx = {"targets": {"a": "concepts/a"}, "days": {"2026-11-03": ["x.md"]}}
-        text = "[[a#절|글 2026-11-03]] [[constructor]] 2026-11-03에 2026-11-04 12026-11-03 `2026-11-03` [b](obsidian://open?vault=dev-brain&file=wiki/x)"
-        calls, [paragraph] = run({"text": text, "ctx": ctx, "clicks": True}, {"text": text + " [c](https://a.kr)", "ctx": ctx})
+        text = "[[a#절|글 2026-11-03]] [[constructor]] 2026-11-03에 2026-11-04 12026-11-03 `2026-11-03` " \
+               "[b](obsidian://open?vault=dev-brain&file=wiki/x)"
+        calls, [paragraph] = run({"text": text, "ctx": ctx, "clicks": True},
+                                 {"text": text + " [c](https://a.kr)", "ctx": ctx})
         self.assertEqual(calls, [["page", "concepts/a", "절"], ["missing", "constructor"], ["day", "2026-11-03"],
                                  ["page", "x", "", "dev-brain"]])
         self.assertEqual(paragraph[-1], ["a", {"class": "outside", "href": "https://a.kr", "target": "_blank",

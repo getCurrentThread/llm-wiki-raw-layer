@@ -141,8 +141,9 @@ def search(site, query, _body):
     limit = query.get("limit") or "20"
     if not re.fullmatch("[0-9]{1,4}", limit) or not 1 <= int(limit) <= MAX_ROWS:
         return 400, {"error": "query", "message": f"limit must be 1 to {MAX_ROWS}"}
+    index = site.index(query.get("vault"))
     try:
-        return 200, find.search(site.index(query.get("vault")), query.get("q", ""), query.get("type") or None, int(limit))
+        return 200, find.search(index, query.get("q", ""), query.get("type") or None, int(limit))
     except Fail as e:
         return 400, {"error": "query", "message": e.args[1]}
 
@@ -189,7 +190,8 @@ def _plain(v, p, text):
 
 def _feature(name):
     """The module of FEATURES, or None while it is not there."""
-    return importlib.import_module(f"{__package__}.{name}") if importlib.util.find_spec(f"{__package__}.{name}") else None
+    name = f"{__package__}.{name}"
+    return importlib.import_module(name) if importlib.util.find_spec(name) else None
 
 
 ROUTES = {("GET", "/api/vaults"): vaults, ("GET", "/api/tree"): tree, ("GET", "/api/page"): page,
