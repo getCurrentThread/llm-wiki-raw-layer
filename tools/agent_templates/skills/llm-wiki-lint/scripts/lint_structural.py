@@ -19,7 +19,7 @@ import sys
 
 DATA = pathlib.Path.home() / "llm-wiki-data"
 DEFAULT_PROJECT = str(DATA / "second-brain")
-LINK = re.compile(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|[^\[\]]*)?\]\]")      # no [ inside: else many [[ take minutes
+LINK = re.compile(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|(?:(?!\[\[)[^\]])*)?\]\]")     # [[ ends it: else many take minutes
 CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 AGGREGATE = {"index", "log", "overview"}
 FM = re.compile(r"^---\r?\n(.*?)\r?\n---", re.S)

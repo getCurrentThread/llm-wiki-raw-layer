@@ -90,7 +90,7 @@ def _served():
 SERVED = _served()
 TEMP = re.compile(r"\\(temp|tmp)(\\|$)|scratchpad", re.I)
 H8 = re.compile(r"\(([0-9a-f]{8})\)/")
-LINK = re.compile(r"\[\[([^\]|#]+)(#[^\]|]*)?(\|[^\]]*)?\]\]")
+LINK = re.compile(r"\[\[([^\[\]|#]+)(#[^\[\]|]*)?(\|(?:(?!\[\[)[^\]])*)?\]\]")
 TITLE = re.compile(r"^title:[ \t]*(.*?)[ \t]*\r?$", re.M)
 TYPE = re.compile(r"^type:[ \t]*(.*?)[ \t]*\r?$", re.M)
 DIRS = ("sources", "worklogs", "entities", "concepts", "digests", "queries")

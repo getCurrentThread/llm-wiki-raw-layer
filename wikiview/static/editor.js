@@ -24,7 +24,7 @@ const NEW = [           // the types a person makes: [type, folder, name, what i
 const FRONT = /^---\n[^]*?\n---[ \t]*(?:\n|$)/;                         // markdown.js's
 const TITLE = /^\s*(?:# .*\s*)?/;
 const CODE = /```[^]*?```|`[^`\n]*`/g;                                  // these two are lint_structural's
-const LINK = /\[\[([^[\]|#]+)(?:#[^[\]|]*)?(?:\|[^[\]]*)?\]\]/g;
+const LINK = /\[\[([^[\]|#]+)(?:#[^[\]|]*)?(?:\|(?:(?!\[\[)[^\]])*)?\]\]/g;
 const ITEM = /^( *)([-*+]|\d+[.)])(?= |$)/;
 const OFFERS = 8;
 

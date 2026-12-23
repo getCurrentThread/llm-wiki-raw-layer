@@ -38,7 +38,7 @@ HEADERS = {
 MAX_BODY = 4 * 1024 * 1024
 MAX_ROWS = 200          # of one search
 SNIPPET = 160           # characters around a link to the page
-LINK = re.compile(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|([^\[\]]*))?\]\]")     # lint's, with the alias
+LINK = re.compile(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|((?:(?!\[\[)[^\]])*))?\]\]")       # lint's, with the alias
 
 
 class Site:
