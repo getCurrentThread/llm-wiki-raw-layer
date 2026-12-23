@@ -216,10 +216,15 @@ def call(vault, text):
 
 
 def due(vault, state, project=None, month=None):
-    """(project-months [(project, month, stems, bundle, page name)] still to write, by project then month; counts)."""
+    """(project-months [(project, month, stems, bundle, page name)] still to write, by project then month; counts).
+    Takes the failed digests out of `state` whose project-month has no worklog any more: nobody could end that."""
     gs, skipped = groups(vault)
+    live = {f"{pr}|{mo}" for pr, mo in gs}
+    gone = [k for k, e in state["digests"].items() if e.get("status") == "failed" and k not in live]
+    for k in gone:
+        del state["digests"][k]
     names = bases({pr for pr, _ in gs})
-    todo, n = [], collections.Counter(skipped_worklogs=skipped)
+    todo, n = [], collections.Counter(skipped_worklogs=skipped, gone=len(gone))
     for (pr, mo), rows in sorted(gs.items()):
         if (project and pr != project) or (month and mo != month):
             continue
@@ -347,6 +352,8 @@ def run(vault, state_dir, project, month, limit, dry, runner=call, ingest_state=
         R.recover(vault, ingest_state)    # before the plan, which hashes the worklogs, and before the commit
     state = load_state(state_dir)
     todo, n = due(vault, state, project, month)
+    if n["gone"] and not dry:
+        R.save_state(state_dir, state)
     chars = {s: len((vault / "wiki" / "worklogs" / f"{s}.md").read_text(encoding="utf-8", errors="replace"))
              for t in todo for s in t[2]}
     calls = plan(vault, todo, chars, state)

@@ -188,6 +188,18 @@ class DigestTest(unittest.TestCase):
         rep, _ = self.go(dry=True, project="alpha", month="2026-01")
         self.assertEqual((rep["failed"], rep["remaining"]), (1, 0))
 
+    def test_a_failed_digest_is_forgotten_with_its_worklogs(self):
+        for i in range(D.R.MAX_ATTEMPTS):
+            self.go(Fake(drop=1), project="alpha", month="2026-01")
+        self.go()                                                               # the others are done
+        for p in self.wl.glob("a-2026-01-*"):
+            p.unlink()                                                          # alpha's 2026-01 and 2026-02
+        self.go(dry=True)
+        self.assertIn("alpha|2026-01", D.load_state(self.state)["digests"])
+        self.go()
+        self.assertEqual({k: e["status"] for k, e in D.load_state(self.state)["digests"].items()},
+                         dict.fromkeys(("alpha|2026-02", "alpha|2026-03", "C:proj|2026-02"), "done"))
+
     def test_limit_stops_without_counting(self):
         rep, rc = self.go(Fake(stop=True))
         self.assertEqual((rc, rep["ran"]), (75, 1))
