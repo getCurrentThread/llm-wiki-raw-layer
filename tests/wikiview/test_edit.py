@@ -401,9 +401,21 @@ sources: []
                     self.assertFalse(ingest_runner.held(self.state / "ingest.lock"))
         self.assertEqual(self.create("synthesis", "새 쪽")[0], 201)
 
+    def test_a_new_page_that_is_read_while_it_is_undone(self):
+        """The commit fails while another program has the page open for a moment: it is waited for."""
+        before = self.files()
+
+        def failing(*_):
+            threading.Timer(0.3, open(self.root / "wiki/entities/새-쪽.md", "rb").close).start()
+            raise RuntimeError
+        with mock.patch.object(ingest_runner, "commit_vault", failing), self.assertRaises(RuntimeError):
+            self.create("entity", "새 쪽")
+        self.assertEqual(self.files(), before)
+
     def test_what_another_program_writes_meanwhile_stays(self):
         """hub_sync.py adds its entry to log.md while the page is made: before ours, the page is not made; after it,
-        and the commit fails, ours is not taken back out of log.md, for theirs would go with it."""
+        and the commit fails, ours is not taken back out of log.md, for theirs would go with it. Nor is the new page
+        that somebody has written to."""
         log, theirs = self.page("log").path, "\n## [2026-12-23] hub-sync | 허브 배치 1건\n".encode()
 
         def write(*_):
@@ -412,11 +424,12 @@ sources: []
         with mock.patch("os.rename", lambda *args: (real(*args), write())):
             self.assertEqual(self.create("entity", "새 쪽"), (423, {"error": "open"}))
         self.assertEqual(self.files(), {**before, log: before[log] + theirs})
-        with mock.patch.object(ingest_runner, "commit_vault", lambda *_: (write(), 1 / 0)), \
+        page = self.root / "wiki/entities/새-쪽.md"
+        with mock.patch.object(ingest_runner, "commit_vault", lambda *_: (write(), page.write_bytes(theirs), 1 / 0)), \
                 self.assertRaises(ZeroDivisionError):
             self.create("entity", "새 쪽")
         self.assertTrue(log.read_bytes().endswith("작성\n".encode() + theirs))
-        self.assertEqual({p for p, data in self.files().items() if before.get(p) != data}, {log})
+        self.assertEqual({p for p, data in self.files().items() if before.get(p) != data}, {log, page})
 
 
 if __name__ == "__main__":

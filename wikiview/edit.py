@@ -82,9 +82,10 @@ def _saved(site, name, key, sha256, history=True):
 def create(site, _query, body):
     """POST /api/page {"vault", "type", "title"}: a page with that frontmatter and a heading, its line in index.md and
     an entry in log.md, in one commit. 201: the page as /api/page answers it. When a step fails, the commit too, the
-    three files are put back as they were and the error is raised. Refused: 422 "type" (not one of NEW, or not in the
-    vault's schema.md) or "title" (no file name can be made of it); 409 "exists" with the key of a page whose name
-    differs in nothing but spaces, hyphens and case (a [[link]] could not tell the two apart); 423 as for a save."""
+    three files are put back as they were, but for one that another program wrote meanwhile or keeps open for more than
+    a second, and the error is raised. Refused: 422 "type" (not one of NEW, or not in the vault's schema.md) or "title"
+    (no file name can be made of it); 409 "exists" with the key of a page whose name differs in nothing but spaces,
+    hyphens and case (a [[link]] could not tell the two apart); 423 as for a save."""
     if not all(isinstance(body.get(field), str) for field in ("vault", "type", "title")):
         return 400, {"error": "request"}
     name, type = body["vault"], body["type"]
@@ -157,20 +158,24 @@ def _encoded(text, path):
 
 
 def _replace(path, sha256, data, tmp):
-    """Put the bytes `data` in the place of the file `path`, by way of the file `tmp` on its volume. False, and nothing
-    done, when the file is gone or its SHA-256 is another, or, with None for a new file, when there is one. Windows
-    refuses while a program has the file open, as a reader does for a moment: tried for a second, then
-    PermissionError."""
+    """Put the bytes `data` in the place of the file `path`, by way of the file `tmp` on its volume; None removes the
+    file. False, and nothing done, when the file is gone or its SHA-256 is another, or, with None as `sha256` for a new
+    file, when there is one. Windows refuses while a program has the file open, as a reader does for a moment: tried for
+    a second, then PermissionError."""
     try:
         for left in reversed(range(10)):
             try:
-                tmp.write_bytes(data)
+                if data is not None:
+                    tmp.write_bytes(data)
                 if sha256 is None:
                     os.rename(tmp, path)        # on Windows it replaces nothing
                     return True
                 if hashlib.sha256(path.read_bytes()).hexdigest() != sha256:
                     return False
-                os.replace(tmp, path)
+                if data is None:
+                    path.unlink()
+                else:
+                    os.replace(tmp, path)
                 return True
             except (FileNotFoundError, FileExistsError):
                 return False
@@ -218,10 +223,7 @@ def _write_all(v, files):
     except BaseException:
         for path, ours, old in reversed(undo):
             with contextlib.suppress(OSError):          # held open: the others are still put back
-                if old is not None:
-                    _replace(path, ours, old, tmp)      # not when somebody wrote it since: that would go too
-                elif hashlib.sha256(path.read_bytes()).hexdigest() == ours:
-                    path.unlink()
+                _replace(path, ours, old, tmp)          # not when somebody wrote it since: that would go too
         if new_folder:
             with contextlib.suppress(OSError):
                 files[0][0].parent.rmdir()
