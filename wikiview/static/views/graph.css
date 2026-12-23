@@ -1,0 +1,59 @@
+/* The graph view. 12 colours for communities, chosen by search in OKLab: any two are at least 15 apart (8 to red-green
+   blind eyes) and each has a contrast of 2:1 or more to the light and to the dark ground, so both themes share them. */
+.graph {
+  --graph-1: #65b8fe; --graph-2: #4ac06c; --graph-3: #e78d02; --graph-4: #ac77fa; --graph-5: #e62e1e; --graph-6: #1497a8;
+  --graph-7: #f24eb0; --graph-8: #37830f; --graph-9: #4660f3; --graph-10: #ed9cb5; --graph-11: #a030bf; --graph-12: #9d546c;
+  --graph-edge: #7f95b2;
+  display: flex; flex-direction: column; height: 100%; min-width: 0;
+}
+.graph-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 48px; padding: 6px 16px; border-bottom: 1px solid var(--line); }
+.graph-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.graph-tools { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+.graph-tools .btn { display: inline-flex; align-items: center; gap: 6px; border-color: transparent; background: none; }
+.graph-tools .btn:hover, .graph-tools .btn[aria-pressed="true"] { background: var(--ground); border-color: var(--line); }
+.graph-work { display: flex; flex: 1; min-height: 0; }
+.graph-field { position: relative; flex: 1; min-width: 0; overflow: hidden; background: var(--ground); }
+.graph-canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+.graph-canvas:active { cursor: grabbing; }
+.graph-canvas.graph-over { cursor: pointer; }
+.graph-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.graph-note { position: absolute; inset: 45% 0 auto; margin: 0; text-align: center; color: var(--muted); pointer-events: none; }
+.graph-zoom { position: absolute; top: 12px; right: 12px; display: grid; gap: 6px; }
+.graph-zoom .icon-btn { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+
+.graph-legend { position: absolute; left: 12px; bottom: 12px; width: 230px; max-height: 60%; overflow: auto; padding: 10px 6px 8px 10px; font-size: 13px; background: var(--bg); }
+.graph-legend h3 { margin: 0 0 4px 4px; font-size: 13px; font-weight: 600; }
+.graph-legend ul { margin: 0; padding: 0; list-style: none; }
+.graph-row { display: flex; align-items: center; }
+.graph-legend button { display: flex; align-items: center; min-width: 0; padding: 3px 4px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.graph-legend button:hover { background: var(--ground); }
+.graph-row > [role="switch"] { flex: 1; gap: 8px; }
+.graph-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.graph-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.graph-dot { box-sizing: border-box; width: 11px; height: 11px; flex: none; border-radius: 50%; border: 0 solid var(--dot, var(--muted)); background: var(--dot, var(--muted)); }
+.graph-ring { border-width: 3px; background: none; }
+[aria-checked="false"] > .graph-dot { border-width: 1.5px; background: none; opacity: .6; }
+[aria-checked="false"] > .graph-name { color: var(--muted); text-decoration: line-through; }
+.graph-more svg { width: 12px; height: 12px; color: var(--muted); }
+.graph-more[aria-expanded="true"] svg { transform: rotate(90deg); }
+.graph-pages { max-height: 200px; overflow: auto; }
+.graph-pages button { display: block; width: 100%; padding: 2px 4px 2px 23px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
+.graph-legend .graph-switches { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.graph-switches [role="switch"]::after { content: ""; box-sizing: border-box; width: 24px; height: 14px; flex: none; border: 2px solid var(--muted); border-radius: 7px; background: radial-gradient(circle at 5px 50%, var(--bg) 4px, transparent 4.5px) var(--muted); }
+.graph-switches [aria-checked="true"]::after { border-color: var(--accent); background: radial-gradient(circle at 15px 50%, var(--bg) 4px, transparent 4.5px) var(--accent); }
+.graph-switches .graph-name { text-decoration: none; }
+
+.graph-insights { width: 300px; flex: none; overflow: auto; padding: 12px; border-left: 1px solid var(--line); background: var(--bg); }
+.graph-insights h3 { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; font-size: 13px; font-weight: 600; }
+.graph-surprising svg { color: var(--type-entity); }
+.graph-gaps svg { color: var(--type-source); }
+.graph-insights .card { position: relative; margin: 0 0 8px; padding: 0; }
+.graph-insights .card > button:first-child { display: grid; gap: 4px; width: 100%; padding: 10px 34px 10px 12px; border: 0; border-radius: 10px; background: none; color: inherit; font: inherit; font-size: 13px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.graph-insights .card > button:first-child:hover { background: var(--ground); }
+.graph-insights .card > [aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent); }
+.graph-insights .card span, .graph-insights .card em { color: var(--muted); }
+.graph-insights .card .icon-btn { position: absolute; top: 4px; right: 4px; }
+
+.graph-preview { padding: 10px 16px 32px; }
+.graph-preview > header { display: flex; align-items: center; gap: 6px; margin-bottom: 14px; }
+.graph-preview > header p { flex: 1; min-width: 0; margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }

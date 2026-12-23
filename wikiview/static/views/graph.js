@@ -1,0 +1,540 @@
+// The graph of a vault (GET /api/graph) on a canvas, with its legend and its insights. A page that is switched off
+// keeps its place; 다시 배치 lays out what is shown. The legend's lists of pages are the way in without a mouse.
+import { h, icon, TYPES } from "../dom.js"
+import { parse, toDom } from "../markdown.js"
+import { hash } from "./graph-layout.js"
+
+const ICONS = {
+  graph: "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4",
+  type: "M3 4v7.5l9.5 9.5 8.5-8.5L11.5 3H4a1 1 0 0 0-1 1M7.5 7.5h.01",
+  community: "M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5",
+  insights: "M9 18h6M10 21.5h4M9 14.5c0-1.5-3-3-3-6.5a6 6 0 0 1 12 0c0 3.5-3 5-3 6.5",
+  layout: "M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5",
+  in: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M21 21l-5-5M11 8v6M8 11h6",
+  out: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M21 21l-5-5M8 11h6",
+  fit: "M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3",
+  surprising: "M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5",
+  gaps: "M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0M12 9v4M12 17h.01",
+  more: "m9 18 6-6-6-6", close: "M18 6 6 18M6 6l12 12",
+}
+const COLOURS = 12              // of the communities, --graph-1 to --graph-12; the next twelve are drawn as rings
+const ALONE = -1                // the legend's one group for all communities of a single page
+const CLASSES = 6               // of edges by weight, each drawn as one path
+const DISMISSED = "wiki.graph.dismissed"        // in localStorage: the ids of the insights this browser hides
+const kept = new Map()          // vault -> its state (see mount), so that Back finds the picture as it was
+
+const number = (n) => n.toLocaleString("ko")
+const kind = (node) => Object.hasOwn(TYPES, node.type) ? node.type : "other"
+const cut = (text, n) => text.length > n ? text.slice(0, n - 1).trimEnd() + "…" : text
+
+/** The canvas: its camera, what is under the pointer, and the drawing. A page is its place in graph.nodes; `at` are the
+    places graph-layout.js gave them, null until then. `lit`: a Set of the pages all others are dimmed for. */
+class Picture {
+  /** legend: the box over the lower left corner of the canvas. act: {open(i), go(i), clear()} for a click on a page, a
+      double click, a click beside all pages. */
+  constructor(canvas, legend, act) {
+    Object.assign(this, { canvas, legend, pen: canvas.getContext("2d"), wide: 0, high: 0, camera: null, at: null,
+      shown: [], hover: null, lit: null, selected: null, colours: new Map(), texts: new Map() })
+    let from = null, dragged = false, timer = 0
+    const place = (event) => {
+      const box = canvas.getBoundingClientRect()
+      return [event.clientX - box.left, event.clientY - box.top]
+    }
+    canvas.addEventListener("pointerdown", (event) => {
+      if (event.button || !this.camera) return
+      canvas.setPointerCapture(event.pointerId)
+      from = { x: event.clientX, y: event.clientY, camera: { ...this.camera }, moved: false }
+    })
+    canvas.addEventListener("pointermove", (event) => {
+      if (!this.camera) return
+      if (!from) return this.point(this.under(...place(event)))
+      const dx = event.clientX - from.x, dy = event.clientY - from.y
+      if (!from.moved && Math.hypot(dx, dy) < 4) return
+      from.moved = true
+      this.move({ ...from.camera, x: from.camera.x + dx, y: from.camera.y + dy })
+    })
+    canvas.addEventListener("pointerup", () => { dragged = Boolean(from?.moved); from = null })
+    canvas.addEventListener("click", (event) => {
+      if (!this.camera || dragged || event.detail > 1) return
+      const i = this.selected = this.under(...place(event))
+      this.redraw()
+      clearTimeout(timer)
+      timer = setTimeout(() => i === null ? act.clear() : act.open(i), 230)
+      // The panel that a click opens moves the picture: a slow second click may land on the panel or on the legend.
+      if (i !== null) document.addEventListener("click", (next) => {
+        if (next.detail !== 2) return
+        next.preventDefault()
+        next.stopPropagation()
+        clearTimeout(timer)
+        act.go(i)
+      }, { capture: true, once: true })
+    })
+    canvas.addEventListener("pointercancel", () => { from = null })
+    canvas.addEventListener("pointerleave", () => this.point(null))
+    canvas.addEventListener("wheel", (event) => {
+      event.preventDefault()
+      this.zoom(Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0015)), ...place(event))
+    }, { passive: false })
+    canvas.addEventListener("keydown", (event) => {
+      if (!this.camera) return
+      const step = { ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] }[event.key]
+      if (step) this.move({ ...this.camera, x: this.camera.x + step[0], y: this.camera.y + step[1] })
+      else if (event.key === "+" || event.key === "=") this.zoom(1.4)
+      else if (event.key === "-") this.zoom(1 / 1.4)
+      else if (event.key === "0") this.fit()
+      else return
+      event.preventDefault()
+    })
+  }
+
+  set(graph) {
+    const heaviest = Math.max(...graph.edges.map((edge) => edge[2]), 4)
+    this.nodes = graph.nodes
+    this.radii = graph.nodes.map((node) => 4 + 2 * Math.sqrt(node.degree))
+    this.near = graph.nodes.map(() => [])
+    this.edges = graph.edges.map(([i, j, weight]) => {
+      this.near[i].push(j)
+      this.near[j].push(i)
+      return [i, j, Math.min(CLASSES - 1, Math.floor(((weight - 3) / (heaviest - 3)) ** 0.7 * CLASSES))]
+    })
+  }
+
+  /** The pages to draw, the largest first; name(i): the CSS variable of a page's colour; ring(i): drawn as a ring. */
+  show(shown, name, ring) {
+    Object.assign(this, { shown, name, ring })
+    this.redraw()
+  }
+
+  resize(wide, high) {
+    Object.assign(this, { wide, high })
+    this.canvas.width = Math.round(wide * devicePixelRatio)
+    this.canvas.height = Math.round(high * devicePixelRatio)
+    if (!this.at || !wide) return
+    if (this.whole || !this.camera) this.fit()
+    if (this.selected !== null && !this.inside(this.selected)) this.centre(this.selected)
+    this.draw()             // at once: a canvas that was resized is empty
+  }
+
+  // ---- the camera: a place (x, y) of the layout is drawn at (camera.x + x * k, camera.y + y * k)
+
+  x(i) { return this.camera.x + this.at[2 * i] * this.camera.k }
+  y(i) { return this.camera.y + this.at[2 * i + 1] * this.camera.k }
+  /** On the screen: a circle grows by the root of the zoom, so that zooming in parts the pages. */
+  radius(i) { return Math.max(3, this.radii[i] * Math.sqrt(this.camera.k)) }
+  /** In view, and not under the legend. */
+  inside(i) {
+    const { left, top } = this.canvas.getBoundingClientRect()
+    return document.elementFromPoint(left + this.x(i), top + this.y(i)) === this.canvas
+  }
+
+  /** The part of the canvas in which a picture of this width and height is larger, beside the legend or above it: its
+      middle, and the zoom that fills it but for a margin. */
+  room(wide = 1, high = 1) {
+    const { offsetLeft, offsetWidth, offsetTop } = this.legend
+    const [beside, above] = [[offsetLeft + offsetWidth, this.high], [0, offsetTop]].map(([left, bottom]) => ({
+      x: (left + this.wide) / 2, y: bottom / 2, k: Math.min((this.wide - left - 120) / wide, (bottom - 80) / high) }))
+    return beside.k > above.k ? beside : above
+  }
+
+  /** All of these pages in view. While that is the whole graph (`whole`), a resize fits it again. */
+  fit(pages = this.shown) {
+    if (!this.at || !this.wide) return
+    if (!pages.length) return void (this.camera ??= { ...this.room(), k: 1 })
+    let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity]
+    for (const i of pages) {
+      left = Math.min(left, this.at[2 * i]); right = Math.max(right, this.at[2 * i])
+      top = Math.min(top, this.at[2 * i + 1]); bottom = Math.max(bottom, this.at[2 * i + 1])
+    }
+    const room = this.room(right - left || 1, bottom - top || 1), k = Math.max(0.05, Math.min(2.2, room.k))
+    this.camera = { k, x: room.x - (left + right) / 2 * k, y: room.y - (top + bottom) / 2 * k }
+    this.whole = pages === this.shown
+    this.redraw()
+  }
+
+  move(camera) {
+    Object.assign(this, { camera, whole: false })
+    this.redraw()
+  }
+
+  centre(i) {
+    const { camera } = this, { x, y } = this.room()
+    this.move({ ...camera, x: camera.x + x - this.x(i), y: camera.y + y - this.y(i) })
+  }
+
+  /** Nearer or farther, the place (x, y) of the screen staying where it is. */
+  zoom(by, x = this.wide / 2, y = this.high / 2) {
+    if (!this.camera) return
+    const { camera } = this, k = Math.min(8, Math.max(0.05, camera.k * by))
+    this.move({ k, x: x - (x - camera.x) * k / camera.k, y: y - (y - camera.y) * k / camera.k })
+  }
+
+  // ---- the pointer
+
+  under(x, y) {
+    let best = null, least = 3
+    for (const i of this.shown) {
+      const far = Math.hypot(this.x(i) - x, this.y(i) - y) - this.radius(i)
+      if (far < least) { best = i; least = far }
+    }
+    return best
+  }
+
+  point(i) {
+    if (this.hover === i) return
+    this.hover = i
+    this.canvas.classList.toggle("graph-over", i !== null)
+    this.redraw()
+  }
+
+  // ---- drawing
+
+  redraw() { this.queued ??= requestAnimationFrame(() => this.draw()) }
+
+  /** A colour of the style sheets as the canvas takes it: the text of a variable may be light-dark(...). */
+  css(name) {
+    if (!this.colours.has(name)) {
+      this.canvas.style.color = `var(${name})`
+      this.colours.set(name, getComputedStyle(this.canvas).color)
+    }
+    return this.colours.get(name)
+  }
+
+  /** The theme has changed. */
+  recolour = () => {
+    this.colours.clear()
+    this.redraw()
+  }
+
+  draw() {
+    cancelAnimationFrame(this.queued)
+    this.queued = null
+    if (!this.camera) return
+    const { pen, wide, high, hover, selected, shown } = this
+    const thick = Math.min(1.6, Math.max(0.7, Math.sqrt(this.camera.k)))
+    const bright = hover === null ? this.lit : new Set([hover, ...this.near[hover]])
+    const drawn = new Set(shown), x = [], y = [], r = []
+    for (const i of shown) { x[i] = this.x(i); y[i] = this.y(i); r[i] = this.radius(i) }
+    pen.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
+    pen.fillStyle = this.css("--ground")
+    pen.fillRect(0, 0, wide, high)
+
+    const paths = Array.from({ length: 2 * CLASSES }, () => new Path2D())
+    for (const [i, j, weight] of this.edges) {
+      if (!drawn.has(i) || !drawn.has(j) || Math.max(x[i], x[j]) < 0 || Math.min(x[i], x[j]) > wide ||
+        Math.max(y[i], y[j]) < 0 || Math.min(y[i], y[j]) > high) continue
+      const near = bright && (hover === null ? bright.has(i) && bright.has(j) : i === hover || j === hover)
+      const path = paths[near ? CLASSES + weight : weight]
+      path.moveTo(x[i], y[i])
+      path.lineTo(x[j], y[j])
+    }
+    pen.strokeStyle = this.css("--graph-edge")
+    paths.forEach((path, n) => {
+      const share = n % CLASSES / (CLASSES - 1), near = n >= CLASSES
+      pen.globalAlpha = near ? 0.6 + 0.4 * share : (0.16 + 0.74 * share) * (bright ? 0.25 : 1)
+      pen.lineWidth = (0.7 + 3.6 * share + (near ? 0.6 : 0)) * thick
+      pen.stroke(path)
+    })
+
+    pen.strokeStyle = this.css("--ground")
+    pen.lineWidth = 1.5
+    const circle = (i, radius) => { pen.beginPath(); pen.arc(x[i], y[i], radius, 0, 2 * Math.PI) }
+    const order = bright ? [...shown.filter((i) => !bright.has(i)), ...shown.filter((i) => bright.has(i))] : shown
+    const visible = order.filter((i) => x[i] > -r[i] && x[i] < wide + r[i] && y[i] > -r[i] && y[i] < high + r[i])
+    for (const i of visible) {
+      pen.globalAlpha = !bright || bright.has(i) ? 1 : 0.15
+      pen.fillStyle = this.css(this.name(i))
+      circle(i, r[i])
+      pen.fill()
+      pen.stroke()
+      if (this.ring(i)) { circle(i, r[i] * 0.5); pen.fillStyle = this.css("--ground"); pen.fill() }
+    }
+    pen.globalAlpha = 1
+    if (selected !== null && drawn.has(selected)) {
+      pen.strokeStyle = this.css("--fg")
+      pen.lineWidth = 2
+      circle(selected, r[selected] + 3)
+      pen.stroke()
+    }
+    this.label(visible, bright, x, y, r)
+  }
+
+  /** The titles, those of the largest pages first, each only where none is yet. Zooming in makes room for more. */
+  label(visible, bright, x, y, r) {
+    const { pen, hover, selected } = this, boxes = []
+    const first = [hover, selected].filter((i) => visible.includes(i))
+    const others = visible.filter((i) => bright ? bright.has(i) : r[i] >= 6.5)
+    pen.font = `600 12px ${getComputedStyle(this.canvas).fontFamily}`
+    pen.textBaseline = "middle"
+    pen.lineJoin = "round"
+    pen.lineWidth = 3
+    pen.strokeStyle = this.css("--ground")
+    pen.fillStyle = this.css("--fg")
+    for (const i of new Set([...first, ...others])) {
+      const text = i === hover ? this.nodes[i].title : cut(this.nodes[i].title, 24)
+      if (!this.texts.has(text)) this.texts.set(text, pen.measureText(text).width)
+      const width = this.texts.get(text), beside = r[i] + (i === selected ? 8 : 4), before = x[i] - beside - width
+      const left = x[i] + beside + width > this.wide && before > 0 ? before : x[i] + beside
+      const right = left + width, top = y[i] - 8, bottom = y[i] + 8
+      if (boxes.some((box) => left < box[2] && right > box[0] && top < box[3] && bottom > box[1])) continue
+      boxes.push([left - 4, top, right + 4, bottom])
+      pen.strokeText(text, left, y[i])
+      pen.fillText(text, left, y[i])
+    }
+  }
+}
+
+/** Other children for a box that keeps its scroll position and, on the element of the same data-row, the focus. */
+function refill(box, ...children) {
+  const { scrollTop } = box, row = box.contains(document.activeElement) && document.activeElement.dataset.row
+  box.replaceChildren(...children)
+  box.scrollTop = scrollTop
+  if (row) box.querySelector(`[data-row="${row}"]`)?.focus({ preventScroll: true })
+}
+
+/** What the card of an insight says: [title, reason, advice]. */
+function words({ nodes, communities }, card) {
+  const [i, j] = card.pages, many = number(card.pages.length)
+  const title = (page) => nodes[page].title, type = (page) => TYPES[kind(nodes[page])][0]
+  return {
+    surprising: () => [`${title(i)} ↔ ${title(j)}`, card.reasons.map((reason) => ({
+      community: "서로 다른 묶음을 잇습니다.", types: `유형이 다릅니다(${type(i)}, ${type(j)}).`,
+      degree: "링크가 적은 페이지가 많은 페이지와 이어집니다." })[reason]).join(" ")],
+    isolated: () => [`고립된 페이지 ${many}개`, card.pages.slice(0, 5).map(title).join(", ") +
+      (card.pages.length > 5 ? ` 외 ${number(card.pages.length - 5)}개` : ""),
+    "링크가 하나뿐이거나 없습니다. 관련된 페이지와 [[링크]]로 이어 보세요."],
+    sparse: () => [`느슨한 묶음: ${communities[nodes[i].community].label}`, `페이지 ${many}개가 서로 드물게 이어져 있습니다.`,
+      "묶음 안에서 빠진 링크가 없는지 살펴보세요."],
+    bridge: () => [`다리 역할: ${title(i)}`, `서로 다른 묶음 ${card.communities}개와 이어집니다.`,
+      "여러 주제가 이 페이지를 거칩니다. 내용이 얇으면 먼저 보강하세요."],
+  }[card.kind]()
+}
+
+function mount(root, ctx) {
+  // by: what the colours and the legend stand for; off: the groups switched off in each; query, hub, insights: shown;
+  // open: the groups whose pages are listed; nodes: the answer that `at`, the layout, and the camera belong to.
+  const state = kept.get(ctx.vault) ?? { by: "type", off: { type: new Set(), community: new Set() }, query: false,
+    hub: false, insights: false, open: new Set(), nodes: "", at: null, camera: null }
+  kept.set(ctx.vault, state)
+  let graph, order, card = null, gone = false
+
+  // ---- the frame
+
+  const canvas = h("canvas", { class: "graph-canvas", tabindex: "0", role: "img" })
+  const note = h("p", { class: "graph-note", role: "status" }, "그래프를 불러오는 중입니다")
+  const pages = h("span", { class: "chip" }), links = h("span", { class: "chip" }), found = h("span", { class: "chip" })
+  const legend = h("section", { class: "graph-legend card", "aria-label": "범례" })
+  const insights = h("aside", { class: "graph-insights", "aria-label": "인사이트" })
+  const button = (name, text, onclick, ...more) =>
+    h("button", { class: "btn", type: "button", onclick }, icon(ICONS[name]), text, ...more)
+  const small = (name, text, onclick) =>
+    h("button", { class: "icon-btn", type: "button", title: text, "aria-label": text, onclick }, icon(ICONS[name]))
+  const by = Object.entries({ type: "유형", community: "묶음" }).map(([name, text]) =>
+    [name, button(name, text, () => { state.by = name; show() })])
+  const lamp = button("insights", "인사이트", () => { state.insights = !state.insights; show() }, found)
+  const again = button("layout", "다시 배치", () => arrange())
+  const tools = h("div", { class: "graph-tools", inert: true }, ...by.map(([, tool]) => tool), lamp, again)
+  const field = h("div", { class: "graph-field" }, canvas, note, legend, h("div", { class: "graph-zoom" },
+    small("in", "확대", () => picture.zoom(1.4)), small("out", "축소", () => picture.zoom(1 / 1.4)),
+    small("fit", "화면에 맞추기", () => picture.fit())))
+  const frame = h("div", { class: "graph" },
+    h("header", { class: "graph-head" }, icon(ICONS.graph), h("h2", {}, "지식 그래프"), pages, links, tools),
+    h("div", { class: "graph-work" }, field, insights))
+  root.append(frame)
+
+  const picture = new Picture(canvas, legend,
+    { open: select, go: (i) => ctx.go("wiki", graph.nodes[i].key), clear: () => light(null) })
+  const watch = new ResizeObserver(([{ contentRect: box }]) => picture.resize(box.width, box.height))
+  watch.observe(field)
+  const theme = new MutationObserver(picture.recolour), system = matchMedia("(prefers-color-scheme: dark)")
+  theme.observe(document.documentElement, { attributeFilter: ["data-theme"] })
+  system.addEventListener("change", picture.recolour)
+  frame.addEventListener("keydown", (event) => { if (event.key === "Escape" && graph) light(null) })
+
+  // ---- what is shown
+
+  const group = (node) => state.by === "type" ? kind(node)
+    : graph.communities[node.community].size > 1 ? node.community : ALONE
+  const switched = (node) => (state.query || node.type !== "query") && (state.hub || !node.hub)
+  const colour = (key) => state.by === "type" ? `--type-${key}`
+    : key === ALONE ? "--type-other" : `--graph-${key % COLOURS + 1}`
+  const ring = (key) => state.by === "community" && Math.floor(key / COLOURS) % 2 === 1
+
+  function show() {
+    const { nodes, edges } = graph, off = state.off[state.by]
+    const shown = order.filter((i) => picture.lit?.has(i) || picture.selected === i ||
+      (switched(nodes[i]) && !off.has(group(nodes[i])))), on = new Set(shown)
+    pages.textContent = `${number(shown.length)} 페이지`
+    links.textContent = `${number(edges.filter(([i, j]) => on.has(i) && on.has(j)).length)} 링크`
+    canvas.setAttribute("aria-label", `지식 그래프, ${pages.textContent}, ${links.textContent}. ` +
+      "화살표로 옮기고 +와 -로 확대, 축소, 0으로 화면에 맞춥니다. 페이지 목록은 범례에서 펼칩니다.")
+    for (const [name, tool] of by) tool.setAttribute("aria-pressed", String(state.by === name))
+    picture.show(shown, (i) => colour(group(nodes[i])), (i) => ring(group(nodes[i])))
+    if (!again.disabled) tell()
+    drawLegend()
+    drawInsights()
+  }
+
+  function tell() { note.textContent = picture.shown.length ? "" : "보여 줄 페이지가 없습니다" }
+
+  /** Light up the pages of an insight, all others dimmed, or none. No page is selected any longer. */
+  function light(insight) {
+    card = insight
+    picture.selected = null
+    ctx.setPanel(null)
+    picture.lit = card && new Set(card.pages)
+    show()
+    if (card && !card.pages.every((i) => picture.inside(i))) picture.fit(card.pages)
+  }
+
+  /** What a click on a page does: a ring around it, and its text in the right panel. */
+  async function select(i) {
+    picture.selected = i
+    show()
+    if (!picture.inside(i)) picture.centre(i)
+    try {
+      const page = await ctx.api.get("/api/page", { vault: ctx.vault, key: graph.nodes[i].key })
+      if (!gone && picture.selected === i) ctx.setPanel(preview(page, graph.nodes[i]))
+    } catch (error) { ctx.toast(error.message) }
+  }
+
+  // ---- layout
+
+  const worker = new Worker(new URL("./graph-layout.js", import.meta.url), { type: "module" })
+  worker.onmessage = ({ data }) => { state.at = data; place(null) }
+  worker.onerror = () => { note.textContent = "그래프를 배치하지 못했습니다" }
+
+  /** Lay out the pages that are shown. A link across two communities pulls less, so that each stands together. */
+  function arrange() {
+    const { nodes, edges } = graph, on = nodes.map(() => false)
+    for (const i of picture.shown) on[i] = true
+    again.disabled = true
+    note.textContent = "배치하는 중입니다"
+    worker.postMessage({ keys: nodes.map((node) => node.key), radii: picture.radii, on, edges: edges.map(
+      ([i, j, weight]) => [i, j, nodes[i].community === nodes[j].community ? weight : 0.35 * weight]) })
+  }
+
+  function place(camera) {
+    again.disabled = false
+    tell()
+    Object.assign(picture, { at: state.at, camera })
+    camera ? picture.redraw() : picture.fit()
+  }
+
+  // ---- legend
+
+  function drawLegend() {
+    const { nodes, communities } = graph, members = new Map(), off = state.off[state.by]
+    nodes.forEach((node, i) => {
+      const key = group(node)
+      if (switched(node)) members.has(key) ? members.get(key).push(i) : members.set(key, [i])
+    })
+    const names = state.by === "type" ? Object.entries(TYPES).map(([type, [name]]) => [type, name])
+      : [...communities.map((c) => [c.id, c.label]), [ALONE, "이어지지 않은 페이지"]]
+    const all = (test) => nodes.flatMap((node, i) => test(node) ? [i] : [])
+    const switches = [["query", "질의", all((node) => node.type === "query"), state.by === "type" && "--type-query"],
+      ["hub", "허브", all((node) => node.hub)]]
+    refill(legend, h("h3", {}, state.by === "type" ? "유형" : "묶음"),
+      h("ul", {}, ...names.filter(([key]) => key !== "query" && members.has(key)).map(([key, name]) =>
+        row(key, name, members.get(key), !off.has(key), () => off.delete(key) || off.add(key),
+          colour(key), ring(key)))),
+      h("ul", { class: "graph-switches" }, ...switches.filter(([, , list]) => list.length).map(
+        ([key, name, list, paint]) => row(key, name, list, state[key], () => { state[key] = !state[key] }, paint))))
+  }
+
+  /** A group: a switch with its colour, name and number of pages, and its pages as buttons once it is opened. */
+  function row(key, name, list, on, flip, paint, ringed) {
+    const open = state.open.has(key), dot = h("i", { class: ringed ? "graph-dot graph-ring" : "graph-dot" })
+    if (paint) dot.style.setProperty("--dot", `var(${paint})`)
+    return h("li", {}, h("div", { class: "graph-row" },
+      h("button", { type: "button", role: "switch", "aria-checked": String(on), title: name, "data-row": `on ${key}`,
+        onclick: () => { flip(); show() } }, dot, h("span", { class: "graph-name" }, name),
+      h("span", { class: "graph-count" }, number(list.length))),
+      h("button", { type: "button", class: "graph-more", "aria-expanded": String(open), "aria-label": `${name} 페이지 목록`,
+        "data-row": `list ${key}`,
+        onclick: () => { state.open.delete(key) || state.open.add(key); drawLegend() } }, icon(ICONS.more))),
+    open ? h("ul", { class: "graph-pages" }, ...titled(list)) : "")
+  }
+
+  function titled(list) {
+    const { compare } = new Intl.Collator("ko", { numeric: true }), title = (i) => graph.nodes[i].title
+    return [...list].sort((i, j) => compare(title(i), title(j))).map((i) => {
+      const here = () => picture.point(i), left = () => picture.point(null)
+      return h("li", {}, h("button", { type: "button", title: title(i), "data-row": `page ${i}`,
+        onclick: () => select(i), onfocus: here, onmouseenter: here, onblur: left, onmouseleave: left }, title(i)))
+    })
+  }
+
+  // ---- insights
+
+  const id = ({ kind, pages }) => hash([ctx.vault, kind, ...pages.map((i) => graph.nodes[i].key)].join("\n"))
+
+  function drawInsights() {
+    const dismissed = new Set(JSON.parse(localStorage.getItem(DISMISSED) ?? "[]"))
+    const keep = () => { localStorage.setItem(DISMISSED, JSON.stringify([...dismissed])); drawInsights() }
+    const all = Object.values(graph.insights).flat(), left = all.filter((one) => !dismissed.has(id(one)))
+    found.textContent = number(left.length)
+    lamp.setAttribute("aria-pressed", String(state.insights))
+    insights.hidden = !state.insights
+    if (!state.insights) return
+    const part = (name, text) => {
+      const list = left.filter((one) => graph.insights[name].includes(one))
+      return list.length ? [h("h3", { class: `graph-${name}` }, icon(ICONS[name]), text), ...list.map((one) => {
+        const [title, reason, advice] = words(graph, one)
+        return h("article", { class: "card" },
+          h("button", { type: "button", "data-row": `card ${id(one)}`, "aria-pressed": String(one === card),
+            onclick: () => light(one === card ? null : one) },
+          h("strong", {}, title), h("span", {}, reason), advice ? h("em", {}, advice) : ""),
+          small("close", "이 카드 숨기기", () => { dismissed.add(id(one)); keep(); if (one === card) light(null) }))
+      })] : []
+    }
+    refill(insights, ...part("surprising", "뜻밖의 연결"), ...part("gaps", "지식의 빈틈"),
+      left.length ? "" : h("p", {}, "새로 볼 인사이트가 없습니다"),
+      left.length === all.length ? "" : h("button", { class: "btn", type: "button",
+        onclick: () => { all.forEach((one) => dismissed.delete(id(one))); keep() } },
+      `숨긴 카드 ${number(all.length - left.length)}개 다시 보기`))
+  }
+
+  // ---- the panel
+
+  function preview(page, node) {
+    const { size, label } = graph.communities[node.community]
+    const openPage = (key, _heading, vault = ctx.vault) => {
+      const i = vault === ctx.vault ? graph.nodes.findIndex((node) => node.key === key) : -1
+      i < 0 ? ctx.go("wiki", key, vault) : select(i)
+    }
+    return h("article", { class: "graph-preview", "aria-label": page.title },
+      h("header", {}, h("p", {}, `${TYPES[kind(node)][0]} · 이웃 ${number(node.degree)}개 · ` +
+        (size > 1 ? `묶음 ${label}` : "이어지지 않은 페이지")),
+        h("button", { class: "btn", type: "button", onclick: () => ctx.go("wiki", page.key) }, "페이지로 이동"),
+        small("close", "닫기", () => { light(card); canvas.focus() })),
+      h("div", { class: "prose" }, toDom(parse(page.text), { targets: page.targets, days: {}, openPage })))
+  }
+
+  ctx.api.get("/api/graph", { vault: ctx.vault }).then((answer) => {
+    if (gone) return
+    graph = answer
+    tools.inert = false
+    order = graph.nodes.map((_, i) => i).sort((i, j) => graph.nodes[j].degree - graph.nodes[i].degree)
+    picture.set(graph)
+    const nodes = JSON.stringify(graph.nodes)
+    if (state.nodes !== nodes) {                // the vault has changed: other places, other numbers of communities
+      Object.assign(state, { nodes, at: null, camera: null })
+      state.off.community.clear()
+      state.open.clear()
+    }
+    show()
+    state.at ? place(state.camera) : arrange()
+  }, (error) => { note.textContent = error.message })
+
+  return () => {
+    gone = true
+    state.camera = picture.whole ? null : picture.camera      // the canvas may have another size by then
+    worker.terminate()
+    watch.disconnect()
+    theme.disconnect()
+    system.removeEventListener("change", picture.recolour)
+    ctx.setPanel(null)
+  }
+}
+
+export default { name: "graph", title: "그래프", icon: ICONS.graph, css: "views/graph.css", mount }
