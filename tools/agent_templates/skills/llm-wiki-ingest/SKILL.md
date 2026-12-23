@@ -65,7 +65,8 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [
 - State, per vault: `{{DATA}}\jobs\ingest\` (second-brain), `jobs\ingest-dev\` (dev-brain) —
   `state.json` (per source: sha256, status, attempts, at), `run.log` (a JSON line per call and per run: outcome,
   files done, cost, `restored_pages`, hub placements, lint counts), `rejected\<time>\` (what a call wrote over a page
-  that was put back) and `ingest.lock` (held while a run goes; hub-sync waits for the second-brain one).
+  that was put back), `call.json` (there while a call is under way) and `ingest.lock` (held while a run goes; hub-sync
+  waits for the second-brain one).
 - Way back: a run commits `wiki/`, `schema.md` and `purpose.md` before its calls (also when it has none), after each
   call and after hub-sync to a local git history outside the vault, `{{DATA}}\jobs\vault-history\<vault name>.git`. When
   a commit fails it makes no further call and exits 1 (reason in `run.log`).
@@ -75,6 +76,9 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [
     gets its old text back, and the sources it names count as not done; an `index.md` or `log.md` that lost a line
     too, and then no source of the call is done. A page made only from the sources the call ingests again may be
     written anew: a new title, and down to half its body.
+  - A call that was killed with its run (the time limit, a reboot) is checked by the same rules when the next run starts,
+    against the last commit; `run.log` gets a `"kind": "recover"` line with the counts. A page someone cut or retitled
+    after the kill is put back too (its text is in `rejected\`).
 - Task Scheduler (pythonw, hidden, 5 h time limit; neither runs `collect`):
   - `\llm-wiki\wiki-ingest`: second-brain, daily 03:00, `--limit 150`. 150 calls (about $50 of usage) leave room in
     the 5-hour usage window for the 06:57 morning brief.
@@ -204,7 +208,8 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\digest_runner.py --vault {{DATA}
   project, or a non-stub entity its worklogs list in `related:`), `index.md` and `log.md`; any
   other wiki file it changes is put back, and what it wrote there goes to `jobs\digest\rejected\` (outcome `error`;
   its digests still count when their pages are complete). The run commits the vault to the same history as an ingest
-  run, before and after its calls (not a project vault, which has its own `.git`).
+  run, before its calls and after each (not a project vault, which has its own `.git`). Before that it undoes a dev
+  ingest call that was killed; what a killed digest call left stays.
 
 ## Digest run
 

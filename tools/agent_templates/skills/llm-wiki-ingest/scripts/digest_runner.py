@@ -22,11 +22,11 @@ part 1. A run holds the dev ingest's lock (jobs\ingest-dev\ingest.lock). A call 
 projects' entity pages, index.md and log.md: any other wiki file it changes is put back, with what the call wrote kept
 in <--state>\rejected\<time>\, and a file it creates is moved there (the outcome is "error"; its digests still count
 when complete). The call takes the ingest runner's flags with Read narrowed to wiki/, schema.md and purpose.md, and
-Read(./raw/**) denied. The vault is committed to its history before the calls and after them (ingest_runner.py,
-commit_vault).
+Read(./raw/**) denied. The vault is committed to its history before the calls and after each (ingest_runner.py,
+commit_vault); before that, a dev ingest call that was killed is undone (recover). A killed digest call is not.
 
 Exit codes: 0 done | 75 another run holds the lock, or the run stopped on a limit | 1 error (the reason is in run.log;
-no call is made when the commit before the calls fails).
+no call is made after a commit that fails).
 """
 import argparse
 import collections
@@ -343,6 +343,8 @@ def one(vault, state, items, part, today, runner, partial_, reject_dir):
 
 
 def run(vault, state_dir, project, month, limit, dry, runner=call, ingest_state=None):
+    if ingest_state and not dry:
+        R.recover(vault, ingest_state)    # before the plan, which hashes the worklogs, and before the commit
     state = load_state(state_dir)
     todo, n = due(vault, state, project, month)
     chars = {s: len((vault / "wiki" / "worklogs" / f"{s}.md").read_text(encoding="utf-8", errors="replace"))
@@ -366,6 +368,7 @@ def run(vault, state_dir, project, month, limit, dry, runner=call, ingest_state=
         R.save_state(state_dir, state)
         R.log(state_dir, rec)
         records.append(rec)
+        R.commit_vault(vault, state_dir, f"after digest call {len(records)}")
         if part and not rec["part_done"]:
             blocked.add(key)
         if rec["outcome"] == "stop":
@@ -377,8 +380,6 @@ def run(vault, state_dir, project, month, limit, dry, runner=call, ingest_state=
     if report["digests_done"]:
         report["lint"] = R.touched_lint(vault, start)
     R.log(state_dir, report)
-    if records:
-        R.commit_vault(vault, state_dir, "after a digest run")
     return report, rc
 
 

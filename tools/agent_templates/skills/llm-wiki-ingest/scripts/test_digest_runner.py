@@ -291,7 +291,7 @@ class DigestTest(unittest.TestCase):
         for flag in ("--safe-mode", "--restricted", "--no-session-persistence", "--append-system-prompt-file"):
             self.assertIn(flag, cmd)
 
-    def test_a_run_commits_the_vault_before_and_after_its_calls(self):
+    def test_a_run_commits_the_vault_before_its_calls_and_after_each(self):
         noop = mock.Mock(return_value=Fake.OK)
         self.go(dry=True)
         self.commit.assert_not_called()
@@ -301,18 +301,41 @@ class DigestTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.go(noop)
         noop.assert_not_called()                                                 # no call without a commit
+        with mock.patch.object(D, "DIGEST_PAGES", 1):                            # four calls
+            self.commit.side_effect = [None, None, RuntimeError("git")]
+            f = Fake()
+            with self.assertRaises(RuntimeError):
+                self.go(f)
+            self.assertEqual(len(f.prompts), 2)                                  # a failed commit ends the run
+            self.assertEqual([e["status"] for e in D.load_state(self.state)["digests"].values()], ["done"] * 2)
+            self.commit.reset_mock(side_effect=True)
+            self.go(noop)
+        self.assertEqual([c[0][2] for c in self.commit.call_args_list],
+                         ["before a digest run", "after digest call 1", "after digest call 2"])
 
     def test_the_history_is_the_one_of_the_dev_ingest(self):
+        """So a dev ingest call that was killed is undone before a digest run plans or commits: after that commit its
+        damage would be the text to go back to."""
         self.commit.side_effect = self.commit_vault                              # the real one
-        vault, state = self.root / "dev-brain", self.root / "data-jobs" / "digest"
+        vault, state, ing = self.root / "dev-brain", self.root / "data-jobs" / "digest", self.root / "data-jobs" / "ing"
         vault.mkdir()
         (self.root / "wiki").rename(vault / "wiki")
-        state.mkdir(parents=True)
+        for p in (state, ing):
+            p.mkdir(parents=True)
+        wl = vault / "wiki" / "worklogs" / "c-2026-03-q-작업기록.md"
+        before = wl.read_bytes()
         with mock.patch.object(D.R, "touched_lint", return_value={}):
             D.run(vault, state, None, None, 1, False, Fake())
+            wl.write_bytes(b"cut")
+            (ing / "call.json").write_text('{"batch": ["claudecode/p/s.md"], "part": null}', encoding="utf-8")
+            self.assertEqual(D.run(vault, state, None, None, 1, True, Fake(), ing)[0]["skipped_worklogs"], 2)
+            self.assertEqual(wl.read_bytes(), b"cut")                            # a dry run changes nothing
+            rep, _ = D.run(vault, state, None, None, 1, False, Fake(), ing)
+        self.assertEqual((wl.read_bytes(), rep["skipped_worklogs"], rep["remaining"]), (before, 1, 0))
+        self.assertIn('"kind": "recover"', (ing / "run.log").read_text("utf-8"))
         out = subprocess.run(["git", f"--git-dir={state.parent / 'vault-history' / 'dev-brain.git'}", "log",
                               "--format=%s"], capture_output=True, check=True, creationflags=D.R.NO_WINDOW).stdout
-        self.assertEqual(out.decode().splitlines(), ["after a digest run", "before a digest run"])
+        self.assertEqual(out.decode().splitlines(), ["after digest call 1", "before a digest run"])
 
     def test_main_dry_run_and_lock(self):
         args = ["--vault", str(self.root)]
