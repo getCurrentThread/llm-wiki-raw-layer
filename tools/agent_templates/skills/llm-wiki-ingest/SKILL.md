@@ -53,8 +53,9 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [
 - A file over 60,000 characters is `oversize`: it is ingested in parts, after all the normal files (section
   "Oversize parts").
 - After its calls it runs `hub_sync.py --force` on that vault (only when it has `*-허브.md` pages: not dev-brain) and
-  the structural lint on the pages it touched, and reports both. After a dev-brain run, once its lock is released and
-  while `jobs\project-vaults\registry.json` exists, it runs `project_vaults.py apply` and `mirror`.
+  the structural lint on the pages it touched, and reports both. After a dev-brain run that did not end in an error,
+  once its lock is released and while `jobs\project-vaults\registry.json` exists, it runs `project_vaults.py apply`
+  and `mirror`.
 - A source is `done` when a page under `wiki/sources/` written by its call names it in `sources`. Otherwise it
   stays `pending`, and after 3 calls it is `failed`. A usage or rate limit, an overload or a sign-in failure stops
   the run and leaves the files as they were (exit 75). To retry a failed file, delete its entry from `state.json`.
@@ -78,7 +79,7 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [
 - Task Scheduler (pythonw, hidden, 5 h time limit; neither runs `collect`):
   - `\llm-wiki\wiki-ingest`: second-brain, daily 03:00, `--limit 150`. 150 calls (about $50 of usage) leave room in
     the 5-hour usage window for the 06:57 morning brief.
-  - `\llm-wiki\wiki-ingest-dev`: dev-brain, daily 02:00, `--skip-oversize --limit 50`.
+  - `\llm-wiki\wiki-ingest-dev` (optional): dev-brain, daily 02:00, `--skip-oversize --limit 50`.
 - Each call is `claude.exe -p` with the vault as its working folder, `--safe-mode` (no hooks, plugins, CLAUDE.md or
   skills), `--restricted` (file tools confined to the vault), only Read, Write, Edit, Glob and Grep, `Read(./**)`,
   writes under `wiki/` only and refused for `wiki/schedules/`, the hub pages and `wiki/overview.md`,
@@ -238,6 +239,8 @@ stays central; no LLM call moves anything.
 python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\project_vaults.py plan | apply [--only ID] [--attic] | mirror | hook
 ```
 
+- `apply` and `mirror` run by themselves only after a dev-brain ingest run (section "The runner"). The task that starts
+  one, `\llm-wiki\wiki-ingest-dev`, is optional: without such a run, run them by hand, `apply` first.
 - `plan` prints counts (details in `jobs\project-vaults\plan-run.json`). `apply` moves worklogs and source summaries
   by their session's folder (registry `jobs\project-vaults\registry.json`), the project entity page and the digests
   with them, byte for byte, and leaves stubs: in the vault for central pages, in dev-brain for the moved pages and
@@ -245,11 +248,13 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\project_vaults.py plan | apply [
   registered vault that is gone (`vault_gone`: never made again by itself), a vault it cannot protect (nothing moves
   into it), a stem the vault already has. No vault is made under a folder a web server publishes: those are the
   paths listed in `jobs\project-vaults\served.json`. A run after a crash finishes the moves of the unfinished manifest.
-- `mirror` copies every vault into `jobs\project-vaults\mirror\<id>\` (changed files only); exit 1 when a vault or a
-  mirrored file is gone: check before anything else.
-- `hook` is the SessionStart hook in `~\.claude\settings.json`: a session started in a registered repository (a
-  subfolder, worktree or submodule too) gets one line of context naming its vault. It prints nothing elsewhere or on
-  any error, and always exits 0. To turn it off, delete its entry from `hooks.SessionStart`.
+- `mirror` copies every vault into `jobs\project-vaults\mirror\<id>\` (changed files only), so a copy is as old as the
+  last run; exit 1 when a vault or a mirrored file is gone: check before anything else.
+- `hook` is a command for Claude Code's SessionStart hook: a session started in a registered repository (a subfolder,
+  worktree or submodule too) gets one line of context naming its vault. It prints nothing elsewhere or on any error,
+  and always exits 0. Nothing here registers it: it works only while the owner's `~\.claude\settings.json` has this
+  entry in the list `hooks.SessionStart` (delete the entry to turn it off):
+  `{"hooks": [{"type": "command", "command": "python", "args": ["-s", "-B", "{{SKILLS_POSIX}}/llm-wiki-ingest/scripts/project_vaults.py", "hook"]}]}`
 - Do not edit the dev-brain stubs of moved pages, and do not ingest into a project vault.
 
 ## Hubs (second-brain only)

@@ -178,8 +178,8 @@ stats only: no lock, no file content, masked paths.
   is installed, not which shell runs your commands. So always run 0.1's `$PSVersionTable.PSVersion` and
   `$PSNativeCommandArgumentPassing` gates yourself, in your own shell. The rows below stay the definition of each
   gate; run a row's own command when doctor names a problem in it, or when the owner asks.
-- Its `wiki` block, there once `<DATA_PARENT>\second-brain` exists (not with `--app`), lists the owner's tasks of the wiki
-  layer (6.7, 13.10) with their last result and last run. One that is missing or whose last result is an error is an item under
+- Its `wiki` block, there once `<DATA_PARENT>\second-brain` exists (not with `--app`), lists the owner's tasks (6.7,
+  13.10) with their last result and last run. One that is missing or whose last result is an error is an item under
   `need attention`; `75` (stopped on a limit or a lock) and `has not run yet` are not. `wiki-ingest-dev` is listed only
   when it is registered.
 Gate for Phase 0: its `machine` lines show no problem, and `need attention` lists no `machine` item.
@@ -908,8 +908,9 @@ missing source, until someone cleans them up by hand. Run it only on the owner's
 `--prune --dry-run` that shows the count. When nothing should be exported any more (an include narrowed to nothing), the
 owner deletes the files by hand.
 
-**13.10 The owner's tasks.** Four tasks under `\llm-wiki\` run the wiki layer as the owner, only while the owner is signed
-in, with no elevation. `hub-sync` and `wiki-ingest` start a skill's script; `morning-brief` and
+**13.10 The owner's tasks.** Five tasks under `\llm-wiki\` run as the owner, only while the owner is signed in, with no
+elevation: `images` (daily, `manage.py images`), which 6.7 registers, and the four of the wiki layer, registered here.
+`hub-sync` and `wiki-ingest` start a skill's script; `morning-brief` and
 `schedule-refresh` start `<DATA_PARENT>\jobs\<task>\run.cmd`, the owner's file, which runs `morning_brief.py` or
 `schedule_refresh.py` of the installed skill (`<PY> -s -B <script>`), appends the output to `run.log` beside it and ends
 with the script's exit code (`set rc=%errorlevel%` right after it, `exit /b %rc%` last): without that a refusal shows as
@@ -938,5 +939,6 @@ foreach ($t in $tasks) {
 ```
 Gate: `Get-ScheduledTask -TaskPath '\llm-wiki\' -TaskName hub-sync,morning-brief,schedule-refresh,wiki-ingest` lists four
 tasks, and after its first time each has `LastTaskResult` 0 in `Get-ScheduledTaskInfo` (75 from `wiki-ingest`: another run held
-the lock, or a usage limit). The task `wiki-ingest-dev`, the ingest of dev-brain, is off by the owner's choice: do not
-register it.
+the lock, or a usage limit). The task `wiki-ingest-dev`, the ingest of dev-brain, is optional and off by the owner's
+choice: do not register it. Without it `project_vaults.py apply` and `mirror` run only by hand (the `llm-wiki-ingest` skill,
+"Project vaults").
