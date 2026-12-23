@@ -52,12 +52,10 @@ function mount(root, ctx) {
 
   const open = i => ctx.go("wiki", rows[i].dataset.key);
 
+  /** Until the answer is there the rows of the words before stay on the screen, but no key chooses one. */
   function wait() {
     waits = true;
     choose(-1);
-    rows = [];
-    list.replaceChildren();
-    count.textContent = "";
   }
 
   function ask() {
@@ -93,10 +91,10 @@ function mount(root, ctx) {
   });
   input.addEventListener("keydown", event => {
     if (event.isComposing) return;                      // Enter and the arrows belong to the Korean input first
-    if (event.key === "ArrowDown") choose(Math.min(chosen + 1, rows.length - 1));
-    else if (event.key === "ArrowUp") choose(Math.max(chosen - 1, 0));
+    if (event.key === "Enter" && waits) enter = true;
     else if (event.key === "Enter" && rows[chosen]) open(chosen);
-    else if (event.key === "Enter" && waits) enter = true;
+    else if (event.key === "ArrowDown") waits || choose(Math.min(chosen + 1, rows.length - 1));
+    else if (event.key === "ArrowUp") waits || choose(Math.max(chosen - 1, 0));
     else return;
     event.preventDefault();
   });
