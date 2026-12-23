@@ -119,7 +119,6 @@ class Status(unittest.TestCase):
         self.assertEqual(self.ask("/api/progress"), {"held": False, "ingest": {
             "statuses": {"done": 0, "pending": 0, "oversize": 0, "failed": 0},
             "parts": {"files": 0, "total": 0, "done": 0}, "runs": []}})
-        self.assertEqual(self.ask("/api/progress")["held"], False)
 
     def test_state_replaced_while_it_is_read(self):
         """The one moment of the runner's os.replace is waited out; and the file is opened again only when it changed,

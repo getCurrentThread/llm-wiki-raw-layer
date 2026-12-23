@@ -6,6 +6,7 @@ const STATUSES = {done: "완료", oversize: "나눠 처리 중", pending: "대�
 const OUTCOMES = {ok: "성공", error: "실패", stop: "한도나 로그인 때문에 멈춤"};
 const ENDS = {running: "실행 중", error: "오류로 끝남", killed: "중단됨", recovered: "중단됨 (마지막 호출은 되돌림)"};
 const EVERY = 10_000;                                   // ms between two looks at a run that goes
+const RUNS = 14;                                        // the server sends no more (status.RUNS)
 const [SLOT, BAR, HEIGHT, LEFT] = [22, 14, 84, 44];     // of a chart, in px
 
 function mount(root, ctx) {
@@ -116,7 +117,7 @@ function chart(runs, title, name, value, show) {
   });
   const text = (x, y, words, anchor) => svg("text", {x, y, "text-anchor": anchor}, words);
   return h("figure", null, h("figcaption", null, title),
-    svg("svg", {width: LEFT + 14 * SLOT + 4, height: HEIGHT + 28, role: "img", "aria-label": `${title}, 가장 큰 값 ${show(most)}`},
+    svg("svg", {width: LEFT + RUNS * SLOT + 4, height: HEIGHT + 28, role: "img", "aria-label": `${title}, 가장 큰 값 ${show(most)}`},
       svg("path", {class: "grid", d: `M${LEFT} 8.5H${right}`}), columns,
       svg("path", {class: "axis", d: `M${LEFT} ${HEIGHT + 8.5}H${right}`}),
       text(LEFT - 6, 12, show(top), "end"), text(LEFT - 6, HEIGHT + 12, "0", "end"),
