@@ -55,7 +55,8 @@ gives "File does not exist".
 ## 2. Search
 
 - `{{RUN}} search wiki "<A OR B>" --format lines` (`--vault`, `--type`): the pages of both vaults, best first, with
-  the file to Read. Join the key words with OR.
+  the file to Read. Join with OR the telling words of the question and 3 to 6 more that a page answering it would
+  hold: the term a specialist or a title uses, the English or Korean spelling, the short or full form.
 - When it fails, and in a project vault: Grep the `wiki` folder (`files_with_matches`, `-i`; the bare stem
   `송금`, not `송금을`) and `wiki/index.md` (`content`; never read it whole).
 - Relationship questions (who/what is connected to what): Grep for `[[<slug>` (links to a page) and read the page's

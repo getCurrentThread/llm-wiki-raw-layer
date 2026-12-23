@@ -3,8 +3,9 @@
 [--format json|lines] [--data DIR]
 
 Ranked search over the titles and bodies of the wiki vaults' pages, not the messages (`search all`). The index is built
-in memory for the call, so it is always the pages as they are now. Join the key words of a question with OR: the pages
-with the most and the rarest of them come first, and none is lost for one word it lacks.
+in memory for the call, so it is always the pages as they are now. Join the key words of a question, and the words its
+answer would use, with OR: the pages with the most and the rarest of them come first, and none is lost for one word it
+lacks.
 
 With several vaults their rows take turns by rank, each row naming its vault. It is one search: when a vault holds a
 page with every term, a vault that could only match some of them (relaxed) gives no rows.
