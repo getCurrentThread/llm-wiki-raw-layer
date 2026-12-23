@@ -422,6 +422,17 @@ class BatchTest(unittest.TestCase):
         self.assertEqual((rec["outcome"], rec["done"]), ("stop", 0))
         self.assertEqual(self.state["files"][rel]["status"], "pending")
 
+    def test_a_page_the_owner_renames_meanwhile_is_no_work_of_the_call(self):
+        rel, sources = self.batch[0], self.v.root / "wiki" / "sources"
+        (sources / "old.md").write_text(page(rel), encoding="utf-8")
+
+        def runner(*args):
+            (sources / "old.md").rename(sources / "new.md")
+            return self.fake("usage limit")(*args)
+        rec = self.go(runner)
+        self.assertEqual((rec["outcome"], rec["done"]), ("stop", 0))
+        self.assertEqual(self.state["files"][rel]["status"], "pending")
+
     def test_rewritten_index_is_restored(self):
         before = (self.v.root / "wiki" / "index.md").read_bytes()
         rec = self.go(self.fake(write=self.batch, index="# Index\n- [[new]]\n"))

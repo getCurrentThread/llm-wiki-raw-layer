@@ -426,10 +426,11 @@ def front(text):
 
 
 def named(vault, before=None):
-    """{path: {page file names}} for wiki/sources/. With the mtimes from before a call, count only its writes."""
+    """{path: {page file names}} for wiki/sources/. With the mtimes from before a call, count only its writes:
+    a page that was renamed meanwhile keeps its mtime."""
     out = collections.defaultdict(set)
     for p in (vault / "wiki" / "sources").glob("*.md"):
-        if before is None or p.stat().st_mtime_ns != before.get(p):
+        if before is None or p.stat().st_mtime_ns not in before:
             for s in page_sources(p.read_text(encoding="utf-8", errors="replace")):
                 out[s].add(p.name)
     return out
@@ -447,7 +448,7 @@ def run_batch(vault, state, batch, today, reject_dir, runner=call, part=None):
                 "page": e.get("page")}
     guarded, kept = guard_logs(vault), guard_pages(vault)
     # Even a page written or restored a moment ago is no work of this call.
-    before = {p: p.stat().st_mtime_ns for p in (vault / "wiki" / "sources").glob("*.md")}
+    before = {p.stat().st_mtime_ns for p in (vault / "wiki" / "sources").glob("*.md")}
     start = time.time()
     r = runner(vault, batch, today, info)
     result = outcome(r)
