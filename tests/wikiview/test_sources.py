@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""The raw sources: on generated files the days and their lines are those of a parser that reads line by line; on the toy
-vaults, the list, the days of a page and what is no source."""
+"""The raw sources: on generated files the days and their lines are those of a parser that reads line by line; on the
+toy vaults, the list, the days of a page and what is no source."""
 import os
 import re
 import tempfile
@@ -75,7 +75,7 @@ class Generated(unittest.TestCase):
 
 class Toy(Case):
     def test_the_list(self):
-        """The vault's own sources and the one of dev-brain a page cites; files an ingest does not take are not there."""
+        """The vault's own sources and the one of dev-brain a page cites; files an ingest does not take are left out."""
         site = self.site()
         for name in (".obsidian/x.md", "manual/.x.md.1.tmp", "manual/표.xlsx", "혼자.txt"):
             fixtures.write(site.data / "second-brain/raw/sources" / name, "x")
@@ -109,7 +109,7 @@ class Toy(Case):
         ask = {"vault": "second-brain", "name": fixtures.CHAT, "day": "2026-10-12"}
         first = get(site, "/api/source", **ask)[1]
         rest = get(site, "/api/source", **ask, **{"from": str(first["next"])})[1]
-        self.assertEqual((len(first["lines"]), first["next"], len(rest["lines"]), rest["next"]), (2000, 2000, 500, None))
+        self.assertEqual([(len(a["lines"]), a["next"]) for a in (first, rest)], [(2000, 2000), (500, None)])
         self.assertIn(" 0번째 말", first["lines"][0])
         self.assertIn(" 2000번째 말", rest["lines"][0])
         self.assertEqual(get(site, "/api/source", **ask, **{"from": "9999"})[1]["lines"], [])
@@ -124,7 +124,8 @@ class Toy(Case):
         self.assertIn({"key": "concepts/발표-준비", "title": "발표 준비", "type": "concept"}, answer["pages"])
         self.assertEqual(len(answer["pages"]), 5)
         answer = get(site, "/api/source", vault="second-brain", name=fixtures.GUIDE)[1]
-        self.assertEqual((answer["days"], answer["day"], answer["lines"][0]), ([{"day": "", "lines": 7}], "", "# 모임방 이용 안내"))
+        self.assertEqual((answer["days"], answer["day"], answer["lines"][0]),
+                         ([{"day": "", "lines": 7}], "", "# 모임방 이용 안내"))
 
     def test_what_is_no_source(self):
         """A name is a file the walk found, not a path: whatever else it says, from a client or from a page."""
@@ -132,7 +133,7 @@ class Toy(Case):
         outside = ("../../schema.md", "../../../dev-brain/schema.md", str(site.data / "second-brain/schema.md"),
                    "manual/../" + fixtures.GUIDE, fixtures.GUIDE.replace("/", "\\"), "manual", "", ".", "없는.md")
         for name in outside:
-            self.assertEqual(get(site, "/api/source", vault="second-brain", name=name), (404, {"error": "source"}), name)
+            self.assertEqual(get(site, "/api/source", vault="second-brain", name=name), (404, {"error": "source"}))
         self.assertEqual(get(site, "/api/source", vault="second-brain", name=fixtures.NOTICE, day="2026-12-31"),
                          (404, {"error": "day"}))
         fixtures.write(site.data / "second-brain/schema.md", "## 2026-11-02\n")
@@ -148,7 +149,8 @@ class Toy(Case):
                          {"2026-11-03": [fixtures.NOTICE], "2026-11-05": [fixtures.NOTICE]})
         self.assertEqual(sources.days(site, v, v.pages["sources/도구-대화"]), {"2026-11-10": [fixtures.SESSION]})
         self.assertEqual(sources.days(site, v, v.pages["entities/모임방"]), {})
-        both = v.pages["entities/달빛-독서회"]._replace(sources=(fixtures.CHAT, fixtures.NOTICE), text="2026-11-02 2026-10-12")
+        both = v.pages["entities/달빛-독서회"]._replace(sources=(fixtures.CHAT, fixtures.NOTICE),
+                                                   text="2026-11-02 2026-10-12")
         self.assertEqual(sources.days(site, v, both), {"2026-10-12": [fixtures.CHAT], "2026-11-02": [fixtures.NOTICE]})
 
     def test_a_file_that_changes(self):

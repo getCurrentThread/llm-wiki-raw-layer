@@ -22,7 +22,7 @@ from ingest_runner import TEXT
 from .vault import source_roots
 
 LINES = 2000        # at most, in one answer
-SPEND = 1.0         # seconds one answer of /api/sources may read files for: the first read of 1,446 took 18 s
+SPEND = 0.5         # seconds one answer of /api/sources may read files for: the first read of 1,446 took 18 s
 WALK_AGE = 5.0      # seconds a walk of a folder is good for (0.06 s each); /api/sources always walks
 DATE = re.compile(r"\d{4}-\d\d-\d\d")
 FRONT = re.compile(rb"---\r?\n.*?\n---[^\n]*\n?", re.S)
@@ -44,8 +44,8 @@ def _names(vault, age=WALK_AGE):
     (ingest_runner.scan)."""
     found = {}
     for root in reversed(source_roots(vault)):
-        when, names = _walks.get(root, (None, {}))
-        if when is None or time.monotonic() - when >= age:
+        when, names = _walks.get(root, (float("-inf"), {}))
+        if time.monotonic() - when >= age:
             names = {}
             for folder, folders, files in os.walk(root):
                 folders[:] = [name for name in folders if not name.startswith(".")]
