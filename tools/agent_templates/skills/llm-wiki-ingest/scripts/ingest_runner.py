@@ -23,9 +23,11 @@ window: the scheduled task runs it with pythonw.
 
 The way back: a run commits the vault to a history outside it before its calls (also when it has none), after each call
 and after hub_sync (commit_vault). A call that damages a page or drops a line of index.md or log.md gets the old file
-back and counts as failed (restore_pages, restore_logs); what it wrote is kept in <state>\rejected\<time>\.
+back and counts as failed (restore_pages, restore_logs); what it wrote is kept in <state>\rejected\<time>\. A call
+that was killed with its run is checked the same way at the next one (recover), against the history's last commit:
+<state>\call.json says that a call is under way.
 
-After a run of dev-brain (not --dry-run, not busy) while jobs\project-vaults\registry.json exists: project_vaults.py
+After a run of dev-brain (not --dry-run, not busy, not ended in an error) while jobs\project-vaults\registry.json exists: project_vaults.py
 apply, then mirror (plan D: pages move to the project vaults), once the lock is released; the result goes to run.log.
 
 Exit codes: 0 done (failures are recorded in state.json) | 75 another run holds the lock, or the run stopped on a
@@ -67,6 +69,7 @@ OVERSIZE = 60_000        # a call takes at most this much of one file (60k chara
 MAX_ATTEMPTS = 3
 CALL_TIMEOUT = 1800
 GIT_TIMEOUT = 300
+CALL = "call.json"       # in the state folder from before a call until its commit: the call's batch and part (recover)
 DENIED = ("schedules/**", "synthesis/*-허브.md", "overview.md")   # under wiki/: no call writes these
 LOGS = ("index.md", "log.md")
 KEEP_BODY = 0.8          # a call that leaves less of a page's body has damaged the page
@@ -120,11 +123,24 @@ def load_state(state_dir):
     return s
 
 
-def save_state(state_dir, state):
-    p = state_dir / "state.json"
+def write(p, data):
+    """Write the bytes `data` to p in one step: a kill leaves the old file or the new one, never a part of it. Windows
+    refuses that step while another program has p open (the viewer reads a page): when p is still open after a second,
+    it is written in place."""
     tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, p)
+    tmp.write_bytes(data)
+    for _ in range(10):
+        try:
+            os.replace(tmp, p)
+            return
+        except PermissionError:
+            time.sleep(0.1)
+    tmp.unlink()
+    p.write_bytes(data)
+
+
+def save_state(state_dir, state):
+    write(state_dir / "state.json", json.dumps(state, ensure_ascii=False, indent=1).encode("utf-8"))
 
 
 def split(text, cap):
@@ -265,16 +281,15 @@ def outcome(r):
 
 # ---------- what a call may not do to the wiki ----------
 
-def commit_vault(vault, state_dir, message):
-    """Commit wiki/, schema.md and purpose.md, when one changed, to the vault's local history, vault-history\\<vault
-    name>.git beside the state folder: a .git in the vault or the data folder would make a work tree, and capture
-    refuses a data root in one. A vault with its own .git (a project vault) is skipped. Raises when git fails. The
-    caller holds the ingest lock, so an old git lock file has no owner and is removed.
-    The owner's git config does not apply (no hook, signing or line-ending change), and git packs the history inside a
-    commit (gc.autoDetach), never beside a call."""
+def history(vault, state_dir):
+    """(folder, git) of the vault's local history, vault-history\\<vault name>.git beside the state folder: a .git in
+    the vault or the data folder would make a work tree, and capture refuses a data root in one. None for a vault with
+    its own .git (a project vault). git(*args) returns the output and raises when git fails. The owner's git config does
+    not apply (no hook, signing or line-ending change), and git packs the history inside a commit (gc.autoDetach), never
+    beside a call."""
     vault = vault.resolve()
     if (vault / ".git").exists():
-        return
+        return None
     git_dir = state_dir.resolve().parent / "vault-history" / f"{vault.name}.git"
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
@@ -287,7 +302,15 @@ def commit_vault(vault, state_dir, message):
         if p.returncode:
             raise RuntimeError(f"vault history: git {args[0]}: {p.stderr.decode('utf-8', errors='replace')[-500:]}")
         return p.stdout
+    return git_dir, git
 
+
+def commit_vault(vault, state_dir, message):
+    """Commit wiki/, schema.md and purpose.md, when one changed, to the vault's history (history; without one, nothing).
+    Raises when git fails. The caller holds the ingest lock, so an old git lock file has no owner and is removed."""
+    if not (h := history(vault, state_dir)):
+        return
+    git_dir, git = h
     if not (git_dir / "HEAD").exists():
         git_dir.parent.mkdir(parents=True, exist_ok=True)
         git("init", "--quiet", "--template=")
@@ -310,7 +333,7 @@ def put_back(vault, p, old, reject_dir):
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(p.read_bytes())
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_bytes(old)
+    write(p, old)
 
 
 def guard_logs(vault):
@@ -330,12 +353,16 @@ def restore_logs(vault, guarded, reject_dir):
     return [p.name for p in damaged]
 
 
+def is_guarded(vault, p):
+    """True for a page restore_pages may put back: not index.md and log.md (guard_logs) or the DENIED ones, which other
+    jobs write during a call: a restore could undo their edits."""
+    rel = p.relative_to(vault / "wiki")
+    return rel.full_match("**/*.md") and not any(rel.full_match(x) for x in DENIED + LOGS)
+
+
 def guard_pages(vault):
-    """The bytes of every page but index.md and log.md (guard_logs) and the DENIED ones, which other jobs write during a
-    call: a restore could undo their edits."""
-    w = vault / "wiki"
-    return {p: p.read_bytes() for p in w.rglob("*.md")
-            if not any(p.relative_to(w).full_match(x) for x in DENIED + LOGS)}
+    """The bytes of every guarded page (is_guarded)."""
+    return {p: p.read_bytes() for p in (vault / "wiki").rglob("*.md") if is_guarded(vault, p)}
 
 
 def damaged_page(old, new, again=()):
@@ -367,17 +394,42 @@ def restore_pages(vault, kept, reject_dir, again=()):
     return out
 
 
+def recover(vault, state_dir):
+    """Check what a killed call left in the wiki as run_batch checks a call that ended; returns the number of files put
+    back. The caller holds the ingest lock and commits.
+    CALL exists from before a call until its commit, so HEAD of the history holds the text before that call (or, killed
+    after the commit, the text after it, already checked). The files that differ from HEAD go through restore_logs and
+    restore_pages, so what restore_pages does not cover holds for every change since the kill. CALL is removed last: a
+    recovery that is killed too is done again.
+    Without CALL or a history nothing happens. CALL then stays: it may be about another vault (a digest run in a project
+    vault passes dev-brain's state folder)."""
+    mark = state_dir / CALL
+    if not mark.exists() or not (h := history(vault, state_dir)) or not (h[0] / "HEAD").exists():
+        return 0
+    git, w, killed = h[1], vault / "wiki", json.loads(mark.read_text(encoding="utf-8"))
+    names = git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=MD", "HEAD", "--", "wiki").decode("utf-8")
+    old = {vault / n: git("cat-file", "blob", f"HEAD:{n}") for n in names.split("\0")[:-1]}
+    reject_dir = state_dir / "rejected" / time.strftime("%Y%m%d-%H%M%S")
+    logs = restore_logs(vault, {w / n: old[w / n] for n in LOGS if w / n in old}, reject_dir)
+    pages_back = restore_pages(vault, {p: b for p, b in old.items() if is_guarded(vault, p)}, reject_dir,
+                               () if killed["part"] else killed["batch"])
+    log(state_dir, {"time": datetime.datetime.now().isoformat(timespec="seconds"), "kind": "recover", "restored": logs,
+                    "restored_pages": len(pages_back)})
+    mark.unlink()
+    return len(logs) + len(pages_back)
+
+
 def front(text):
     """Frontmatter scalars by line (a title YAML cannot parse still yields the other fields)."""
     m = FM.match(text)
     return {k: v.strip().strip("\"'") for k, v in re.findall(r"^(\w+):[ \t]*(.*?)\r?$", m[1], re.M)} if m else {}
 
 
-def named(vault, since):
-    """{path: {page file names}}: the paths named in `sources` by the pages under wiki/sources/ written since `since`."""
+def named(vault, before=None):
+    """{path: {page file names}} for wiki/sources/. With the mtimes from before a call, count only its writes."""
     out = collections.defaultdict(set)
     for p in (vault / "wiki" / "sources").glob("*.md"):
-        if p.stat().st_mtime >= since:
+        if before is None or p.stat().st_mtime_ns != before.get(p):
             for s in page_sources(p.read_text(encoding="utf-8", errors="replace")):
                 out[s].add(p.name)
     return out
@@ -394,7 +446,9 @@ def run_batch(vault, state, batch, today, reject_dir, runner=call, part=None):
         info = {"i": part + 1, "n": e["parts_total"], "a": e["ranges"][part][0], "b": e["ranges"][part][1],
                 "page": e.get("page")}
     guarded, kept = guard_logs(vault), guard_pages(vault)
-    start = time.time() - 1
+    # Even a page written or restored a moment ago is no work of this call.
+    before = {p: p.stat().st_mtime_ns for p in (vault / "wiki" / "sources").glob("*.md")}
+    start = time.time()
     r = runner(vault, batch, today, info)
     result = outcome(r)
     reject_dir /= time.strftime("%Y%m%d-%H%M%S")
@@ -403,7 +457,7 @@ def run_batch(vault, state, batch, today, reject_dir, runner=call, part=None):
     blamed = set(batch) if logs or any(s.isdisjoint(batch) for s in pages_back) else set().union(*pages_back)
     if (logs or pages_back) and result == "ok":
         result = "error"
-    found = named(vault, start)
+    found = named(vault, before)
     now = datetime.datetime.now().isoformat(timespec="seconds")
     done, failed = [], []
     for rel in batch:
@@ -487,7 +541,7 @@ def done_without_page(vault, done):
     if vault.resolve() == DEV.resolve() and REGISTRY.exists():
         targets = json.loads(REGISTRY.read_text(encoding="utf-8")).get("targets", {}).values()
         vaults += [*(pathlib.Path(t["folder"]) / ".dev-brain" for t in targets), *ATTIC.glob("dev-brain-*")]
-    return len(set(done).difference(*(named(v, 0) for v in vaults)))
+    return len(set(done).difference(*(named(v) for v in vaults)))
 
 
 def touched_lint(vault, since):
@@ -526,6 +580,8 @@ def jobs(state, batches, oversize):
 
 
 def run(vault, state_dir, apps, limit, max_chars, dry, runner=call, skip_oversize=False):
+    if not dry:
+        recover(vault, state_dir)    # before the counts, and before the commit, which would keep a killed call's damage
     state = load_state(state_dir)
     cands, held_ = scan(vault, state, apps, max_chars)
     batches = plan(cands)
@@ -545,12 +601,14 @@ def run(vault, state_dir, apps, limit, max_chars, dry, runner=call, skip_oversiz
     save_state(state_dir, state)  # new, changed and oversize files recorded before any call
     start, today, rc, records = time.time() - 1, datetime.date.today().isoformat(), 0, []
     for batch, part in itertools.islice(jobs(state, batches, oversize), limit):
+        write(state_dir / CALL, json.dumps({"batch": batch, "part": part}).encode("utf-8"))
         rec = run_batch(vault, state, batch, today, state_dir / "rejected", runner, part)
         save_state(state_dir, state)
         log(state_dir, rec)
         records.append(rec)
         # a later call may drop a little of what this one wrote (KEEP_BODY); a failed commit ends the run
         commit_vault(vault, state_dir, f"after ingest call {len(records)}")
+        (state_dir / CALL).unlink()
         if rec["outcome"] == "stop":
             rc = 75
             break

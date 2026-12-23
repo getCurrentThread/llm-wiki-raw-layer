@@ -164,7 +164,7 @@ class TestCapture(Case):
         self.assertEqual(self.run_capture(), 75)
         self.assertEqual((self.doc()["status"], self.doc()["notes"], self.mans()[-1]["segments"]),
                          ("error", {"read_error": 1}, []))
-        self.assertNotIn("origin error", self.out)
+        self.assertRegex(self.out, r"(?m)^origin error cc_archive \w+ at \w+\.py:\d+$")
 
     def test_a_bad_container_is_75_and_the_rest_commits(self):
         self.write({**S, "s3": [[row("u9", "new")]]})

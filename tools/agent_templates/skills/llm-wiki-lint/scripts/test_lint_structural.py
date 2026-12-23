@@ -1,7 +1,10 @@
 import json
+import os
 import pathlib
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -66,6 +69,29 @@ class LintStructuralTest(unittest.TestCase):
         self.assertEqual([(f["page"], f["severity"]) for f in self.by_type(lint(self.root))["bad-frontmatter"]],
                          [("concepts/alpha", "warning"), ("concepts/beta", "warning"), ("entities/lonely", "warning")])
 
+    def test_frontmatter_values(self):
+        """each shape a value has in the vaults, and what the reader makes of it; page_sources is its list reader."""
+        text = ("---\r\ntype: concept  # a note\r\ntitle: \"회의 \\\"정리\\\": 10월\"\r\ntags: [a, 'b, c', \"d\", it's]\r\n"
+                "related:\r\n  - x\r\n- 'y''z'\r\nsources: [\"a/1, 2.md\", b/3.md]\r\n"
+                "sources: [\"later.md\"]\r\nempty: []\r\n"
+                "note: >\r\n  two\r\n  lines\r\nwin: \"C:\\Sub\"\r\nhalf: \"\\ud83d\"\r\n---\r\ntitle: body\r\n")
+        self.assertEqual(L.frontmatter(text), {
+            "type": "concept", "title": '회의 "정리": 10월', "tags": ["a", "b, c", "d", "it's"], "related": ["x", "y'z"],
+            "sources": ["a/1, 2.md", "b/3.md"], "empty": [], "note": "two lines", "win": "C:\\Sub", "half": "\\ud83d"})
+        self.assertEqual(L.page_sources(text), ["a/1, 2.md", "b/3.md"])
+        self.assertEqual([L.page_sources(f"---\nsources:{v}\n---\n") for v in ("", " a.md", "\n- \"a, b.md\"")],
+                         [[], ["a.md"], ["a, b.md"]])
+        self.assertEqual((L.frontmatter("no block"), L.page_sources("")), ({}, []))
+
+    def test_frontmatter_comments(self):
+        """a comment is no part of a value; a # in quotes, inside a word or in a block text is."""
+        text = ("---\ntype: concept\ntitle: one\n  # why\nsources: [\"[a] # b, 1.md\", c#.md] # it's \"d\", e\n"
+                "tags:\n  # why\n  - x # y\n  # z\n  - z\nrelated: [[[x]], [[y|z]]] # a, b\nnote: |  # c\n  # 1\n  two\n---\n")
+        self.assertIsNone(L.frontmatter_error(text))
+        self.assertEqual(L.frontmatter(text), {
+            "type": "concept", "title": "one", "sources": ["[a] # b, 1.md", "c#.md"], "tags": ["x", "z"],
+            "related": ["x", "y|z"], "note": "# 1 two"})
+
     def sources(self, vault):
         write(vault, "sources/s.md", '---\ntype: source\ntitle: x\nsources: ["a/here.md", "a/moved, 1.md", "a/gone.md", '
                                      '"wiki/concepts/beta.md", "beta"]\n---\n')
@@ -86,6 +112,26 @@ class LintStructuralTest(unittest.TestCase):
         with mock.patch.object(L, "DATA", self.root):         # a project vault: its sources are all in dev-brain
             self.assertNotIn(moved, self.sources(self.root / "repo" / ".dev-brain"))
 
+    def test_a_source_is_looked_for_in_its_folder_only(self):
+        """Windows signs in to the server of a \\\\server\\share it is asked about, and a page can name any."""
+        vault, asked, real = self.root / "second-brain", [], pathlib.Path.is_file
+        for p in (self.root / "outside.md", vault / "raw/sources/a.md"):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x", encoding="utf-8")
+        names = ["//host.invalid/share/a.md", "\\\\host.invalid\\share\\a.md", str(self.root / "outside.md"),
+                 "../../../outside.md", "a.md"]
+        write(vault, "sources/s.md", f"---\ntype: source\ntitle: s\nsources: {json.dumps(names)}\n---\n")
+        with mock.patch.object(pathlib.Path, "is_file", lambda p: (asked.append(p), real(p))[1]):
+            found = self.by_type(lint(vault))["missing-source"]
+        self.assertEqual([f["detail"] for f in found], [f"source {name} not found" for name in names[:4]])
+        self.assertEqual({p for p in asked if p.suffix == ".md"} - {vault / "raw/sources/a.md"}, set())
+
+    def test_many_open_brackets_take_no_time(self):
+        for piece in ("[[", "[[a", "[[a#", "[[a|"):
+            start = time.perf_counter()
+            L.LINK.findall(piece * 20000)
+            self.assertLess(time.perf_counter() - start, 1, piece)
+
     def test_index_lines(self):
         write(self.root, "index.md", "# Index\n\n## Concepts\n- [[concepts/alpha|A]] — see [[entities/lonely]]\n"
                                      "- [[entities/beta|B]] — wrong folder\n- [[nowhere]]\n\n## Entities\n"
@@ -95,6 +141,13 @@ class LintStructuralTest(unittest.TestCase):
                          [("concepts/alpha", "info", "2 lines of index.md list it: Concepts, Entities")])
         self.assertEqual([(f["page"], f["severity"], f["suggestedTarget"]) for f in found["index-path"]],
                          [("concepts/beta", "warning", "concepts/beta")])
+
+    def test_json_through_a_pipe(self):
+        """A pipe on Korean Windows takes cp949, which has no \u203a."""
+        write(self.root, "concepts/a.md", "[[gone \u203a page]]")
+        out = subprocess.run([sys.executable, "-s", "-B", L.__file__, "--project", str(self.root), "--json"],
+                             env={**os.environ, "PYTHONIOENCODING": "cp949"}, stdout=subprocess.PIPE, check=True).stdout
+        self.assertTrue(any("\u203a" in f["detail"] for f in json.loads(out)["findings"]))
 
 
 if __name__ == "__main__":

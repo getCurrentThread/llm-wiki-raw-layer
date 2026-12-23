@@ -21,13 +21,14 @@ HEADER = "python -s -B manage.py <command> [<app>] ...   (the project's single e
 class Command(NamedTuple):
     """run(app, argv) -> exit code; when `app` is given it is selected. help: one line for `manage.py help`; args:
     the synopsis after the command and its <app>. app: None -- the command takes no app (or parses its own);
-    "required" -- `manage.py <name> <app> ...`. config: --config defaults to the app's. every(argv): `<name> all`."""
+    "required" -- `manage.py <name> <app> ...`. config: --config defaults to the app's. every: {word: (fn(argv), what it
+    covers)}, the words that stand in the place of an app; the help of `all` is the command's."""
     run: Callable
     help: str
     args: str = ""
     app: str = None
     config: bool = False
-    every: Callable = None
+    every: dict = {}
 
 
 def has_option(argv, option):
@@ -75,7 +76,16 @@ def search(app, argv):
 
 def search_all(argv):
     from .commands import search  # noqa: PLC0415
+    if "-h" in argv or "--help" in argv:        # first: a reader may cut the page short
+        print("search wiki: ranked search over the pages of the wiki vaults, not the messages:\n"
+              "search wiki QUERY [--vault second-brain|dev-brain] [--type T] [--limit N] [--format lines]; the same\n"
+              "query language, and of the options below --literal too (search wiki --help).\n", flush=True)
     return search.search_all(registry.discover(), argv)
+
+
+def search_wiki(argv):
+    from .commands import wiki  # noqa: PLC0415
+    return wiki.search_wiki(argv)
 
 
 def setup(app, argv):
@@ -86,6 +96,11 @@ def setup(app, argv):
 def test(app, argv):
     from .commands import test  # noqa: PLC0415
     return test.main(argv)
+
+
+def view(app, argv):
+    from .commands import wiki  # noqa: PLC0415
+    return wiki.view(argv)
 
 
 COMMANDS = {
@@ -104,15 +119,18 @@ COMMANDS = {
     "schedule": Command(schedule, "the apps' scheduled tasks (capture as SYSTEM, through schtasks.exe): install | "
                         "status | run | remove", "install [<app>] [--config CFG] [--python EXE] [--dry-run] | status "
                         "[<app>] [--config CFG] | run <app> | remove <app>"),
-    "search": Command(search, "search the app's index, or every app's with `search all` (every app's options: the "
-                      "page below, also manage.py search --help)", "[QUERY] [options] [--config CFG]", "required", True,
-                      search_all),
+    "search": Command(search, "search the app's index, every app's with `search all`, or the wiki's pages with "
+                      "`search wiki` (every app's options: the page below, also manage.py search --help)",
+                      "[QUERY] [options] [--config CFG]", "required", True,
+                      {"all": (search_all, "every app"), "wiki": (search_wiki, "the wiki vaults")}),
     "setup": Command(setup, "make the machine ready for the app's capture: data parent (ACL, Search exclusion), data "
                      "root, config.json, and the app's own defaults and provisioning (--provision reruns only the "
                      "provisioning)", "[--from CFG|-] [--force] [--provision] [--scan] [--root HEXFILE] "
                      "[--restart-client]", "required"),
     "test": Command(test, "run the core's tests and each app's in parallel, a process per app and per core test file (an "
                     "app's tests select that app)", "[core|<app> ...] [-k PATTERN] [-v] [-f]"),
+    "view": Command(view, "read and edit the wiki vaults in the browser, served on 127.0.0.1 only, until Ctrl+C",
+                    "[--port N] [--no-open] [--data DIR]"),
 }
 
 
@@ -140,9 +158,9 @@ def _pages(names):
     """After a help text: the whole help page of each of these commands that takes `all` (search: every app's
     options), so the first help asked for says it all."""
     for name in names:
-        if COMMANDS[name].every is not None:
+        if COMMANDS[name].every:
             print(flush=True)
-            COMMANDS[name].every(["--help"])
+            COMMANDS[name].every["all"][0](["--help"])
 
 
 def main(argv=None):
@@ -168,15 +186,16 @@ def main(argv=None):
     if cmd.app:
         if rest and rest[0] in apps:
             app, rest = rest[0], rest[1:]
-        elif rest and rest[0] == "all" and cmd.every is not None:
-            return cmd.every(rest[1:])
+        elif rest and rest[0] in cmd.every:
+            return cmd.every[rest[0]][0](rest[1:])
         elif len(apps) == 1:
             app = apps[0]
         else:
-            if cmd.every is not None and ("-h" in rest or "--help" in rest):    # `search --help`: what every app takes
-                return cmd.every(rest)
-            return _err(f"{name}: name the app: manage.py {name} <app> ...  (apps: {', '.join(apps) or 'none'}"
-                        f"{'; all: every app' if cmd.every is not None else ''})", argv=rest)
+            if cmd.every and ("-h" in rest or "--help" in rest):    # `search --help`: what every app takes
+                return cmd.every["all"][0](rest)
+            words = "".join(f"; {word}: {covers}" for word, (_run, covers) in cmd.every.items())
+            return _err(f"{name}: name the app: manage.py {name} <app> ...  (apps: {', '.join(apps) or 'none'}{words})",
+                        argv=rest)
     if app is not None:
         try:
             registry.select(app)

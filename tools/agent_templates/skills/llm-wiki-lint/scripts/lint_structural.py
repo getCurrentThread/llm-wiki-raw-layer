@@ -12,7 +12,6 @@ import argparse
 import collections
 import contextlib
 import difflib
-import itertools
 import json
 import pathlib
 import re
@@ -20,11 +19,13 @@ import sys
 
 DATA = pathlib.Path.home() / "llm-wiki-data"
 DEFAULT_PROJECT = str(DATA / "second-brain")
-LINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
+LINK = re.compile(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|(?:(?!\[\[)[^\]])*)?\]\]")     # [[ ends it: else many take minutes
 CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 AGGREGATE = {"index", "log", "overview"}
 FM = re.compile(r"^---\r?\n(.*?)\r?\n---", re.S)
 QUOTED = re.compile(r'"(?:[^"\\]|\\(?:[0abtnvfre "/\\N_LP]|x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}))*"|\'(?:[^\']|\'\')*\'')
+STRING = r'"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\''            # a quoted value, whatever it escapes
+ITEM = re.compile(STRING + r'|#.*|[^\s,\[\]"\'][^,\]]*')     # of an inline list, or the comment that ends the line
 RECENT = "Recently Updated"     # the section of index.md the former desktop app wrote: it repeats the others' lines
 
 
@@ -38,28 +39,42 @@ def base(key):
     return key.rsplit("/", 1)[-1]
 
 
-def _unquote(x):
-    if x.startswith('"'):
-        with contextlib.suppress(ValueError):
-            return json.loads(x)
-    return x.strip("\"'")
+def _plain(v):
+    """The text of a one-line YAML value: unquoted, or without the comment after it."""
+    if not (m := re.match(STRING, v)):
+        return re.sub(r"(^|\s)#.*", "", v).strip()
+    with contextlib.suppress(ValueError):       # single quotes, an escape JSON lacks, half of a surrogate pair
+        return json.loads(m[0]).encode("utf-8").decode("utf-8")
+    return m[0][1:-1].replace("''", "'")
+
+
+def frontmatter(text):
+    """The frontmatter of a page, {key: its text, or its list of texts}, in the shape the vaults write: a one-line
+    value, an inline list, a block list, a block text (joined to one line). A line YAML cannot read (frontmatter_error)
+    spoils its own key only; of a repeated key the first counts."""
+    m, out, key, block = FM.match(text), {}, None, None
+    for line in m[1].splitlines() if m else ():
+        if new := re.match(r"([\w-]+):\s*(.*)$", line):
+            key, block = new[1] if new[1] not in out else None, re.match(r"[|>][-+\d]*(\s+#.*)?$", new[2])
+            if key:
+                v = "" if block else new[2]
+                out[key] = [_plain(x) for x in ITEM.findall(v) if x[0] != "#"] if v.startswith("[") else _plain(v)
+        elif not block and line.lstrip().startswith("#"):
+            continue
+        elif key and (item := re.match(r"\s*- +(.*)$", line)):
+            out[key] = [*as_list(out[key]), _plain(item[1])]
+        elif key and line[:1] == " " and isinstance(out[key], str):
+            out[key] = f"{out[key]} {line.strip()}".strip()
+    return out
+
+
+def as_list(value):
+    """A frontmatter value as a list: `tags: stub` is a list of one, an absent or empty one none."""
+    return value if isinstance(value, list) else [value] if value else []
 
 
 def page_sources(text):
-    """The frontmatter `sources` of a page: an inline list of quoted paths (paths hold commas) or a block list."""
-    m = FM.match(text)
-    lines = m.group(1).splitlines() if m else []
-    for i, line in enumerate(lines):
-        if not line.startswith("sources:"):
-            continue
-        v = line[len("sources:"):].strip()
-        if v.startswith("["):
-            with contextlib.suppress(ValueError):
-                return [str(x) for x in json.loads(v)]
-            return [a or b for a, b in re.findall(r'"([^"]*)"|\'([^\']*)\'', v)]
-        return [_unquote(x.strip()[2:].strip()) for x in itertools.takewhile(
-            lambda x: x.strip().startswith("- "), lines[i + 1:])]
-    return []
+    return as_list(frontmatter(text).get("sources"))
 
 
 def bad_value(v, flow=False):
@@ -163,7 +178,9 @@ def lint(project):
         if why:
             findings.append({"type": "bad-frontmatter", "severity": "warning", "page": key, "detail": why})
         for s in () if why else page_sources(raw):      # a line YAML cannot read gives cut-off names
-            if not (any((r / s).is_file() for r in roots) or norm(s) in resolve):
+            rel = pathlib.PurePath(s)       # looked for below the roots only: Windows would sign in to a \\server\share
+            inside = not (rel.anchor or ".." in rel.parts)
+            if not (inside and any((r / rel).is_file() for r in roots) or norm(s) in resolve):
                 findings.append({"type": "missing-source", "severity": "info", "page": key,
                                  "detail": f"source {s} not found"})
 
@@ -196,6 +213,8 @@ def lint(project):
 
 
 def main():
+    if sys.stdout and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--project", default=DEFAULT_PROJECT)
     ap.add_argument("--json", action="store_true")

@@ -447,15 +447,17 @@ def _definition(task):
     return out, None
 
 
+def run_infos(name):
+    """{task path, casefolded: its run info} of the task `name`, or of every task this prompt may read in the folder
+    `name` (it ends with a backslash); {} when schtasks finds none."""
+    rc, out, _err = schtasks("/Query", "/TN", name, "/FO", "CSV", "/V", "/NH")
+    found = [m for m in (_CSV_HEAD.match(ln.strip()) for ln in out.splitlines()) if m] if rc == 0 else []
+    return {m.group(2).casefold(): {"next_run": m.group(3), "state": m.group(4), "last_run": m.group(6),
+                                    "last_result": m.group(7)} for m in found}
+
+
 def _run_info(task):
-    rc, out, _err = schtasks("/Query", "/TN", task, "/FO", "CSV", "/V", "/NH")
-    if rc != 0:
-        return None
-    for ln in out.splitlines():
-        m = _CSV_HEAD.match(ln.strip())
-        if m and m.group(2).casefold() == task.casefold():
-            return {"next_run": m.group(3), "state": m.group(4), "last_run": m.group(6), "last_result": m.group(7)}
-    return None
+    return run_infos(task).get(task.casefold())
 
 
 def result_text(raw):

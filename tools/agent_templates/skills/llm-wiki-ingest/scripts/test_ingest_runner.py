@@ -10,7 +10,6 @@ import random
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from unittest import mock
 
@@ -20,6 +19,10 @@ import ingest_runner as R  # noqa: E402
 
 def page(rel):
     return f'---\ntype: source\ntitle: "x"\nsources: {json.dumps([rel], ensure_ascii=False)}\n---\nbody\n'
+
+
+class Killed(BaseException):
+    """The process ends here: nothing in the runner catches it."""
 
 
 def doc(days, per_day, line="- 10:00 abcdefghi"):
@@ -147,8 +150,6 @@ class Fake:
 
     def __call__(self, vault, batch, today, part=None):
         src = vault / "wiki" / "sources"
-        for p in src.glob("*.md"):
-            os.utime(p, (time.time() - 100,) * 2)       # the earlier calls were long ago
         key = (batch[0], part["i"]) if part else None
         self.calls.append(("part", batch[0], part["i"], part["n"]) if part else ("batch", list(batch)))
         self.parts.append(part)
@@ -411,6 +412,16 @@ class BatchTest(unittest.TestCase):
         self.assertEqual(self.state["files"][self.batch[1]], {"sha256": "x", "status": "pending", "attempts": 1,
                                                              "at": rec["time"]})
 
+    def test_a_recent_page_is_no_work_of_a_stopped_call(self):
+        """The previous call can be less than a second ago, even if it ended by being killed."""
+        rel = self.batch[0]
+        p = self.v.root / "wiki" / "sources" / "previous.md"
+        p.write_text(page(rel), encoding="utf-8")
+        with mock.patch.object(R.time, "time", return_value=p.stat().st_mtime + 0.1):
+            rec = self.go(self.fake("usage limit"))
+        self.assertEqual((rec["outcome"], rec["done"]), ("stop", 0))
+        self.assertEqual(self.state["files"][rel]["status"], "pending")
+
     def test_rewritten_index_is_restored(self):
         before = (self.v.root / "wiki" / "index.md").read_bytes()
         rec = self.go(self.fake(write=self.batch, index="# Index\n- [[new]]\n"))
@@ -445,6 +456,17 @@ class BatchTest(unittest.TestCase):
                 self.assertEqual((self.rejected / f"t{i}" / "wiki" / "entities" / "가나.md").read_bytes(), new.encode())
                 self.assertNotIn("가나", json.dumps(rec, ensure_ascii=False))         # a count, no page name
         self.assertEqual(self.kept()[1], len(cases))
+
+    def test_a_page_another_program_reads_is_put_back_too(self):
+        """Windows does not replace a file that is open: a short read is waited for, a long one written under."""
+        for closes in (True, False):
+            p, = self.pages("entities/가나.md")
+            with self.subTest(closes=closes), open(p, "rb") as reader, \
+                    mock.patch.object(R.time, "sleep", side_effect=lambda s: closes and reader.close()) as sleep:
+                rec = self.go(self.fake(write=self.batch, change={p: b"cut"}))
+                self.assertEqual((rec["restored_pages"], p.read_bytes()), (1, self.OLD.encode()))
+                self.assertEqual(sleep.call_count == 1, closes)
+                self.assertEqual(list(p.parent.iterdir()), [p])                       # no .tmp file in the wiki
 
     def test_a_page_made_only_from_the_batch_may_be_written_anew(self):
         p, = self.pages("entities/가나.md")
@@ -653,6 +675,196 @@ class HistoryTest(unittest.TestCase):
         files = json.loads((self.state_dir / "state.json").read_text("utf-8"))["files"]
         self.assertEqual({k: v["status"] for k, v in files.items()},
                          {"c/small/2026-01.md": "done", "d/small/2026-01.md": "pending"})
+
+    # ---------- a killed call (recover) ----------
+
+    LINES = "a fact from an earlier source\n" * 50
+
+    def entity(self, name="p", sources=("old.md",), body=LINES, title="P"):
+        p = self.v.root / "wiki" / "entities" / f"{name}.md"
+        p.parent.mkdir(exist_ok=True)
+        p.write_bytes(f"---\ntype: entity\ntitle: {title}\nsources: {json.dumps(sources)}\n---\n{body}".encode())
+        return p
+
+    def recoveries(self):
+        """(restored, restored_pages) of each recover line of run.log."""
+        recs = map(json.loads, (self.state_dir / "run.log").read_text("utf-8").splitlines())
+        return [(r["restored"], r["restored_pages"]) for r in recs if r["kind"] == "recover"]
+
+    def test_a_killed_call_is_undone_at_the_next_run(self):
+        """Killed in its second call: whatever that call left, the next run starts from the text the first one left."""
+        self.v.src("d/small/2026-01.md", "tiny")
+        page, index, mark = self.entity(), self.v.root / "wiki" / "index.md", self.state_dir / "call.json"
+        first, commit, unlink, marks, commits = {}, R.commit_vault, pathlib.Path.unlink, [], []
+
+        def fake(vault, batch, *a):
+            marks.append(json.loads(mark.read_text("utf-8")))
+            if batch[0].startswith("c/"):
+                self.entity(sources=["old.md", batch[0]], body=self.LINES + "a new fact\n")
+                first.update({p: p.read_bytes() for p in (page, index)})
+                return Fake()(vault, batch, *a)
+            if where == "before it wrote":
+                raise Killed
+            self.entity(sources=batch, body="rewritten")
+            index.write_bytes(b"# Ind")
+            if where == "while it wrote":
+                raise Killed
+            return Fake()(vault, batch, *a)
+
+        def killed_commit(vault, state_dir, message):
+            if where == "before the commit" and message == "after ingest call 2":
+                raise Killed
+            commit(vault, state_dir, message)
+            commits.append(message)
+
+        def killed_unlink(p, *a, **k):
+            if where == "after the commit" and p == mark and commits[-1] == "after ingest call 2":
+                raise Killed
+            unlink(p, *a, **k)
+        start = {p: p.read_bytes() for p in (page, index)}
+        for where, back in (("before it wrote", 0), ("while it wrote", 1), ("before the checks", 1),
+                            ("before the commit", 0), ("after the commit", 0)):
+            with self.subTest(where):
+                for p, data in start.items():
+                    p.write_bytes(data)
+                for p in (self.state_dir / "state.json", self.state_dir / "run.log"):
+                    p.unlink(missing_ok=True)
+                marks.clear()
+                checks = mock.Mock(side_effect=[[], Killed]) if where == "before the checks" else R.restore_logs
+                with mock.patch.multiple(R, commit_vault=killed_commit, restore_logs=checks), \
+                        mock.patch.object(pathlib.Path, "unlink", killed_unlink), self.assertRaises(Killed):
+                    self.go(fake, limit=2)
+                self.assertEqual(marks, [{"batch": [f"{x}/small/2026-01.md"], "part": None} for x in "cd"])
+                self.assertTrue(mark.exists())
+                self.go(dry=True)
+                self.assertTrue(mark.exists())                                  # a dry run changes nothing
+                f = Fake()
+                self.go(f, limit=2)
+                self.assertEqual({p: p.read_bytes() for p in (page, index)}, first)
+                self.assertEqual(self.recoveries(), [(["index.md"] * back, back)])
+                self.assertEqual(f.calls, [("batch", ["d/small/2026-01.md"])])
+                self.assertFalse(mark.exists())
+        self.assertEqual({p.read_bytes() for p in (self.state_dir / "rejected").rglob("index.md")}, {b"# Ind"})
+
+    def test_a_run_that_ended_leaves_nothing_to_undo(self):
+        page = self.entity()
+        for stderr in ("", "boom", "usage limit"):                              # ok, error, stop
+            self.v.src("c/small/2026-01.md", f"text {stderr}")
+            self.go(mock.Mock(return_value={"rc": int(bool(stderr)), "json": {}, "stderr": stderr, "timeout": False}))
+            self.assertFalse((self.state_dir / "call.json").exists())
+        self.entity(body="cut by the owner")
+        self.assertEqual(R.recover(self.v.root, self.state_dir), 0)
+        self.go()
+        self.assertIn(b"cut by the owner", page.read_bytes())
+        self.assertEqual(self.recoveries(), [])
+
+    def killed(self, part=None):
+        """Leave the mark of a call that was killed."""
+        (self.state_dir / "call.json").write_text(json.dumps({"batch": ["c/small/2026-01.md"], "part": part}), "utf-8")
+
+    def test_a_run_counts_what_it_recovered(self):
+        self.go()
+        (self.v.root / "wiki" / "sources" / "c-small-2026-01.md").write_bytes(b"cut")
+        self.killed()
+        self.assertEqual(self.go()[0]["done_without_page"], 0)
+
+    def test_a_page_put_back_is_no_work_of_the_next_call(self):
+        """Its source has changed since: when the next call stops on a limit, it still waits for one."""
+        def cuts(vault, batch, *a):
+            calls.append(batch)
+            if len(calls) == 2:
+                return {"rc": 1, "json": {}, "stderr": "usage limit", "timeout": False}
+            page.write_bytes(b"cut")
+            return Fake()(vault, batch, *a)
+        calls, page = [], self.v.root / "wiki" / "sources" / "d-small-2026-01.md"
+        self.v.src("d/small/2026-01.md", "tiny")
+        self.go(limit=2)
+        for name in "cd":
+            self.v.src(f"{name}/small/2026-01.md", "more text")
+        self.go(cuts, limit=2)
+        self.assertEqual(calls, [["c/small/2026-01.md"], ["d/small/2026-01.md"]])
+        self.assertNotEqual(page.read_bytes(), b"cut")
+        self.assertEqual(R.load_state(self.state_dir)["files"]["d/small/2026-01.md"]["status"], "pending")
+
+    def test_a_page_recover_puts_back_is_no_work_of_the_next_call(self):
+        """The same after a call that was killed."""
+        self.go()
+        self.v.src("c/small/2026-01.md", "more text")
+        (self.v.root / "wiki" / "sources" / "c-small-2026-01.md").write_bytes(b"cut")
+        self.killed()
+        self.go(mock.Mock(return_value={"rc": 1, "json": {}, "stderr": "usage limit", "timeout": False}))
+        self.assertEqual(self.recoveries(), [([], 1)])
+        self.assertEqual(R.load_state(self.state_dir)["files"]["c/small/2026-01.md"]["status"], "pending")
+
+    def test_recover_follows_the_rules_of_a_finished_call(self):
+        w = self.v.root / "wiki"
+        own = self.entity("own", ["c/small/2026-01.md"])
+        others = [w / x for x in ("schedules/일정.md", "synthesis/x-허브.md", "overview.md", "entities/note.txt")]
+        for p in others:
+            p.parent.mkdir(exist_ok=True)
+            p.write_bytes(own.read_bytes())
+        moved, tidied = self.entity("가나 다"), self.entity("tidied")
+        R.commit_vault(self.v.root, self.state_dir, "before")
+        for part, back in ((None, 0), (0, 0), (1, 1)):                          # a later part adds, it does not rewrite
+            with self.subTest(part=part):
+                self.entity("own", ["c/small/2026-01.md"], self.LINES[:len(self.LINES) * 6 // 10], "Another title")
+                self.killed(part=part)
+                self.assertEqual(R.recover(self.v.root, self.state_dir), back)
+                self.assertEqual(b"Another title" in own.read_bytes(), not back)
+        for p in others:
+            p.write_bytes(b"changed")
+        self.entity("tidied", body=self.LINES[:len(self.LINES) * 9 // 10])
+        moved.unlink()
+        (w / "index.md").rename(w / "entities" / "new.md")
+        kept = {p: p.read_bytes() for p in (*others, tidied, w / "entities" / "new.md")}
+        self.git(f"--work-tree={self.v.root}", "add", "--all", "--force")       # killed in the commit, after its add
+        self.killed()
+        self.assertEqual(R.recover(self.v.root, self.state_dir), 1)             # index.md
+        self.assertIn(b"[[old]]", (w / "index.md").read_bytes())
+        self.assertEqual({p: p.read_bytes() for p in kept}, kept)
+        self.assertFalse(moved.exists())
+
+    def test_a_recovery_that_is_killed_is_finished_by_the_next(self):
+        pages = [self.entity("가"), self.entity("나"), self.v.root / "wiki" / "index.md"]
+        good = {p: p.read_bytes() for p in pages}
+        R.commit_vault(self.v.root, self.state_dir, "before")
+        write, left = pathlib.Path.write_bytes, 0
+
+        def cut(p, data):
+            """The process ends when nine tenths of the file are written: more than damaged_page asks for."""
+            nonlocal left
+            left -= 1
+            if left == 0:
+                write(p, data[:len(data) * 9 // 10])
+                raise Killed
+            return write(p, data)
+        steps = [(mock.patch.object(pathlib.Path, "write_bytes", cut), n) for n in range(1, 7)] + [
+            (mock.patch.object(R, "log", side_effect=Killed), 0),
+            (mock.patch.object(pathlib.Path, "unlink", side_effect=Killed), 0)]
+        for i, (step, left) in enumerate(steps):
+            with self.subTest(step=i):
+                for p in pages:
+                    p.write_bytes(b"damaged")
+                self.killed()
+                with step, self.assertRaises(Killed):
+                    R.recover(self.v.root, self.state_dir)
+                R.recover(self.v.root, self.state_dir)
+                self.assertEqual({p: p.read_bytes() for p in pages}, good)
+                self.assertFalse((self.state_dir / "call.json").exists())
+                self.assertEqual(R.recover(self.v.root, self.state_dir), 0)
+                self.assertEqual([p for p in (self.v.root / "wiki").rglob("*") if p.is_file() and p not in pages],
+                                 [self.v.root / "wiki" / "log.md"])
+
+    def test_without_a_history_of_the_vault_nothing_is_undone(self):
+        page = self.entity(body="cut")
+        self.killed()
+        self.assertEqual(R.recover(self.v.root, self.state_dir), 0)             # the history was deleted
+        (self.v.root / ".git").mkdir()
+        self.assertEqual(R.recover(self.v.root, self.state_dir), 0)
+        self.assertIn(b"cut", page.read_bytes())
+        self.assertTrue((self.state_dir / "call.json").exists())                # it may be another vault's
+        self.go()
+        self.assertFalse((self.state_dir / "call.json").exists())
 
     def test_a_run_without_calls_commits_only_a_change(self):
         self.go()                                                           # the only source: done

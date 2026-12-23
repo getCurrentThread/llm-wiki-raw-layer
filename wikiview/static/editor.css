@@ -1,0 +1,103 @@
+/* The editor of the wiki view and the dialog for a new page. The colours are the tokens of style.css. */
+.editor {
+  --mono: "Cascadia Mono", Consolas, D2Coding, "Malgun Gothic", monospace;
+  container-type: inline-size; display: flex; flex-direction: column; height: 100%; min-height: 70vh;
+  background: var(--bg);
+}
+.editor [hidden] { display: none; }
+
+.editor-bar {
+  display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.editor-state { display: flex; align-items: center; gap: 7px; }
+.editor-state::before {
+  flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--state); content: "";
+}
+.editor-state[data-kind="saved"] { --state: var(--type-query); color: var(--muted); }
+.editor-state[data-kind="unsaved"] { --state: var(--type-source); }
+.editor-state[data-kind="saving"] { --state: var(--type-entity); }
+.editor-state[data-kind="refused"] { --state: var(--type-synthesis); font-weight: 600; }
+.editor-note { flex: 1; color: var(--muted); font-size: 12.5px; }
+.editor-tabs { display: none; gap: 4px; }
+.editor-tabs [aria-pressed="true"] { border-color: var(--fg); }
+.editor-ask {
+  display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px;
+  border-bottom: 1px solid var(--line); background: var(--ground);
+}
+.editor-ask span { flex: 1; }
+
+.editor-panes { position: relative; display: grid; flex: 1; grid-template: minmax(0, 1fr) / 1fr 1fr; min-height: 0; }
+.editor-text {
+  width: 100%; margin: 0; padding: 16px 18px; border: 0; border-right: 1px solid var(--line); border-radius: 0;
+  outline: 0; resize: none; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal;
+  tab-size: 4; background: var(--bg); color: var(--fg); font: 13.5px/1.65 var(--mono);
+}
+.editor-text:focus-visible { box-shadow: inset 2px 0 var(--accent); }
+.editor-copy { position: absolute; top: 0; left: 0; visibility: hidden; }
+.editor-preview { min-width: 0; overflow-y: auto; padding: 16px 22px 40px; }
+
+.editor .editor-offers {
+  position: absolute; z-index: 2; width: min(340px, 90%); margin: 0; padding: 4px; list-style: none;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--bg); box-shadow: 0 6px 24px rgb(0 0 0 / .18);
+}
+.editor-offers li {
+  display: flex; align-items: baseline; gap: 10px; padding: 5px 8px; border-radius: 7px; cursor: pointer;
+}
+.editor-offers li[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 16%, var(--bg)); }
+.editor-offers :is(span, small) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.editor-offers span { flex: none; max-width: 65%; }
+.editor-offers small { flex: 1; color: var(--muted); text-align: right; }
+
+.editor-conflict { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 12px; }
+.editor-conflict p { margin: 0 0 10px; }
+.editor-choice { display: flex; flex-wrap: wrap; gap: 8px; }
+.editor-lines {
+  flex: 1; min-height: 0; margin-top: 12px; overflow: auto; border: 1px solid var(--line); border-radius: 10px;
+}
+.editor-lines table {
+  width: 100%; table-layout: fixed; border-collapse: collapse; font: 13px/1.6 var(--mono);
+}
+.editor-lines th { position: sticky; top: 0; padding: 6px 10px 6px 28px; background: var(--ground); text-align: left; }
+.editor-lines td {
+  position: relative; height: 1.6em; padding: 0 10px 0 28px; vertical-align: top; white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.editor-lines :is(th, td) + :is(th, td) { border-left: 1px solid var(--line); }
+.editor-lines .differs td { background: color-mix(in srgb, var(--type-source) 20%, var(--bg)); }
+.editor-lines .differs td::before { position: absolute; left: 10px; content: "≠"; }
+.editor-lines .differs .none { background: var(--ground); }
+.editor-lines .differs .none::before { content: none; }
+
+.editor-new {
+  width: min(480px, calc(100vw - 32px)); padding: 20px 22px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--bg); color: var(--fg);
+}
+.editor-new::backdrop { background: rgb(0 0 0 / .35); }
+.editor-new h2 { margin: 0 0 14px; font-size: 18px; }
+.editor-new fieldset { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; border: 0; }
+.editor-new legend, .editor-title { padding: 0; color: var(--muted); font-size: 12.5px; }
+.editor-new legend { margin-bottom: 6px; }
+.editor-new fieldset label { cursor: pointer; }
+.editor-new fieldset label::before { width: 8px; height: 8px; border-radius: 50%; background: var(--dot); content: ""; }
+.editor-new fieldset input { position: absolute; opacity: 0; pointer-events: none; }
+.editor-new fieldset label:has(:checked) { border-color: var(--fg); background: var(--ground); font-weight: 600; }
+.editor-new fieldset label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.editor-type-concept { --dot: var(--type-concept); } .editor-type-entity { --dot: var(--type-entity); }
+.editor-type-query { --dot: var(--type-query); } .editor-type-comparison { --dot: var(--type-comparison); }
+.editor-type-synthesis { --dot: var(--type-synthesis); }
+.editor-hint { margin: 6px 0 14px; color: var(--muted); font-size: 12.5px; }
+.editor-title { display: grid; gap: 6px; }
+.editor-title input {
+  width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+  color: var(--fg); font-size: 15px;
+}
+.editor-said { min-height: 1.6em; margin: 10px 0; }
+.editor-new .editor-choice { justify-content: end; }
+
+@container (max-width: 640px) {
+  .editor-tabs { display: flex; }
+  .editor-panes { grid-template-columns: 1fr; }
+  .editor-text { border-right: 0; }
+  .editor:not(.editor-reading) .editor-preview, .editor-reading .editor-text { display: none; }
+}
