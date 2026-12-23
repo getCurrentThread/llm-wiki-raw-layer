@@ -1,6 +1,18 @@
 # -*- coding: utf-8 -*-
-"""python -s -B manage.py search wiki QUERY [--vault second-brain|dev-brain|all] [--type T] [--limit N] [--literal]
-[--format json|lines] [--data DIR]
+"""The commands over the wiki vaults: `search wiki` (SEARCH) and `view` (VIEW)."""
+import argparse
+import contextlib
+import itertools
+import sys
+import webbrowser
+
+from wikiview import find, server, vault
+
+from .. import conf
+from ..core import search as s
+
+SEARCH = """python -s -B manage.py search wiki QUERY [--vault second-brain|dev-brain|all] [--type T] [--limit N]
+[--literal] [--format json|lines] [--data DIR]
 
 Ranked search over the titles and bodies of the wiki vaults' pages, not the messages (`search all`). The index is built
 in memory for the call, so it is always the pages as they are now. Join the key words of a question, and the words its
@@ -15,14 +27,13 @@ Output: one object {"query", "normalized_query"?, "relaxed"?, "total", "rows": [
 then updated | vault | title | path | snippet per page.
 
 Exit codes: 0 ok (0 hits too) | 2 refused (usage, bad query, no such vault) | 1 error. A failure is a line on stderr."""
-import contextlib
-import itertools
-import sys
+VIEW = """python -s -B manage.py view [--port 8765] [--no-open] [--data DIR]
 
-from wikiview import find, vault
+The wiki vaults in the browser: read, search and edit their pages. The server answers on 127.0.0.1 only and to the
+address it prints and opens, which holds a new key each start: whoever has it can read the vaults. A page changed on
+disk is shown as it is now at the next request. Ctrl+C ends it.
 
-from .. import conf
-from ..core import search as s
+Exit codes: 0 ended by Ctrl+C | 2 refused (usage, no vault in the data folder) | 75 the port is taken | 1 error."""
 
 
 def search_wiki(argv):
@@ -44,7 +55,7 @@ def search_wiki(argv):
 
 
 def _arguments(argv):
-    p = s.parser("manage.py search wiki", description=__doc__.partition("\n\n")[2])
+    p = s.parser("manage.py search wiki", description=SEARCH.partition("\n\n")[2])
     p.add_argument("query", metavar="QUERY", help='words AND-ed, "exact phrase", a OR b, -exclude, prefix*')
     p.add_argument("--vault", choices=[*vault.STATES, "all"], default="all")
     p.add_argument("--type", choices=[*vault.TYPES.values(), "overview", "other"], help="only pages of this type")
@@ -52,12 +63,16 @@ def _arguments(argv):
     p.add_argument("--literal", action="store_true",
                    help="match the terms as typed: no Korean particle or ending stripping, no relaxing")
     p.add_argument("--format", choices=("json", "lines"), default="json")
-    p.add_argument("--data", default=conf.settings().DATA_PARENT, metavar="DIR",
-                   help="the folder that holds the vaults (default: the data parent)")
+    _data_option(p)
     a = p.parse_args(argv)
     if not 1 <= a.limit <= s.MAX_ROWS:
         raise s.usage(f"--limit must be 1 to {s.MAX_ROWS}")
     return a
+
+
+def _data_option(p):
+    p.add_argument("--data", default=conf.settings().DATA_PARENT, metavar="DIR",
+                   help="the folder that holds the vaults (default: the data parent)")
 
 
 def _search(name, a):
@@ -80,3 +95,28 @@ def _lines(env):
     return "\n".join([f"# wiki total={env['total']} shown={len(rows)}{relaxed}",
                       *(f"# note: {note}" for note in env.get("notes", ())),
                       *(" | ".join(r[k] for k in ("updated", "vault", "title", "path", "snippet")) for r in rows)])
+
+
+def view(argv):
+    s.setup_stdio()
+    p = argparse.ArgumentParser(prog="manage.py view", description=VIEW.partition("\n\n")[2],
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--port", type=int, default=8765, help="0 takes any free one (default 8765)")
+    p.add_argument("--no-open", action="store_true", help="only print the address")
+    _data_option(p)
+    a = p.parse_args(argv)
+    if not 0 <= a.port <= 65535:
+        p.error("--port must be 0 to 65535")
+    if not server.Site(a.data).names():
+        p.error("no wiki vault in the data folder")
+    try:
+        httpd = server.Server(a.data, a.port)
+    except OSError:
+        print(f"view: port {a.port} is taken (a viewer that still runs?); give another with --port", file=sys.stderr)
+        return s.EXIT_BUSY
+    with httpd, contextlib.suppress(KeyboardInterrupt):
+        print(httpd.url, flush=True)
+        if not a.no_open:
+            webbrowser.open(httpd.url)
+        httpd.serve_forever()
+    return 0

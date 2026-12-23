@@ -942,3 +942,9 @@ tasks, and after its first time each has `LastTaskResult` 0 in `Get-ScheduledTas
 the lock, or a usage limit). The task `wiki-ingest-dev`, the ingest of dev-brain, is optional and off by the owner's
 choice: do not register it. Without it `project_vaults.py apply` and `mirror` run only after a dev-brain ingest started by
 hand, or by hand themselves (the `llm-wiki-ingest` skill, "Project vaults").
+
+**13.11 The viewer.** `python -s -B manage.py view` opens the vaults in the browser until Ctrl+C. The address it prints
+holds a key made at each start: whoever has it can read the vaults, so leave it out of reports. Obsidian may stay open
+beside it: a page changed there is shown anew when the viewer's window gets the focus. Gate: the browser shows the overview
+page, and the menu above the page list names every vault the machine has. Exit 75: the port is taken, by another viewer as
+a rule; `--port N` takes another one.
