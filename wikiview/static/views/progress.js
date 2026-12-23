@@ -10,19 +10,23 @@ const RUNS = 14;                                        // the server sends no m
 const [SLOT, BAR, HEIGHT, LEFT] = [22, 14, 84, 44];     // of a chart, in px
 
 function mount(root, ctx) {
-  let timer, state, gone = false;
+  let timer, state, shown, gone = false;
   const look = async () => {
-    let content;
+    let content, now;
     try {
       const answer = await ctx.api.get("/api/progress", {vault: ctx.vault});
-      if (answer.state !== state && !gone) ctx.refresh().catch(() => {});   // the shell's chip and mark say the same
+      now = JSON.stringify(answer);
       ({state} = answer);
-      content = screen(answer);
+      content = screen(answer, ctx.vault);
     } catch (error) {
       content = h("div", {class: "empty"}, h("p", {class: "big"}, "진행 상황을 읽지 못했습니다"), h("p", null, error.message));
     }
     if (gone) return;
-    root.replaceChildren(content);
+    if (!now || now !== shown) {                        // else what is scrolled or marked stays so
+      root.replaceChildren(content);
+      if (now) ctx.refresh().catch(() => {});           // the shell's chip and mark say the same
+    }
+    shown = now;
     clearTimeout(timer);
     if (state === "running" && !document.hidden) timer = setTimeout(look, EVERY);
   };
@@ -38,20 +42,22 @@ function mount(root, ctx) {
   };
 }
 
-function screen({state, ingest, digest}) {
+function screen({state, failed, ingest, digest}, vault) {
   const held = state === "running", last = ingest.runs.at(-1)?.last ?? digest?.runs.at(-1)?.last;
   return h("div", {class: "progress"},
     h("p", {class: "now"}, h("span", {class: held ? "chip busy" : "chip"}, held ? "실행 중" : "실행 중이 아님"),
       held && (last ? `마지막 호출 ${clock(last.time)}, ${OUTCOMES[last.outcome]}, ${length(last.seconds)}, ${dollars(last.cost_usd ?? 0)}.`
         : "아직 끝난 호출이 없습니다."), held && " 10초마다 다시 읽습니다.",
-      failure("소스 정리", ingest), digest && failure("월간 요약", digest)),
+      failure("소스 정리", ingest, "소스"), digest && failure("월간 요약", digest, "요약"),
+      failed.filter(name => name !== vault).map(name =>
+        h("a", {class: "bad", href: `#/${name}/progress`}, `${name}에 실패한 수집이 있습니다.`))),
     part("소스 정리", "소스", "파일이", ingest), digest && part("월간 요약", "요약", "작업기록이", digest));
 }
 
 /** How the last run ended, when that needs a look. */
-function failure(title, {runs}) {
-  const run = runs.at(-1);
-  return run?.failed && h("span", {class: "bad"}, `${title}의 마지막 실행 ${clock(run.time)}, ${result(run)}.`);
+function failure(title, {runs}, unit) {
+  const run = runs.at(-1), none = run?.calls && !run.done && !run.parts && `, 끝낸 ${unit} 없음`;
+  return run?.failed && h("span", {class: "bad"}, `${title}의 마지막 실행 ${clock(run.time)}, ${result(run)}${none || ""}.`);
 }
 
 function part(title, unit, origin, {statuses, parts, runs}) {

@@ -4,8 +4,10 @@ ingest_runner.py --dry-run print; what a log of killed, failed and running calls
 files that are missing, cut off or replaced meanwhile; and that no name leaves the state folder."""
 import collections
 import contextlib
+import datetime
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -119,7 +121,10 @@ class Status(unittest.TestCase):
                 ("no run yet", ""),
                 ("no call", "", *run()),
                 ("some calls failed", "", *run(*[error] * 7, *[CALL] * 102)),
-                ("every call failed", "failed", *run(error, error)),
+                ("every call failed", "failed", *run(*[{**error, "done": 0}] * 2)),
+                ("every call failed, and one finished a file", "", *run({**error, "done": 0}, error)),
+                ("every call failed, and one finished a part", "", *run({**error, "done": 0, "part_done": 1})),
+                ("a call that was well and finished nothing", "failed", *run({**CALL, "done": 0})),
                 ("one call, which stopped", "failed", *run(STOP)),
                 ("an error", "failed", CALL, {"kind": "run", "status": "error", "traceback": ""}),
                 ("killed", "failed", *run(CALL), CALL),
@@ -130,6 +135,29 @@ class Status(unittest.TestCase):
                 self.assertEqual(self.state(), state)
                 with runner.locked(log.with_name("ingest.lock")):
                     self.assertEqual(self.state(), "running")
+
+    def test_a_run_killed_in_its_first_call(self):
+        """No record tells of it, only the file that the runner keeps during a call."""
+        (self.data / UNREAD).unlink()
+        log = self.write(CALL, {"kind": "run", "ran": 1})
+        mark = log.with_name(runner.CALL)
+        self.assertEqual(self.state(), "")
+        mark.write_text('{"batch": [], "part": null}', encoding="utf-8")
+        os.utime(mark, (0, datetime.datetime(2026, 12, 2, 3).timestamp()))
+        self.assertEqual(self.state(), "failed")
+        ends = [(r["time"], r["end"], r["calls"]) for r in self.ask("/api/progress")["ingest"]["runs"]]
+        self.assertEqual(ends, [("2026-12-01T03:00:00", "ended", 1), ("2026-12-02T03:00:00", "killed", 0)])
+        with runner.locked(log.with_name("ingest.lock")):           # then it is of the call that goes
+            self.assertEqual(self.state(), "running")
+            self.assertNotIn("killed", [r["end"] for r in self.ask("/api/progress")["ingest"]["runs"]])
+        mark.unlink()
+        self.assertEqual(self.state(), "")
+
+    def test_the_progress_names_the_vaults_that_need_a_look(self):
+        self.assertEqual(self.ask("/api/progress")["failed"], ["second-brain", "dev-brain"])
+        (self.data / UNREAD).unlink()
+        self.write(CALL, {"kind": "run", "ran": 1})
+        self.assertEqual(self.ask("/api/progress")["failed"], ["dev-brain"])
 
     def test_an_ingest_needs_a_look_when_a_source_used_up_its_tries(self):
         lock = self.write(CALL, {"kind": "run", "ran": 1}).with_name("ingest.lock")
@@ -233,7 +261,7 @@ class Status(unittest.TestCase):
     def test_no_file_yet(self):
         for name in ("state.json", "run.log"):
             (self.data / "jobs/ingest" / name).unlink()
-        self.assertEqual(self.ask("/api/progress"), {"state": "", "ingest": {
+        self.assertEqual(self.ask("/api/progress"), {"state": "", "failed": ["dev-brain"], "ingest": {
             "statuses": {"done": 0, "pending": 0, "oversize": 0, "failed": 0},
             "parts": {"files": 0, "total": 0, "done": 0}, "runs": []}})
 

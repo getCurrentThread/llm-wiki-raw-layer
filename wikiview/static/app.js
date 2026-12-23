@@ -352,10 +352,10 @@ async function ready(name, call) {
 function drawVaults(name) {
   vaultSelect.replaceChildren(...vaults.map(v => h("option", {value: v.name}, v.name)));
   vaultSelect.value = name;
-  const ingest = vaults.find(v => v.name === name)?.ingest, button = alarm.parentNode;
-  busy.hidden = ingest !== "running";
-  alarm.hidden = ingest !== "failed";
-  button.title = button.ariaLabel = VIEWS.progress[0] + (alarm.hidden ? "" : " (실패한 수집이 있습니다)");
+  busy.hidden = vaults.find(v => v.name === name)?.ingest !== "running";
+  const lost = vaults.filter(v => v.ingest === "failed").map(v => v.name), button = alarm.parentNode;
+  alarm.hidden = !lost.length;
+  button.title = button.ariaLabel = VIEWS.progress[0] + (lost.length ? ` (실패한 수집: ${lost.join(", ")})` : "");
 }
 
 function take(got) {

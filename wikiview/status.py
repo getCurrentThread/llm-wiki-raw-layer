@@ -7,6 +7,7 @@ A progress answer holds counts, times and outcomes only. A source path, a digest
 message name rooms and people, so none of them is in it."""
 import collections
 import contextlib
+import datetime
 import functools
 import json
 import re
@@ -36,9 +37,10 @@ def _lint(root, version):
 
 def progress(site, query, body):
     vault = site.vault(query.get("vault", ""))
-    state = ingest(site.data, vault.name)       # first: it reads the lock
-    return 200, {"state": state, **{
-        part: _progress(folder, sources, state == "running" and _goes(folder, vault.state / "state.json"))
+    states = {name: ingest(site.data, name) for name in site.names()}   # first: it reads the locks
+    held = states[vault.name] == "running"
+    return 200, {"state": states[vault.name], "failed": [name for name, state in states.items() if state == "failed"], **{
+        part: _progress(folder, sources, held and _goes(folder, vault.state / "state.json"), "" if held else _cut(folder))
         for part, (folder, sources) in _folders(site.data, vault.name).items()}}
 
 
@@ -66,9 +68,18 @@ def _failed(folder, sources):
     """Whether something in a state folder needs a look: its newest run failed (_run), or an entry has that status: its
     tries are used up, and the runner lets it lie until its file changes."""
     with contextlib.suppress(Exception):    # a file cut off or in use: no screen opens without /api/vaults
-        runs = _kept(_runs, folder / "run.log", False)
+        runs = _kept(_runs, folder / "run.log", False, _cut(folder))
         return bool(runs and runs[-1]["failed"] or _entries(folder, sources, ("failed",)))
     return False
+
+
+def _cut(folder):
+    """When the call began that a kill cut off, or "": it is in no record, and leaves runner.CALL until the next run.
+    While the lock is held that file is of the call that goes."""
+    with contextlib.suppress(FileNotFoundError):
+        began = (folder / runner.CALL).stat().st_mtime
+        return datetime.datetime.fromtimestamp(began).isoformat(timespec="seconds")
+    return ""
 
 
 def _goes(folder, state):
@@ -80,7 +91,7 @@ def _goes(folder, state):
     return log.exists() and log.stat().st_mtime_ns >= saved
 
 
-def _progress(folder, sources, goes):
+def _progress(folder, sources, goes, cut):
     """{"statuses": {status: entries}, "parts": {"files", "total", "done"}, "runs"} of a state folder; `parts` counts
     the entries that go in parts, also those that are done or failed by now."""
     entries = _entries(folder, sources)
@@ -88,7 +99,7 @@ def _progress(folder, sources, goes):
     parts = [(total, e.get("parts_done", 0)) for e in entries if (total := e.get("parts_total") or e.get("parts"))]
     return {"statuses": {status: statuses[status] for status in STATUSES},
             "parts": {"files": len(parts), "total": sum(t for t, _ in parts), "done": sum(d for _, d in parts)},
-            "runs": _kept(_runs, folder / "run.log", goes) or []}
+            "runs": _kept(_runs, folder / "run.log", goes, cut) or []}
 
 
 def _entries(folder, sources, statuses=STATUSES):
@@ -116,10 +127,11 @@ def _read(path, mtime_ns, size):
 
 
 @functools.lru_cache(maxsize=4)
-def _runs(path, mtime_ns, size, goes):
+def _runs(path, mtime_ns, size, goes, cut):
     """The last RUNS runs of run.log, the newest last. A run is the calls before its `run` record. Calls without one
     are of a run that was killed or, at the end of the log when `goes`, of the one that goes now. The log does not say
-    where that one began: calls a killed run left there count as its own until its `run` record tells them apart."""
+    where that one began: calls a killed run left there count as its own until its `run` record tells them apart.
+    `cut` (_cut) is a killed run too, also when no call of it is in the log."""
     runs, calls = [], []
     for rec in _records(path):
         if rec.get("kind") in CALLS:
@@ -137,8 +149,8 @@ def _runs(path, mtime_ns, size, goes):
     if calls and goes:
         runs.append({**_run("running", calls),
                      "last": {k: calls[-1][k] for k in ("time", "outcome", "seconds", "cost_usd")}})
-    elif calls:
-        runs.append(_run("killed", calls))
+    elif calls or cut:
+        runs.append(_run("killed", calls, {"time": cut}))
     return runs[-RUNS:]
 
 
@@ -154,14 +166,14 @@ def _records(path):
 def _run(end, calls, last=None):
     """One run for the screen; `last` is the record that ended it. `time` is that of its last call, or of `last` when
     there was none; `done` counts finished sources (or digests), `restored` the files put back after a damaging call.
-    `failed`: it was cut short, or made calls and none was ok, as with a sign-in that expired. Calls that failed among
-    others are no failed run: their files are tried again."""
+    `failed`: it was cut short, or made calls and none finished anything, as with a sign-in that expired. Calls that
+    failed among others are no failed run: their files are tried again."""
     records = [*calls, last] if last else calls
-    outcomes = collections.Counter(c["outcome"] for c in calls)
     raised = RAISED.findall((last or {}).get("traceback", ""))
+    idle = bool(calls) and not any(c["done"] or c.get("part_done") for c in calls)
     return {"time": (calls or records)[-1]["time"], "end": end, "error": raised[-1] if raised else "",
-            "failed": end != "running" and (end != "ended" or bool(calls) and not outcomes["ok"]),
-            "calls": len(calls), "outcomes": outcomes,
+            "failed": end != "running" and (end != "ended" or idle),
+            "calls": len(calls), "outcomes": collections.Counter(c["outcome"] for c in calls),
             "done": sum(c.get("file_done", c["done"]) for c in calls),      # a part ends its file or not
             "parts": sum(c.get("part_done", c["done"] if c["kind"] == "part" else 0) for c in calls),
             "cost_usd": round(sum(c["cost_usd"] or 0 for c in calls), 4), "seconds": sum(c["seconds"] for c in calls),
