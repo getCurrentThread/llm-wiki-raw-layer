@@ -137,7 +137,7 @@ class WikiTasks(unittest.TestCase):
         self.assertEqual(out.getvalue().splitlines()[1:], [
             "  hub-sync          registered (Ready); last result 0 (ok); last run today",
             "  images            registered (Ready); last result 0x00041303 (has not run yet); last run never",
-            "  wiki-ingest       NOT registered"])
+            "  wiki-ingest       not registered, or not readable from this prompt"])
 
     def test_every_step_is_in_llm_md_and_registers_the_task(self):
         doc = (B.PROJECT / "llm.md").read_text(encoding="utf-8")

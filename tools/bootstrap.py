@@ -634,9 +634,11 @@ def doctor(a):
 def _print_wiki(tasks):
     _out(f"doctor: wiki  the owner's tasks under {WIKI_FOLDER}")
     for name, t in tasks.items():
-        ran = "" if not t["registered"] else (f" ({t['state']}); last result {t['last_result']}; last run "
-                                              f"{'never' if t['never_ran'] else t['last_run']}")
-        _out(f"  {name:<16}  {'registered' if t['registered'] else 'NOT registered'}{ran}")
+        said = "not registered, or not readable from this prompt"
+        if t["registered"]:
+            said = (f"registered ({t['state']}); last result {t['last_result']}; last run "
+                    f"{'never' if t['never_ran'] else t['last_run']}")
+        _out(f"  {name:<16}  {said}")
 
 
 def _print_doctor(r):
