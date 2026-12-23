@@ -6,8 +6,19 @@
   --graph-edge: #7f95b2;
   display: flex; flex-direction: column; height: 100%; min-width: 0;
 }
-.graph-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 48px; padding: 6px 16px; border-bottom: 1px solid var(--line); }
+.graph-head { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 48px; padding: 6px 16px; border-bottom: 1px solid var(--line); }
 .graph-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.graph-find { flex: 1 1 110px; min-width: 0; max-width: 280px; }
+.graph-find .search-box { gap: 6px; padding: 0 8px; border-radius: 7px; }
+.graph-find input { padding: 5px 0; font-size: 13px; }
+/* Below the field, 360px wide or as far as the head goes; over the panel that floats beside a narrow graph. */
+.graph-offer { position: absolute; z-index: 5; display: grid; grid-template-columns: minmax(0, 360px); max-height: 60vh; overflow: auto; margin: 4px 16px 0 0; font-size: 13px; }
+.graph-offer [role="option"] { display: flex; align-items: baseline; gap: 8px; padding: 4px 8px; border-radius: 6px; }
+.graph-offer [aria-selected] { background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.graph-offer span { flex: 1; min-width: 0; }
+.graph-offer :is(small, p) { color: var(--muted); font-size: 12.5px; }
+.graph-offer p { margin: 4px 8px; }
+.graph-offer p:empty { display: none; }
 .graph-tools { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
 .graph-tools .btn { display: inline-flex; align-items: center; gap: 6px; border-color: transparent; background: none; }
 .graph-tools .btn:hover, .graph-tools .btn[aria-pressed="true"] { background: var(--ground); border-color: var(--line); }

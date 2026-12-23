@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """The graph of a vault: weights worked out by hand, planted communities found again, the insights of a small graph, the
-same answer whatever the hash seed. Its layout, run in node: the same picture each time, no page on another."""
+same answer whatever the hash seed. Its layout, run in node: the same picture each time, no page on another. The pages
+found by name, also in node."""
 import itertools
 import json
 import math
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +21,7 @@ from tests.wikiview import fixtures
 from wikiview import graph, vault
 
 REPO = Path(__file__).resolve().parents[2]
+VIEW = REPO / "wikiview/static/views/graph.js"
 LAYOUT = REPO / "wikiview/static/views/graph-layout.js"
 
 
@@ -284,6 +287,41 @@ class Layout(unittest.TestCase):
         empty, one, two, off = self.places((0, (), ()), (1, (), ()), (2, [(0, 1)], ()), (2, [(0, 1)], (0, 1)))
         self.assertEqual(empty, [])
         self.assertTrue(all(math.isfinite(v) for place in (*one, *two, *off) for v in place))
+
+
+@unittest.skipUnless(shutil.which("node"), "node finds the pages")
+class ByName(unittest.TestCase):
+    CODE = ("const { matches } = await import(process.argv[1]); let text = ''; for await (const part of process.stdin) "
+            "text += part; const [nodes, typed] = JSON.parse(text); "
+            "console.log(JSON.stringify(typed.map((words) => matches(nodes, words).map((i) => nodes[i].title))))")
+
+    def check_found(self, pages, expected):
+        """pages: {title: number of links}; expected: {what is typed: the titles found, the best first}."""
+        nodes = [{"title": title, "degree": degree} for title, degree in pages.items()]
+        done = subprocess.run([shutil.which("node"), "--input-type=module", "-e", self.CODE, VIEW.as_uri()],
+                              input=json.dumps([nodes, list(expected)]).encode(), capture_output=True, check=True)
+        self.assertEqual(dict(zip(expected, json.loads(done.stdout))), expected)
+
+    def test_the_best_first(self):
+        """The title, its beginning, that of a word, any place; the number of links decides among equals only."""
+        self.check_found({"재발표": 90, "내 발표": 8, "모임 (발표)": 9, "발표 준비": 1, "발표회": 2, "발표": 0, "회의": 99}, {
+            "발표": ["발표", "발표회", "발표 준비", "모임 (발표)", "내 발표", "재발표"], "발표문": []})
+
+    def test_every_word_in_any_order_and_case(self):
+        self.check_found({"Kafka 운영 메모": 1, "Apache Kafka": 5, "운영 회의": 9}, {
+            "kafka": ["Kafka 운영 메모", "Apache Kafka"], "메모 KAFKA": ["Kafka 운영 메모"], " 운영  회의 ": ["운영 회의"],
+            "회의 kafka": []})
+
+    def test_spaces(self):
+        """They vary beside Korean letters; between others they part words: "ai" is not in "Kafka intro"."""
+        self.check_found({"발표 준비": 1, "내 발표준비": 2, "AI 발표": 3, "Kafka intro": 4}, {
+            "발표준비": ["발표 준비", "내 발표준비"], "발표 준비": ["발표 준비", "내 발표준비"], "ai발표": ["AI 발표"],
+            "ai": ["AI 발표"]})
+
+    def test_signs_and_forms_of_letters(self):
+        """No sign has a meaning of its own; a title from a Mac may hold its syllables in parts."""
+        self.check_found({"C++ (메모)": 1, "a.b": 2, "acb": 3, unicodedata.normalize("NFD", "정리"): 4}, {
+            "c++": ["C++ (메모)"], "(메": ["C++ (메모)"], "a.b": ["a.b"], "정리": [unicodedata.normalize("NFD", "정리")]})
 
 
 if __name__ == "__main__":

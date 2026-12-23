@@ -1,5 +1,6 @@
 // The graph of a vault (GET /api/graph) on a canvas, with its legend and its insights. A page that is switched off
-// keeps its place; 다시 배치 lays out what is shown. The legend's lists of pages are the way in without a mouse.
+// keeps its place; 다시 배치 lays out what is shown. The field 페이지 찾기 and the legend's lists of pages are the ways in
+// without a mouse.
 import { h, icon, TYPES } from "../dom.js"
 import { parse, toDom } from "../markdown.js"
 import { hash } from "./graph-layout.js"
@@ -9,6 +10,7 @@ const ICONS = {
   type: "M3 4v7.5l9.5 9.5 8.5-8.5L11.5 3H4a1 1 0 0 0-1 1M7.5 7.5h.01",
   community: "M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5",
   insights: "M9 18h6M10 21.5h4M9 14.5c0-1.5-3-3-3-6.5a6 6 0 0 1 12 0c0 3.5-3 5-3 6.5",
+  find: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M21 21l-5-5",
   layout: "M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5",
   in: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M21 21l-5-5M11 8v6M8 11h6",
   out: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M21 21l-5-5M8 11h6",
@@ -19,6 +21,7 @@ const ICONS = {
 }
 const COLOURS = 12              // of the communities, --graph-1 to --graph-12; the next twelve are drawn as rings
 const ALONE = -1                // the legend's one group for all communities of a single page
+const OFFERED = 8               // of the pages found by name
 const CLASSES = 6               // of edges by weight, each drawn as one path
 const DISMISSED = "wiki.graph.dismissed"        // in localStorage: the ids of the insights this browser hides
 const kept = new Map()          // vault -> its state (see mount), so that Back finds the picture as it was
@@ -27,8 +30,22 @@ const number = (n) => n.toLocaleString("ko")
 const kind = (node) => Object.hasOwn(TYPES, node.type) ? node.type : "other"
 const cut = (text, n) => text.length > n ? text.slice(0, n - 1).trimEnd() + "…" : text
 
+/** The pages whose titles hold every word of the text, the best first: the title is the text, begins with it, a word of
+    it does, any other; of equals the one with more links. A space beside a Korean letter may be there or not. */
+export function matches(nodes, text) {
+  const words = text.normalize().trim().split(/\s+/).map((word) =>
+    RegExp.escape(word).replace(/(?<=.)(?=\p{sc=Hangul})|(?<=\p{sc=Hangul})(?=.)/gu, "\\s*"))
+  const whole = words.join("\\s*"), test = (pattern) => new RegExp(pattern, "iu")
+  const held = words.map(test), ranks = [`^${whole}$`, `^${whole}`, `(?<![\\p{L}\\p{N}])${whole}`, ""].map(test)
+  return nodes.flatMap(({ title, degree }, i) => {
+    const name = title.normalize().trim(), rank = ranks.findIndex((pattern) => pattern.test(name))
+    return held.every((word) => word.test(name)) ? [{ i, degree, rank }] : []
+  }).sort((a, b) => a.rank - b.rank || b.degree - a.degree).map(({ i }) => i)
+}
+
 /** The canvas: its camera, what is under the pointer, and the drawing. A page is its place in graph.nodes; `at` are the
-    places graph-layout.js gave them, null until then. `lit`: a Set of the pages all others are dimmed for. */
+    places graph-layout.js gave them, null until then. All pages are dimmed but the one under the pointer and its
+    neighbours, else those of the Set `lit`, else the selected one and its neighbours. */
 class Picture {
   /** legend: the box over the lower left corner of the canvas. act: {open(i), go(i), clear()} for a click on a page, a
       double click, a click beside all pages. */
@@ -121,8 +138,9 @@ class Picture {
   y(i) { return this.camera.y + this.at[2 * i + 1] * this.camera.k }
   /** On the screen: a circle grows by the root of the zoom, so that zooming in parts the pages. */
   radius(i) { return Math.max(3, this.radii[i] * Math.sqrt(this.camera.k)) }
-  /** In view, and not under the legend. */
+  /** In view, and not under the legend. Until there is a layout, which comes with all pages in view, every page is. */
   inside(i) {
+    if (!this.camera) return true
     const { left, top } = this.canvas.getBoundingClientRect()
     return document.elementFromPoint(left + this.x(i), top + this.y(i)) === this.canvas
   }
@@ -211,7 +229,8 @@ class Picture {
     if (!this.camera) return
     const { pen, wide, high, hover, selected, shown } = this
     const thick = Math.min(1.6, Math.max(0.7, Math.sqrt(this.camera.k)))
-    const bright = hover === null ? this.lit : new Set([hover, ...this.near[hover]])
+    const about = hover ?? (this.lit ? null : selected)
+    const bright = about === null ? this.lit : new Set([about, ...this.near[about]])
     const drawn = new Set(shown), x = [], y = [], r = []
     for (const i of shown) { x[i] = this.x(i); y[i] = this.y(i); r[i] = this.radius(i) }
     pen.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
@@ -222,7 +241,7 @@ class Picture {
     for (const [i, j, weight] of this.edges) {
       if (!drawn.has(i) || !drawn.has(j) || Math.max(x[i], x[j]) < 0 || Math.min(x[i], x[j]) > wide ||
         Math.max(y[i], y[j]) < 0 || Math.min(y[i], y[j]) > high) continue
-      const near = bright && (hover === null ? bright.has(i) && bright.has(j) : i === hover || j === hover)
+      const near = bright && (about === null ? bright.has(i) && bright.has(j) : i === about || j === about)
       const path = paths[near ? CLASSES + weight : weight]
       path.moveTo(x[i], y[i])
       path.lineTo(x[j], y[j])
@@ -333,11 +352,20 @@ function mount(root, ctx) {
   const lamp = button("insights", "인사이트", () => { state.insights = !state.insights; show() }, found)
   const again = button("layout", "다시 배치", () => arrange())
   const tools = h("div", { class: "graph-tools", inert: true }, ...by.map(([, tool]) => tool), lamp, again)
+  const hits = h("div", { id: "graph-hits", role: "listbox", "aria-label": "찾은 페이지" })
+  const rest = h("p", { role: "status" })
+  const offer = h("div", { class: "menu graph-offer", hidden: true,
+    onmousedown: (event) => event.preventDefault() }, hits, rest)               // the focus stays in the field
+  const finder = h("input", { placeholder: "페이지 찾기", "aria-label": "페이지 찾기", autocomplete: "off", spellcheck: "false",
+    role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": "graph-hits",
+    oninput: find, onkeydown: steer, onblur: close })
+  const search = h("div", { class: "graph-find", inert: true },
+    h("label", { class: "search-box" }, icon(ICONS.find), finder), offer)
   const field = h("div", { class: "graph-field" }, canvas, note, legend, h("div", { class: "graph-zoom" },
     small("in", "확대", () => picture.zoom(1.4)), small("out", "축소", () => picture.zoom(1 / 1.4)),
     small("fit", "화면에 맞추기", () => picture.fit())))
   const frame = h("div", { class: "graph" },
-    h("header", { class: "graph-head" }, icon(ICONS.graph), h("h2", {}, "지식 그래프"), pages, links, tools),
+    h("header", { class: "graph-head" }, icon(ICONS.graph), h("h2", {}, "지식 그래프"), pages, links, search, tools),
     h("div", { class: "graph-work" }, field, insights))
   root.append(frame)
 
@@ -346,7 +374,9 @@ function mount(root, ctx) {
   const watch = new ResizeObserver(([{ contentRect: box }]) => picture.resize(box.width, box.height))
   watch.observe(field)
   addEventListener("themechange", picture.recolour)
-  frame.addEventListener("keydown", (event) => { if (event.key === "Escape" && graph) light(null) })
+  frame.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !event.isComposing && graph) light(null)
+  })
 
   // ---- what is shown
 
@@ -395,6 +425,70 @@ function mount(root, ctx) {
     } catch (error) { ctx.toast(error.message) }
   }
 
+  // ---- the field that finds a page by its name
+
+  let offered = [], chosen = -1, timer = 0
+
+  /** The list for the words in the field. A syllable that is not finished (발ㅍ, 밢) may stand in no title: that nothing
+      is found is said once the typing rests. */
+  function find(event) {
+    clearTimeout(timer)
+    if (!finder.value.trim()) return close()
+    const all = matches(graph.nodes, finder.value), more = all.length - OFFERED
+    if (!all.length && event?.isComposing) return void (timer = setTimeout(find, 300))
+    offered = all.slice(0, OFFERED)
+    hits.replaceChildren(...offered.map((i, n) => {
+      const { title } = graph.nodes[i], type = kind(graph.nodes[i])
+      return h("div", { role: "option", id: `graph-hit-${n}`, onmousemove: () => choose(n), onclick: () => take(i) },
+        dot(`--type-${type}`), h("span", {}, title), h("small", {}, TYPES[type][0]))
+    }))
+    rest.textContent = !all.length ? "찾은 페이지가 없습니다" : more > 0 ? `외 ${number(more)}개가 더 있습니다` : ""
+    offer.hidden = false
+    finder.setAttribute("aria-expanded", "true")
+    choose(0)
+  }
+
+  /** The row that Enter takes; its page is lit up as if under the pointer. */
+  function choose(n) {
+    hits.children[chosen]?.removeAttribute("aria-selected")
+    chosen = n
+    const row = hits.children[n]
+    row?.setAttribute("aria-selected", "true")
+    row?.scrollIntoView({ block: "nearest" })
+    row ? finder.setAttribute("aria-activedescendant", row.id) : finder.removeAttribute("aria-activedescendant")
+    picture.point(offered[n] ?? null)
+  }
+
+  function close() {
+    clearTimeout(timer)
+    if (offer.hidden) return
+    choose(-1)
+    offer.hidden = true
+    finder.setAttribute("aria-expanded", "false")
+  }
+
+  function take(i) {
+    close()                 // first: a page under the list is not in view
+    finder.select()
+    select(i)
+  }
+
+  function steer(event) {
+    const { key } = event, open = !offer.hidden
+    if (event.isComposing) return                       // Enter and the arrows belong to the Korean input first
+    if (key === "ArrowDown") open ? choose(Math.min(chosen + 1, offered.length - 1)) : find()
+    else if (key === "ArrowUp") open ? choose(Math.max(chosen - 1, 0)) : find()
+    else if (key === "Enter" && open && offered.length) take(offered[chosen])
+    else if (key === "Escape" && open) {
+      close()
+      event.stopPropagation()
+    } else {
+      if (key === "Escape") finder.value = ""           // and the frame undoes the selection
+      return
+    }
+    event.preventDefault()
+  }
+
   // ---- layout
 
   const worker = new Worker(new URL("./graph-layout.js", import.meta.url), { type: "module" })
@@ -439,13 +533,18 @@ function mount(root, ctx) {
         ([key, name, list, paint]) => row(key, name, list, state[key], () => { state[key] = !state[key] }, paint))))
   }
 
+  function dot(paint, ringed) {
+    const node = h("i", { class: ringed ? "graph-dot graph-ring" : "graph-dot" })
+    if (paint) node.style.setProperty("--dot", `var(${paint})`)
+    return node
+  }
+
   /** A group: a switch with its colour, name and number of pages, and its pages as buttons once it is opened. */
   function row(key, name, list, on, flip, paint, ringed) {
-    const open = state.open.has(key), dot = h("i", { class: ringed ? "graph-dot graph-ring" : "graph-dot" })
-    if (paint) dot.style.setProperty("--dot", `var(${paint})`)
+    const open = state.open.has(key)
     return h("li", {}, h("div", { class: "graph-row" },
       h("button", { type: "button", role: "switch", "aria-checked": String(on), title: name, "data-row": `on ${key}`,
-        onclick: () => { flip(); show() } }, dot, h("span", { class: "graph-name" }, name),
+        onclick: () => { flip(); show() } }, dot(paint, ringed), h("span", { class: "graph-name" }, name),
       h("span", { class: "graph-count" }, number(list.length))),
       h("button", { type: "button", class: "graph-more", "aria-expanded": String(open), "aria-label": `${name} 페이지 목록`,
         "data-row": `list ${key}`,
@@ -511,7 +610,7 @@ function mount(root, ctx) {
   ctx.api.get("/api/graph", { vault: ctx.vault }).then((answer) => {
     if (gone) return
     graph = answer
-    tools.inert = false
+    search.inert = tools.inert = false
     order = graph.nodes.map((_, i) => i).sort((i, j) => graph.nodes[j].degree - graph.nodes[i].degree)
     picture.set(graph)
     const nodes = JSON.stringify(graph.nodes)
