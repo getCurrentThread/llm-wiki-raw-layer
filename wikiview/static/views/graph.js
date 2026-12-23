@@ -30,11 +30,11 @@ const cut = (text, n) => text.length > n ? text.slice(0, n - 1).trimEnd() + "…
 /** The canvas: its camera, what is under the pointer, and the drawing. A page is its place in graph.nodes; `at` are the
     places graph-layout.js gave them, null until then. `lit`: a Set of the pages all others are dimmed for. */
 class Picture {
-  /** legend: the box over the canvas's lower left corner. act: {open(i), go(i), clear()} for a click on a page, a double
-      click, a click beside all pages. */
+  /** legend: the box over the lower left corner of the canvas. act: {open(i), go(i), clear()} for a click on a page, a
+      double click, a click beside all pages. */
   constructor(canvas, legend, act) {
-    Object.assign(this, { canvas, legend, pen: canvas.getContext("2d"), wide: 0, high: 0, camera: null, at: null, shown: [],
-      hover: null, lit: null, selected: null, colours: new Map(), texts: new Map() })
+    Object.assign(this, { canvas, legend, pen: canvas.getContext("2d"), wide: 0, high: 0, camera: null, at: null,
+      shown: [], hover: null, lit: null, selected: null, colours: new Map(), texts: new Map() })
     let from = null, dragged = false, timer = 0
     const place = (event) => {
       const box = canvas.getBoundingClientRect()
@@ -506,7 +506,7 @@ function mount(root, ctx) {
       h("header", {}, h("p", {}, `${TYPES[kind(node)][0]} · 이웃 ${number(node.degree)}개 · ` +
         (size > 1 ? `묶음 ${label}` : "이어지지 않은 페이지")),
         h("button", { class: "btn", type: "button", onclick: () => ctx.go("wiki", page.key) }, "페이지로 이동"),
-        small("close", "닫기", () => light(card))),
+        small("close", "닫기", () => { light(card); canvas.focus() })),
       h("div", { class: "prose" }, toDom(parse(page.text), { targets: page.targets, days: {}, openPage })))
   }
 
@@ -528,7 +528,7 @@ function mount(root, ctx) {
 
   return () => {
     gone = true
-    state.camera = picture.whole ? null : picture.camera         // the canvas may have another size by then
+    state.camera = picture.whole ? null : picture.camera      // the canvas may have another size by then
     worker.terminate()
     watch.disconnect()
     theme.disconnect()
