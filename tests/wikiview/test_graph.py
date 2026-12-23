@@ -147,7 +147,7 @@ class Insights(unittest.TestCase):
             {"pages": [0, 6], "score": 3, "reasons": ["types", "degree"]})])
 
     def test_gaps(self):
-        """Isolated pages in one entry, then sparse communities, then 3 bridges at most, 8 in all; no hub, no schedule."""
+        """Isolated pages in one entry, sparse communities, then 3 bridges at most, 8 in all; no hub, no schedule."""
         rows, edges = [], []
         for c in range(9):                                  # nine chains of three pages: 4/3 links each
             first = len(rows)
