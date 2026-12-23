@@ -124,10 +124,19 @@ def load_state(state_dir):
 
 
 def write(p, data):
-    """Write the bytes `data` to p in one step: a kill leaves the old file or the new one, never a part of it."""
+    """Write the bytes `data` to p in one step: a kill leaves the old file or the new one, never a part of it. Windows
+    refuses that step while another program has p open (the viewer reads a page): when p is still open after a second,
+    it is written in place."""
     tmp = p.with_name(p.name + ".tmp")
     tmp.write_bytes(data)
-    os.replace(tmp, p)
+    for _ in range(10):
+        try:
+            os.replace(tmp, p)
+            return
+        except PermissionError:
+            time.sleep(0.1)
+    tmp.unlink()
+    p.write_bytes(data)
 
 
 def save_state(state_dir, state):
@@ -569,6 +578,8 @@ def jobs(state, batches, oversize):
 
 
 def run(vault, state_dir, apps, limit, max_chars, dry, runner=call, skip_oversize=False):
+    if not dry:
+        recover(vault, state_dir)    # before the counts, and before the commit, which would keep a killed call's damage
     state = load_state(state_dir)
     cands, held_ = scan(vault, state, apps, max_chars)
     batches = plan(cands)
@@ -584,7 +595,6 @@ def run(vault, state_dir, apps, limit, max_chars, dry, runner=call, skip_oversiz
         left = sum(state["files"][r]["parts_total"] - state["files"][r]["parts_done"] for r in oversize)
         return dict(summary, dry_run=True, would_run=batches[:limit],
                     would_run_parts=min(max(limit - len(batches), 0), left)), 0
-    recover(vault, state_dir)     # before the commit, which would make a killed call's damage the text to go back to
     commit_vault(vault, state_dir, "before an ingest run")   # raises: no call without a way back
     save_state(state_dir, state)  # new, changed and oversize files recorded before any call
     start, today, rc, records = time.time() - 1, datetime.date.today().isoformat(), 0, []
