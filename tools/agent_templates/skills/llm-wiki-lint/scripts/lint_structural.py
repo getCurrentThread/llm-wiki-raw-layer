@@ -19,7 +19,7 @@ import sys
 
 DATA = pathlib.Path.home() / "llm-wiki-data"
 DEFAULT_PROJECT = str(DATA / "second-brain")
-LINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
+LINK = re.compile(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|[^\[\]]*)?\]\]")      # no [ inside: else many [[ take minutes
 CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 AGGREGATE = {"index", "log", "overview"}
 FM = re.compile(r"^---\r?\n(.*?)\r?\n---", re.S)
@@ -178,7 +178,9 @@ def lint(project):
         if why:
             findings.append({"type": "bad-frontmatter", "severity": "warning", "page": key, "detail": why})
         for s in () if why else page_sources(raw):      # a line YAML cannot read gives cut-off names
-            if not (any((r / s).is_file() for r in roots) or norm(s) in resolve):
+            rel = pathlib.PurePath(s)       # looked for below the roots only: Windows would sign in to a \\server\share
+            inside = not (rel.anchor or ".." in rel.parts)
+            if not (inside and any((r / rel).is_file() for r in roots) or norm(s) in resolve):
                 findings.append({"type": "missing-source", "severity": "info", "page": key,
                                  "detail": f"source {s} not found"})
 

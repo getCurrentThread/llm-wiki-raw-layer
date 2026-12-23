@@ -4,6 +4,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -110,6 +111,26 @@ class LintStructuralTest(unittest.TestCase):
         self.assertEqual(self.sources(vault), [gone])
         with mock.patch.object(L, "DATA", self.root):         # a project vault: its sources are all in dev-brain
             self.assertNotIn(moved, self.sources(self.root / "repo" / ".dev-brain"))
+
+    def test_a_source_is_looked_for_in_its_folder_only(self):
+        """Windows signs in to the server of a \\\\server\\share it is asked about, and a page can name any."""
+        vault, asked, real = self.root / "second-brain", [], pathlib.Path.is_file
+        for p in (self.root / "outside.md", vault / "raw/sources/a.md"):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x", encoding="utf-8")
+        names = ["//host.invalid/share/a.md", "\\\\host.invalid\\share\\a.md", str(self.root / "outside.md"),
+                 "../../../outside.md", "a.md"]
+        write(vault, "sources/s.md", f"---\ntype: source\ntitle: s\nsources: {json.dumps(names)}\n---\n")
+        with mock.patch.object(pathlib.Path, "is_file", lambda p: (asked.append(p), real(p))[1]):
+            found = self.by_type(lint(vault))["missing-source"]
+        self.assertEqual([f["detail"] for f in found], [f"source {name} not found" for name in names[:4]])
+        self.assertEqual({p for p in asked if p.suffix == ".md"} - {vault / "raw/sources/a.md"}, set())
+
+    def test_many_open_brackets_take_no_time(self):
+        for piece in ("[[", "[[a", "[[a#", "[[a|"):
+            start = time.perf_counter()
+            L.LINK.findall(piece * 20000)
+            self.assertLess(time.perf_counter() - start, 1, piece)
 
     def test_index_lines(self):
         write(self.root, "index.md", "# Index\n\n## Concepts\n- [[concepts/alpha|A]] — see [[entities/lonely]]\n"
