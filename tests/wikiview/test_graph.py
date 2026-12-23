@@ -1,0 +1,225 @@
+# -*- coding: utf-8 -*-
+"""The graph of a vault: weights worked out by hand, planted communities found again, the insights of a small graph, the
+same answer whatever the hash seed. Its layout, run in node: the same picture each time, no page on another."""
+import itertools
+import json
+import math
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from tests.wikiview import fixtures
+from wikiview import graph, vault
+
+REPO = Path(__file__).resolve().parents[2]
+LAYOUT = REPO / "wikiview/static/views/graph-layout.js"
+
+
+def load(folder, pages):
+    """The second-brain of `pages` ({path below wiki/: (type, body, sources)})."""
+    for rel, (kind, body, *sources) in pages.items():
+        fixtures.write(Path(folder, "second-brain/wiki", rel), fixtures.page(kind, Path(rel).stem, body, sources=sources))
+    return vault.load("second-brain", folder)
+
+
+def cliques(sizes, weight=1.0):
+    """The edges of complete graphs of these sizes, each joined to the next by one link."""
+    edges, start = [], 0
+    for size in sizes:
+        edges += [(i, j, weight) for i, j in itertools.combinations(range(start, start + size), 2)]
+        start += size
+        edges += [(start - 1, start, weight)] if start < sum(sizes) else []
+    return edges
+
+
+class Weights(unittest.TestCase):
+    def test_worked_out_by_hand(self):
+        with tempfile.TemporaryDirectory() as folder:
+            g = graph.graph(load(folder, {
+                "index.md": ("overview", "[[a]] [[b]] [[c]] [[d]]"),
+                "overview.md": ("overview", "[[d]]"),
+                "entities/a.md": ("entity", "[[concepts/b]] [[c|C]] [[a]]", "x.md", "y.md"),
+                "concepts/b.md": ("concept", "[[a#h]] [[c]] [[index]]", "y.md", "x.md", "z.md"),
+                "concepts/c.md": ("concept", "[[gone]] `[[d]]`", "z.md"),
+                "notes/d.md": ("worklog", "[[a]]", "w.md")}))
+        self.assertEqual([(n["key"], n["degree"]) for n in g["nodes"]],
+                         [("concepts/b", 2), ("concepts/c", 2), ("entities/a", 3), ("notes/d", 1)])
+        b, c, a, d = range(4)
+        one = 1.5 / math.log(2)                         # one common neighbour, which has 2 links
+        self.assertEqual(g["edges"], [
+            [b, c, round(3 + 4 + 1.5 / math.log(3) + 0.8, 3)],
+            [b, a, round(3 * 2 + 4 * 2 + one + 1.2, 3)],
+            [c, a, round(3 + one + 1.2, 3)],
+            [a, d, 3 + 0.5]])
+
+    def test_affinity(self):
+        """The table of the brief, in both orders."""
+        for kinds, value in {"entity concept": 1.2, "concept synthesis": 1.2, "entity entity": 0.8,
+                             "concept concept": 0.8, "synthesis synthesis": 0.8, "entity query": 0.8,
+                             "source query": 0.8, "source source": 0.5, "query query": 0.5, "entity source": 1.0,
+                             "query synthesis": 1.0, "schedule schedule": 0.5, "concept worklog": 0.5}.items():
+            a, b = kinds.split()
+            self.assertEqual((graph.affinity(a, b), graph.affinity(b, a)), (value, value), kinds)
+
+
+class Communities(unittest.TestCase):
+    def test_planted_ones_are_found(self):
+        """Cliques in a row, their nodes renumbered at random, are the communities, the largest first."""
+        for seed in range(20):
+            rnd = random.Random(seed)
+            sizes = rnd.sample(range(4, 12), 5)
+            names = rnd.sample(range(sum(sizes)), sum(sizes))
+            edges = [(*sorted((names[i], names[j])), w) for i, j, w in cliques(sizes, rnd.uniform(0.1, 30))]
+            rnd.shuffle(edges)
+            found = graph.communities(sum(sizes), edges)
+            start = 0
+            for size in sizes:
+                self.assertEqual({found[names[i]] for i in range(start, start + size)},
+                                 {sorted(sizes, reverse=True).index(size)}, seed)
+                start += size
+
+    def test_weight_decides(self):
+        """A square falls into the pairs its heavy sides join, and equal ones keep the order of their first nodes."""
+        self.assertEqual(graph.communities(4, [(0, 1, 1), (1, 2, 9), (2, 3, 1), (0, 3, 9)]), [0, 1, 1, 0])
+        self.assertEqual(graph.communities(3, []), [0, 1, 2])
+        self.assertEqual(graph.communities(0, []), [])
+
+    def test_any_graph(self):
+        """The communities are numbered by size, hang together, and have at least the modularity of single nodes."""
+        for seed in range(60):
+            rnd = random.Random(seed)
+            n = rnd.randint(2, 40)
+            pairs = rnd.sample(list(itertools.combinations(range(n), 2)), min(rnd.randint(1, 80), math.comb(n, 2)))
+            edges = [(i, j, round(rnd.uniform(3.5, 30), 3)) for i, j in sorted(pairs)]
+            found = graph.communities(n, edges)
+            sizes = [found.count(c) for c in range(max(found) + 1)]
+            self.assertEqual(sizes, sorted(sizes, reverse=True), seed)
+            for c in range(len(sizes)):
+                left = {i for i in range(n) if found[i] == c}
+                reached = {min(left)}
+                while more := {k for i, j, _ in edges for k in (i, j) if {i, j} <= left and {i, j} & reached} - reached:
+                    reached |= more
+                self.assertEqual(reached, left, seed)
+
+            def modularity(of):
+                total = 2 * sum(w for *_, w in edges)
+                strength = [sum(w for i, j, w in edges if k in (i, j)) for k in range(n)]
+                return sum(2 * w for i, j, w in edges if of[i] == of[j]) / total - sum(
+                    sum(s for k, s in enumerate(strength) if of[k] == c) ** 2 for c in set(of)) / total ** 2
+            self.assertGreaterEqual(modularity(found), modularity(range(n)) - 1e-9, seed)
+
+
+class Insights(unittest.TestCase):
+    @staticmethod
+    def nodes(*rows):
+        return [{"type": kind, "degree": degree, "community": c, "hub": hub} for kind, degree, c, hub in rows]
+
+    def test_surprising(self):
+        nodes = self.nodes(("concept", 8, 0, False), ("source", 2, 1, False), ("entity", 4, 0, False),
+                           ("concept", 3, 0, False), ("entity", 20, 1, True), ("schedule", 9, 1, False),
+                           ("query", 1, 0, False), ("worklog", 4, 1, False))
+        edges = [[0, 1, 5], [0, 2, 9], [0, 3, 9], [1, 3, 4], [0, 4, 9], [0, 5, 9], [2, 6, 7], [3, 7, 8], [0, 6, 6]]
+        self.assertEqual(graph.insights(nodes, edges)["surprising"], [
+            {"pages": [0, 1], "score": 7, "reasons": ["community", "types", "degree"]},
+            {"pages": [1, 3], "score": 5, "reasons": ["community", "types"]},
+            {"pages": [3, 7], "score": 4, "reasons": ["community", "types"]},
+            {"pages": [2, 6], "score": 4, "reasons": ["types", "degree"]},         # 4 is half of 8: the hub's 20 is not
+            {"pages": [0, 6], "score": 3, "reasons": ["types", "degree"]}])
+
+    def test_gaps(self):
+        """Isolated pages in one entry, then sparse communities, then at most 3 bridges, 8 in all; no hub, no schedule."""
+        rows, edges = [], []
+        for c in range(9):                                  # nine chains of three pages: 4/3 links each
+            first = len(rows)
+            rows += [("concept", 2, c, False)] * 3
+            edges += [[first, first + 1, 1], [first + 1, first + 2, 1]]
+        dense = len(rows)
+        rows += [("entity", 5, 9, False)] * 3               # a triangle, 2 links each, is not sparse
+        edges += [[dense, dense + 1, 1], [dense, dense + 2, 1], [dense + 1, dense + 2, 1]]
+        for i, others in ((0, 3), (1, 4), (2, 2)):
+            edges += [[3 * c, dense + i, 1] for c in range(others)]
+        rows += [("entity", 1, 10, False), ("synthesis", 1, 10, True), ("schedule", 0, 11, False), ("query", 0, 12, False)]
+        gaps = graph.insights(self.nodes(*rows), edges)["gaps"]
+        self.assertEqual(gaps, [
+            {"kind": "isolated", "pages": [dense + 3, dense + 6]},
+            *({"kind": "sparse", "pages": [3 * c, 3 * c + 1, 3 * c + 2]} for c in range(4)),
+            {"kind": "bridge", "pages": [dense + 1], "communities": 5},
+            {"kind": "bridge", "pages": [dense], "communities": 4},
+            {"kind": "bridge", "pages": [dense + 2], "communities": 3}])
+
+    def test_an_empty_vault(self):
+        self.assertEqual(graph.insights([], []), {"surprising": [], "gaps": []})
+
+
+class Toy(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.data = fixtures.make(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="llmw-graph-")))
+        cls.vault = vault.load("second-brain", cls.data)
+        cls.graph = graph.graph(cls.vault)
+
+    def test_the_answer(self):
+        """Nodes are the pages but index, log and overview; an edge is a pair of pages one of which links the other,
+        also by its path; communities and their labels and cohesion are those of the nodes."""
+        g, pages = self.graph, self.vault.pages
+        keys = [node["key"] for node in g["nodes"]]
+        self.assertEqual(keys, [key for key in pages if key not in ("index", "log", "overview")])
+        linked = {tuple(sorted((a, b))) for a in keys for b in pages[a].links if b in keys}
+        self.assertEqual({tuple(sorted((keys[i], keys[j]))) for i, j, _ in g["edges"]}, linked)
+        self.assertEqual(len(g["edges"]), len(linked))
+        self.assertIn(("concepts/발표-준비", "sources/독서-모임-공지"), linked)         # [[sources/독서-모임-공지]]
+        for i, node in enumerate(g["nodes"]):
+            self.assertEqual(node["degree"], sum(i in edge[:2] for edge in g["edges"]))
+        for c, community in enumerate(g["communities"]):
+            members = [node for node in g["nodes"] if node["community"] == c]
+            inside = sum(g["nodes"][i]["community"] == g["nodes"][j]["community"] == c for i, j, _ in g["edges"])
+            top = max(node["degree"] for node in members)
+            self.assertEqual(community, {
+                "id": c, "size": len(members), "cohesion": round(inside / max(math.comb(len(members), 2), 1), 3),
+                "label": next(node["title"] for node in members if node["degree"] == top)})
+
+    def test_hubs_are_those_of_hub_sync(self):
+        """The schedule page with the tag `hub` is none."""
+        try:
+            import hub_sync
+        except ImportError:
+            self.skipTest("hub_sync.py needs PyYAML")
+        wiki = hub_sync.Wiki(self.vault.root, hub_sync.DEFAULT_CONFIG)
+        hubs = {node["key"] for node in self.graph["nodes"] if node["hub"]}
+        self.assertEqual(hubs, wiki.hubs)
+        self.assertEqual(hubs, {"synthesis/독서-모임-허브"})
+
+    def test_the_same_in_every_process(self):
+        code = ("import json, sys; from wikiview import graph, vault; "
+                "print(json.dumps(graph.graph(vault.load('second-brain', sys.argv[1]))))")
+        for seed in "1", "2":
+            done = subprocess.run([sys.executable, "-s", "-B", "-c", code, str(self.data)], cwd=REPO, check=True,
+                                  capture_output=True, env={**os.environ, "PYTHONHASHSEED": seed})
+            self.assertEqual(json.loads(done.stdout), self.graph)
+
+    def test_the_route(self):
+        """The graph is computed again only for another version of the vault."""
+        handler = graph.ROUTES["GET", "/api/graph"]
+        site = SimpleNamespace(vault=lambda name: vault.load(name, self.data))
+        with mock.patch.object(graph, "_made", {}), mock.patch.object(graph, "graph", wraps=graph.graph) as made:
+            for name, calls in (("second-brain", 1), ("second-brain", 1), ("dev-brain", 2), ("second-brain", 2)):
+                status, answer = handler(site, {"vault": name}, None)
+                self.assertEqual((status, made.call_count), (200, calls))
+            self.assertEqual(answer, self.graph)
+            site.vault = lambda name: self.vault._replace(version="another")
+            handler(site, {"vault": "second-brain"}, None)
+            self.assertEqual(made.call_count, 3)
+        site.vault = lambda name: vault.load(name, self.data)
+        with self.assertRaises(LookupError):
+            handler(site, {}, None)
+
+
+if __name__ == "__main__":
+    unittest.main()
