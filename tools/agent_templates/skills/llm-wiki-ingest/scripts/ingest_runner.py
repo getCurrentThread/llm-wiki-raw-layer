@@ -27,7 +27,7 @@ back and counts as failed (restore_pages, restore_logs); what it wrote is kept i
 that was killed with its run is checked the same way at the next one (recover), against the history's last commit:
 <state>\call.json says that a call is under way.
 
-After a run of dev-brain (not --dry-run, not busy) while jobs\project-vaults\registry.json exists: project_vaults.py
+After a run of dev-brain (not --dry-run, not busy, not ended in an error) while jobs\project-vaults\registry.json exists: project_vaults.py
 apply, then mirror (plan D: pages move to the project vaults), once the lock is released; the result goes to run.log.
 
 Exit codes: 0 done (failures are recorded in state.json) | 75 another run holds the lock, or the run stopped on a
@@ -415,6 +415,10 @@ def recover(vault, state_dir):
                                () if killed["part"] else killed["batch"])
     log(state_dir, {"time": datetime.datetime.now().isoformat(timespec="seconds"), "kind": "recover", "restored": logs,
                     "restored_pages": len(pages_back)})
+    before = mark.stat().st_mtime - 2       # a file put back is not one the next call wrote (named)
+    for p, text in old.items():
+        if p.exists() and p.read_bytes() == text:
+            os.utime(p, (before, before))
     mark.unlink()
     return len(logs) + len(pages_back)
 

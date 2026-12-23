@@ -761,6 +761,16 @@ class HistoryTest(unittest.TestCase):
         self.killed()
         self.assertEqual(self.go()[0]["done_without_page"], 0)
 
+    def test_a_page_recover_puts_back_is_no_work_of_the_next_call(self):
+        """Its source has changed since: when the next call stops on a limit, it still waits for one."""
+        self.go()
+        self.v.src("c/small/2026-01.md", "more text")
+        (self.v.root / "wiki" / "sources" / "c-small-2026-01.md").write_bytes(b"cut")
+        self.killed()
+        self.go(mock.Mock(return_value={"rc": 1, "json": {}, "stderr": "usage limit", "timeout": False}))
+        self.assertEqual(self.recoveries(), [([], 1)])
+        self.assertEqual(R.load_state(self.state_dir)["files"]["c/small/2026-01.md"]["status"], "pending")
+
     def test_recover_follows_the_rules_of_a_finished_call(self):
         w = self.v.root / "wiki"
         own = self.entity("own", ["c/small/2026-01.md"])
