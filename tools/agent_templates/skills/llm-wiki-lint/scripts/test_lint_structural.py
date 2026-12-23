@@ -66,6 +66,20 @@ class LintStructuralTest(unittest.TestCase):
         self.assertEqual([(f["page"], f["severity"]) for f in self.by_type(lint(self.root))["bad-frontmatter"]],
                          [("concepts/alpha", "warning"), ("concepts/beta", "warning"), ("entities/lonely", "warning")])
 
+    def test_frontmatter_values(self):
+        """each shape a value has in the vaults, and what the reader makes of it; page_sources is its list reader."""
+        text = ("---\r\ntype: concept  # a note\r\ntitle: \"회의 \\\"정리\\\": 10월\"\r\ntags: [a, 'b, c', \"d\", it's]\r\n"
+                "related:\r\n  - x\r\n- 'y''z'\r\nsources: [\"a/1, 2.md\", b/3.md]\r\n"
+                "sources: [\"later.md\"]\r\nempty: []\r\n"
+                "note: >\r\n  two\r\n  lines\r\nwin: \"C:\\Sub\"\r\nhalf: \"\\ud83d\"\r\n---\r\ntitle: body\r\n")
+        self.assertEqual(L.frontmatter(text), {
+            "type": "concept", "title": '회의 "정리": 10월', "tags": ["a", "b, c", "d", "it's"], "related": ["x", "y'z"],
+            "sources": ["a/1, 2.md", "b/3.md"], "empty": [], "note": "two lines", "win": "C:\\Sub", "half": "\\ud83d"})
+        self.assertEqual(L.page_sources(text), ["a/1, 2.md", "b/3.md"])
+        self.assertEqual([L.page_sources(f"---\nsources:{v}\n---\n") for v in ("", " a.md", "\n- \"a, b.md\"")],
+                         [[], ["a.md"], ["a, b.md"]])
+        self.assertEqual((L.frontmatter("no block"), L.page_sources("")), ({}, []))
+
     def sources(self, vault):
         write(vault, "sources/s.md", '---\ntype: source\ntitle: x\nsources: ["a/here.md", "a/moved, 1.md", "a/gone.md", '
                                      '"wiki/concepts/beta.md", "beta"]\n---\n')
