@@ -27,7 +27,8 @@ def lint(site, query, body):
 
 @functools.lru_cache(maxsize=4)
 def _lint(root, version):
-    """The findings while the pages are those of `version`; a raw source that came or went alone does not count."""
+    """The findings while the pages are those of `version`: a change of raw sources or lint-config.json alone does not
+    count."""
     return lint_structural.lint(root)
 
 
@@ -35,14 +36,25 @@ def progress(site, query, body):
     vault = site.vault(query.get("vault", ""))
     # the lock first: a run that ends in between has its `run` record by the time the log is read
     held = runner.held(vault.state / "ingest.lock")
-    answer = {"held": held, "ingest": _progress(vault.state, held, vault.root / "raw" / "sources")}
+    state = vault.state / "state.json"
+    answer = {"held": held,
+              "ingest": _progress(vault.state, held and _goes(vault.state, state), vault.root / "raw" / "sources")}
     digest = vault.state.parent / "digest"
     if vault.name == "dev-brain" and digest.is_dir():       # its digests, written under the lock of its ingest
-        answer["digest"] = _progress(digest, held)
+        answer["digest"] = _progress(digest, held and _goes(digest, state))
     return 200, answer
 
 
-def _progress(folder, held, sources=None):
+def _goes(folder, state):
+    """Whether the calls at the end of the folder's run.log can be those of the run that holds the lock, which does not
+    say whose it is. An ingest saves `state`, its state.json, before its first call: a log that is older ends with what
+    a killed run left. A digest run leaves no such mark, so that what a killed run left can read as its own."""
+    log = folder / "run.log"
+    saved = state.stat().st_mtime_ns if state.exists() else 0      # first: a call that ends now saves, then logs
+    return log.exists() and log.stat().st_mtime_ns >= saved
+
+
+def _progress(folder, goes, sources=None):
     """{"statuses": {status: entries}, "parts": {"files", "total", "done"}, "runs"} of a state folder; `parts` counts
     the entries that go in parts, also those that are done or failed by now. An entry whose file is no longer in
     `sources` is left out: the state keeps it for good, and no run looks at it."""
@@ -51,7 +63,7 @@ def _progress(folder, held, sources=None):
     parts = [(total, e.get("parts_done", 0)) for e in entries if (total := e.get("parts_total") or e.get("parts"))]
     return {"statuses": {status: statuses[status] for status in STATUSES},
             "parts": {"files": len(parts), "total": sum(t for t, _ in parts), "done": sum(d for _, d in parts)},
-            "runs": _runs(folder / "run.log", held)}
+            "runs": _runs(folder / "run.log", goes)}
 
 
 def _entries(path):
@@ -71,14 +83,15 @@ def _entries(path):
 @functools.lru_cache(maxsize=4)
 def _read(path, mtime_ns, size):
     """Kept while the file is the same, so that a polling screen does not open it: Windows refuses the runner's
-    os.replace while somebody has the file open, and that would end a run."""
+    os.replace while somebody has the file open."""
     state = json.loads(path.read_bytes())
     return state.get("files") or state.get("digests") or {}
 
 
-def _runs(path, held):
+def _runs(path, goes):
     """The last RUNS runs of run.log, the newest last. A run is the calls before its `run` record. Calls without one
-    are of a run that was killed or, at the end of the log while the lock is held, of the one that goes now."""
+    are of a run that was killed or, at the end of the log when `goes`, of the one that goes now. The log does not say
+    where that one began: calls a killed run left there count as its own until its `run` record tells them apart."""
     runs, calls = [], []
     for rec in _records(path):
         if rec.get("kind") in CALLS:
@@ -93,7 +106,7 @@ def _runs(path, held):
             if ran <= len(calls):               # else its first calls rolled out of the log, and its cost with them
                 runs.append(_run("error" if rec.get("status") == "error" else "ended", calls[len(calls) - ran:], rec))
             calls = []
-    if calls and held:
+    if calls and goes:
         runs.append({**_run("running", calls),
                      "last": {k: calls[-1][k] for k in ("time", "outcome", "seconds", "cost_usd")}})
     elif calls:

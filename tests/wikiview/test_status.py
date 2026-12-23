@@ -100,6 +100,30 @@ class Status(unittest.TestCase):
             self.assertIs(self.ask("/api/progress")["held"], True)
             self.assertIs(self.ask("/api/progress", "dev-brain")["held"], False)
 
+    def test_a_killed_run_is_not_the_one_that_goes_now(self):
+        """The two runners share the lock. The real ingest runner goes here, with calls that end in an error, after an
+        ingest and a digest that were killed between two calls."""
+        root, state, digest = self.data / "dev-brain", self.data / "jobs/ingest-dev", self.data / "jobs/digest"
+        fixtures.write(root / "raw/sources/claudecode/긴 대화 (0a0a0a0a)/2026-12.md", "가" * runner.BATCH_CHARS)
+        digest.mkdir()
+        call = {**CALL, "time": "2026-12-01T03:00:00"}
+        runner.log(state, call)
+        runner.log(digest, {**call, "kind": "digest"})
+        seen = []
+
+        def look(*_):
+            answer = self.ask("/api/progress", "dev-brain")
+            newest = [answer[part]["runs"][-1] for part in ("ingest", "digest")]
+            seen.append([(run["end"], "last" in run) for run in newest])
+            return {"rc": 1, "json": None, "stderr": "", "timeout": False}
+        with runner.locked(state / "ingest.lock"):
+            runner.run(root, state, (), 2, runner.OVERSIZE, False, look)
+        runner.log(digest, {**call, "kind": "digest"})
+        with runner.locked(state / "ingest.lock"):
+            look()
+        killed, running = ("killed", False), ("running", True)
+        self.assertEqual(seen, [[killed, killed], [running, killed], [("ended", False), running]])
+
     def test_the_last_runs_only(self):
         runs = self.runs(*({"kind": "run", "ran": 0} for _ in range(20)))
         self.assertEqual([r["time"][14:16] for r in runs], [f"{i:02d}" for i in range(6, 20)])
