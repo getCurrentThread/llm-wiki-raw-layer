@@ -36,13 +36,14 @@ class Killed(BaseException):
 
 
 class Site:
-    """The server's, as far as a handler sees it."""
+    """The server's, as far as a handler sees it, but that a vault stays as it was read until changed() is called."""
 
     def __init__(self, data):
         self.data, self.vaults = data, {}
 
     def vault(self, name):
-        self.vaults[name] = vault.load(name, self.data, self.vaults.get(name))
+        if name not in self.vaults:
+            self.vaults[name] = vault.load(name, self.data)
         return self.vaults[name]
 
     def changed(self, name):
@@ -67,6 +68,8 @@ class Case(unittest.TestCase):
         self.root, self.state = self.data / "second-brain", self.data / "jobs/ingest"
 
     def page(self, key=PAGE):
+        """As the file is now."""
+        self.site.changed("second-brain")
         return self.site.vault("second-brain").pages[key]
 
     def save(self, text, key=PAGE, sha256=None):
@@ -214,6 +217,31 @@ class Save(Case):
             self.save(got["text"] + "더\n")
         self.assertFalse(page.path.exists())
 
+    def test_a_write_from_elsewhere_during_the_commit(self):
+        """Obsidian puts its own text over the one just saved, before git has read that one or after. The answer is no
+        200 with a text that is not the person's, and a save from the older text is still told of theirs."""
+        commit = ingest_runner.commit_vault
+        for order in ("write, commit", "commit, write"):
+            with self.subTest(order):
+                page = self.page()
+                theirs = page.text + f"- {order}\n"
+
+                def overtaken(*args, order=order, page=page, theirs=theirs):
+                    if order == "commit, write":
+                        commit(*args)
+                    fixtures.write(page.path, theirs)
+                    if order == "write, commit":
+                        commit(*args)
+                with mock.patch.object(ingest_runner, "commit_vault", overtaken):
+                    got = self.save(page.text + "더\n")
+                want = 409, {"error": "changed", "text": theirs, "sha256": self.page().sha256}
+                self.assertEqual(got, want)
+                self.assertEqual(self.save(page.text + "더 더\n", sha256=page.sha256), want)
+                self.assertEqual(self.page().text, theirs)
+        with mock.patch.object(ingest_runner, "commit_vault", lambda *_: self.page().path.unlink()), \
+                self.assertRaises(LookupError):
+            self.save(self.page().text + "더\n")
+
     def test_a_killed_ingest_call_is_undone_first(self):
         """It had cut the page short: the save of the cut text is a 409 with the whole one, and it takes the commit
         that the recovery leaves to its caller."""
@@ -261,6 +289,7 @@ class Save(Case):
 
 class Create(Case):
     def create(self, type, title, name="second-brain"):
+        self.site.changed(name)
         return edit.create(self.site, {}, {"vault": name, "type": type, "title": title})
 
     def findings(self):

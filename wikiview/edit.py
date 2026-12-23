@@ -5,15 +5,16 @@ the one the text was made from: a reader sees the old page or the new one, and a
 answered, not lost.
 
 Not covered:
-- A program that writes without the lock between that look and the replacement (a few ms): its edit is lost, or, when it
-  writes just after, the one made here. hub_sync.py looks at the text the same way before it writes.
-- Obsidian with the same page open and typed text not saved yet: it writes its own text over this one within seconds.
-  This one is then in the history.
+- A program that writes without the lock between that look and the replacement (a few ms): its edit is lost.
+- One that then puts its own text over the one saved here: hub_sync.py, when it looked at the page just before, or,
+  within seconds, Obsidian with the page open and typed text not saved yet. As long as the save is not answered (its
+  commit runs) it becomes a 409 with the other text; after that only the history has the one saved here.
 - The text a save replaces is in the history only when a run or a save committed it, as with an edit in Obsidian.
 - An ingest run that starts during a save (about half a second) finds the lock taken and ends; the next one does its
   work.
 - A new page is three files. When the process is killed between them, the page is there and index.md or log.md does not
-  name it: the page goes first, so that index.md never names one that is not there."""
+  name it: the page goes first, so that index.md never names one that is not there.
+- A page with bytes that are not UTF-8: a save writes U+FFFD in their place, as the editor showed them."""
 import contextlib
 import hashlib
 import json
@@ -35,7 +36,7 @@ def save(site, _query, body):
     /api/page answers it, and "history": false when it is saved but could not be committed (the next commit takes it).
     A text the file already holds is neither written nor committed. Refused, and nothing written: 403 "locked"; 409
     "changed" with the text of the file; 422 "frontmatter"; 423 "busy" (an ingest run) or "open" (another program keeps
-    the file from being replaced)."""
+    the file from being replaced). 409 also when another program wrote the page while the save was committed."""
     if not all(isinstance(body.get(field), str) for field in ("vault", "key", "text", "sha256")):
         return 400, {"error": "request"}
     name, key, text = body["vault"], body["key"], body["text"].replace("\r\n", "\n")
@@ -54,21 +55,28 @@ def _save(site, name, key, text, sha256):
     why = lint.frontmatter_error(text)
     new = text if why else _touched(text)
     if page.text in (text, new):
-        return 200, {**_answer(site, name, key), "history": True}
+        return _saved(site, name, key, page.sha256)
     if page.sha256 != sha256:
         return 409, {"error": "changed", "text": page.text, "sha256": page.sha256}
     if why:
         return 422, {"error": "frontmatter", "message": why}
-    written = _replace(page.path, sha256, _encoded(new, page.path), v.state / "edit.tmp")
+    data, history = _encoded(new, page.path), True
+    if _replace(page.path, sha256, data, v.state / "edit.tmp"):
+        try:
+            ingest.commit_vault(v.root, v.state, "edit in the viewer")
+        except Exception:  # noqa: BLE001 -- the page is saved, and the answer says so
+            history = False
     site.changed(name)
-    if not written:
-        return _save(site, name, key, text, sha256)     # changed since the model read it: now a 409, or a 404
-    history = True
-    try:
-        ingest.commit_vault(v.root, v.state, "edit in the viewer")
-    except Exception:  # noqa: BLE001 -- the page is saved, and the answer says so
-        history = False
-    return 200, {**_answer(site, name, key), "history": history}
+    return _saved(site, name, key, hashlib.sha256(data).hexdigest(), history)
+
+
+def _saved(site, name, key, sha256, history=True):
+    """The answer to a save after which the file has this SHA-256. When it has another one, somebody wrote it meanwhile:
+    a 409, for the browser takes the text of a 200 for the person's own."""
+    page = _answer(site, name, key)
+    if page["sha256"] != sha256:
+        return 409, {"error": "changed", "text": page["text"], "sha256": page["sha256"]}
+    return 200, {**page, "history": history}
 
 
 def create(site, _query, body):
@@ -144,7 +152,7 @@ def _touched(text):
 
 
 def _encoded(text, path):
-    """The bytes of `text` with the line ends of the file `path`."""
+    """The bytes of `text`, every line end CRLF when the file `path` has one."""
     return (text.replace("\n", "\r\n") if b"\r\n" in path.read_bytes() else text).encode("utf-8")
 
 
