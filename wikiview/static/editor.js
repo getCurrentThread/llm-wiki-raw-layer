@@ -97,6 +97,7 @@ export function edit(root, ctx, page, close) {
     state.dataset.kind = kind;
     if (state.textContent !== text) state.textContent = text;           // a screen reader says every change
     if (told !== (saving || dirty())) ctx.setDirty(told = !told);
+    if (!ask.hidden && !saving && !dirty()) resume();                   // a save answered the question
   }
 
   function render() {
@@ -178,13 +179,18 @@ export function edit(root, ctx, page, close) {
     area.focus();
   }
 
-  function leave() {
-    if (!saving && !dirty()) return done();
+  async function leave() {
+    const waits = saving;
+    await running;
+    if (!dirty()) return done();
+    if (waits && !conflict.hidden) return;                              // refused: the two texts ask already
     ask.hidden = false;
     ask.querySelector("button").focus();
   }
 
-  function done() {
+  async function done() {
+    await running;                                                      // `last` is the page that it saves
+    if (!view.isConnected) return;
     clearTimeout(timer);
     ctx.setDirty(false);
     close(last);
