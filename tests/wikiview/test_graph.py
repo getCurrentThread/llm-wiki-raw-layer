@@ -25,7 +25,8 @@ LAYOUT = REPO / "wikiview/static/views/graph-layout.js"
 def load(folder, pages):
     """The second-brain of `pages` ({path below wiki/: (type, body, sources)})."""
     for rel, (kind, body, *sources) in pages.items():
-        fixtures.write(Path(folder, "second-brain/wiki", rel), fixtures.page(kind, Path(rel).stem, body, sources=sources))
+        text = fixtures.page(kind, Path(rel).stem, body, sources=sources)
+        fixtures.write(Path(folder, "second-brain/wiki", rel), text)
     return vault.load("second-brain", folder)
 
 
@@ -134,7 +135,7 @@ class Insights(unittest.TestCase):
             {"pages": [0, 6], "score": 3, "reasons": ["types", "degree"]})])
 
     def test_gaps(self):
-        """Isolated pages in one entry, then sparse communities, then at most 3 bridges, 8 in all; no hub, no schedule."""
+        """Isolated pages in one entry, then sparse communities, then 3 bridges at most, 8 in all; no hub, no schedule."""
         rows, edges = [], []
         for c in range(9):                                  # nine chains of three pages: 4/3 links each
             first = len(rows)
@@ -145,7 +146,8 @@ class Insights(unittest.TestCase):
         edges += [[dense, dense + 1, 1], [dense, dense + 2, 1], [dense + 1, dense + 2, 1]]
         for i, others in ((0, 3), (1, 4), (2, 2)):
             edges += [[3 * c, dense + i, 1] for c in range(others)]
-        rows += [("entity", 1, 10, False), ("synthesis", 1, 10, True), ("schedule", 0, 11, False), ("query", 0, 12, False)]
+        rows += [("entity", 1, 10, False), ("synthesis", 1, 10, True), ("schedule", 0, 11, False),
+                 ("query", 0, 12, False)]
         gaps = graph.insights(self.nodes(*rows), edges)["gaps"]
         self.assertEqual(gaps, [
             {"kind": "isolated", "pages": [dense + 3, dense + 6]},

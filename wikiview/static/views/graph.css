@@ -56,6 +56,7 @@
 .graph-insights .card span, .graph-insights .card em { color: var(--muted); }
 .graph-insights .card .icon-btn { position: absolute; top: 4px; right: 4px; }
 
-.graph-preview > header { display: flex; align-items: center; gap: 6px; }
+.graph-preview { padding: 10px 16px 32px; }
+.graph-preview > header { display: flex; align-items: center; gap: 6px; margin-bottom: 14px; }
 .graph-preview > header strong { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-weight: 400; }
 .graph-preview svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; }

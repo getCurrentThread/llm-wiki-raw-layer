@@ -1,4 +1,4 @@
-// Where the pages of the graph stand. Runs in a Web Worker of graph.js, so the page never freezes, and in node.
+// Where the pages of the graph stand. It runs in a Web Worker of graph.js, so the page never freezes, and in node.
 // A page starts where the hash of its key puts it and nothing here is random: the same graph gives the same picture.
 
 const TICKS = 220
@@ -74,4 +74,4 @@ export function layout({ keys, radii, edges, on }) {
   return at
 }
 
-globalThis.onmessage = ({ data }) => { const at = layout(data); postMessage(at, [at.buffer]) }
+if (globalThis.WorkerGlobalScope) onmessage = ({ data }) => postMessage(layout(data))       // the page imports hash()

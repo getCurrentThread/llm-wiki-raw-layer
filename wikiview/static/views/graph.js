@@ -1,5 +1,5 @@
-// The graph of a vault (GET /api/graph) on a canvas, with its legend and its insights. A page that is switched off keeps
-// its place; 다시 배치 lays out what is shown. The lists of pages in the legend are the way in without a mouse.
+// The graph of a vault (GET /api/graph) on a canvas, with its legend and its insights. A page that is switched off
+// keeps its place; 다시 배치 lays out what is shown. The legend's lists of pages are the way in without a mouse.
 import { h } from "../dom.js"
 import { parse, toDom } from "../markdown.js"
 import { hash } from "./graph-layout.js"
@@ -8,9 +8,9 @@ const TYPES = { overview: "개요", entity: "엔티티", concept: "개념", sour
   query: "질의", schedule: "일정", worklog: "작업기록", digest: "월간요약", other: "기타" }
 const ICONS = {
   graph: "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4",
-  type: "M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4zM7.5 7.5h.01",
+  type: "M3 4v7.5l9.5 9.5 8.5-8.5L11.5 3H4a1 1 0 0 0-1 1M7.5 7.5h.01",
   community: "M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5",
-  insights: "M9 18h6M10 22h4M15 14c.2-1 .7-1.7 1.5-2.5A5.5 5.5 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5",
+  insights: "M9 18h6M10 21.5h4M9 14.5c0-1.5-3-3-3-6.5a6 6 0 0 1 12 0c0 3.5-3 5-3 6.5",
   layout: "M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5",
   in: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M21 21l-5-5M11 8v6M8 11h6",
   out: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M21 21l-5-5M8 11h6",
@@ -21,6 +21,7 @@ const ICONS = {
 }
 const COLOURS = 12              // of the communities, --graph-1 to --graph-12; the next twelve are drawn as rings
 const ALONE = -1                // the legend's one group for all communities of a single page
+const LEGEND = 240              // pixels it takes at the left of the canvas
 const CLASSES = 6               // of edges by weight, each drawn as one path
 const DISMISSED = "wiki.graph.dismissed"        // in localStorage: the ids of the insights this browser hides
 const kept = new Map()          // vault -> its state (see mount), so that Back finds the picture as it was
@@ -37,11 +38,12 @@ const number = (n) => n.toLocaleString("ko")
 const kind = (node) => TYPES[node.type] ? node.type : "other"
 const cut = (text, n) => text.length > n ? text.slice(0, n - 1).trimEnd() + "…" : text
 
-/** The canvas: its camera, what is under the pointer, and the drawing. Pages are places in graph.nodes. */
+/** The canvas: its camera, what is under the pointer, and the drawing. A page is its place in graph.nodes; `at` are the
+    places graph-layout.js gave them, null until then. `lit`: a Set of the pages all others are dimmed for. */
 class Picture {
   /** act: {open(i), go(i), clear()} for a click on a page, a double click, a click beside all pages. */
   constructor(canvas, act) {
-    Object.assign(this, { canvas, act, pen: canvas.getContext("2d"), wide: 0, high: 0, camera: null, at: null, shown: [],
+    Object.assign(this, { canvas, pen: canvas.getContext("2d"), wide: 0, high: 0, camera: null, at: null, shown: [],
       hover: null, lit: null, selected: null, colours: new Map(), texts: new Map() })
     let from = null, dragged = false, timer = 0
     const place = (event) => {
@@ -63,15 +65,17 @@ class Picture {
     })
     canvas.addEventListener("pointerup", () => { dragged = Boolean(from?.moved); from = null })
     canvas.addEventListener("click", (event) => {
-      const i = this.at && !dragged ? this.under(...place(event)) : null
-      if (dragged || event.detail > 1) return
-      clearTimeout(timer)
-      this.selected = i
+      if (!this.at || dragged || event.detail > 1) return
+      const i = this.selected = this.under(...place(event))
       this.redraw()
+      clearTimeout(timer)
       // The panel that a click opens takes room from the canvas: a second click must not find something else there.
       timer = setTimeout(() => i === null ? act.clear() : act.open(i), 230)
     })
-    canvas.addEventListener("dblclick", () => { clearTimeout(timer); if (this.selected !== null) act.go(this.selected) })
+    canvas.addEventListener("dblclick", () => {
+      clearTimeout(timer)
+      if (this.selected !== null) act.go(this.selected)
+    })
     canvas.addEventListener("pointercancel", () => { from = null })
     canvas.addEventListener("pointerleave", () => this.point(null))
     canvas.addEventListener("wheel", (event) => {
@@ -79,8 +83,9 @@ class Picture {
       this.zoom(Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0015)), ...place(event))
     }, { passive: false })
     canvas.addEventListener("keydown", (event) => {
-      const [dx, dy] = { ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] }[event.key] ?? []
-      if (dx !== undefined && this.at) this.move({ ...this.camera, x: this.camera.x + dx, y: this.camera.y + dy })
+      if (!this.at) return
+      const step = { ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] }[event.key]
+      if (step) this.move({ ...this.camera, x: this.camera.x + step[0], y: this.camera.y + step[1] })
       else if (event.key === "+" || event.key === "=") this.zoom(1.4)
       else if (event.key === "-") this.zoom(1 / 1.4)
       else if (event.key === "0") this.fit()
@@ -101,10 +106,10 @@ class Picture {
     })
   }
 
-  /** The pages to draw, the largest first, and the name of the CSS colour of each: name(i), and ring(i). */
+  /** The pages to draw, the largest first; name(i): the CSS variable of a page's colour; ring(i): drawn as a ring. */
   show(shown, name, ring) {
     Object.assign(this, { shown, name, ring })
-    if (this.at) this.redraw()
+    this.redraw()
   }
 
   resize(wide, high) {
@@ -113,7 +118,7 @@ class Picture {
     this.canvas.height = Math.round(high * devicePixelRatio)
     if (!this.at || !wide) return
     if (this.whole || !this.camera) this.fit()
-    else if (this.selected !== null && !this.inside(this.selected)) this.centre(this.selected)
+    if (this.selected !== null && !this.inside(this.selected)) this.centre(this.selected)
     this.draw()             // at once: a canvas that was resized is empty
   }
 
@@ -123,7 +128,11 @@ class Picture {
   y(i) { return this.camera.y + this.at[2 * i + 1] * this.camera.k }
   /** On the screen: a circle grows by the root of the zoom, so that zooming in parts the pages. */
   radius(i) { return Math.max(3, this.radii[i] * Math.sqrt(this.camera.k)) }
-  inside(i) { return this.x(i) > 0 && this.x(i) < this.wide && this.y(i) > 0 && this.y(i) < this.high }
+  /** In view, and not under the legend. */
+  inside(i) {
+    const { left, top } = this.canvas.getBoundingClientRect()
+    return document.elementFromPoint(left + this.x(i), top + this.y(i)) === this.canvas
+  }
 
   /** All of these pages in view. While that is the whole graph (`whole`), a resize fits it again. */
   fit(pages = this.shown) {
@@ -133,8 +142,9 @@ class Picture {
       left = Math.min(left, this.at[2 * i]); right = Math.max(right, this.at[2 * i])
       top = Math.min(top, this.at[2 * i + 1]); bottom = Math.max(bottom, this.at[2 * i + 1])
     }
-    const k = Math.max(0.05, Math.min(2.2, (this.wide - 120) / (right - left), (this.high - 80) / (bottom - top)))
-    this.camera = { k, x: (this.wide - (left + right) * k) / 2, y: (this.high - (top + bottom) * k) / 2 }
+    const wide = this.wide - Math.max(0, Math.min(LEGEND, this.wide - this.high))       // beside it where there is room
+    const k = Math.max(0.05, Math.min(2.2, (wide - 120) / (right - left), (this.high - 80) / (bottom - top)))
+    this.camera = { k, x: this.wide - (wide + (left + right) * k) / 2, y: (this.high - (top + bottom) * k) / 2 }
     this.whole = pages === this.shown
     this.redraw()
   }
@@ -183,14 +193,21 @@ class Picture {
     return this.colours.get(name)
   }
 
+  /** The theme has changed. */
+  recolour = () => {
+    this.colours.clear()
+    this.redraw()
+  }
+
   draw() {
     cancelAnimationFrame(this.queued)
     this.queued = null
     if (!this.at || !this.camera) return
-    const { pen, wide, high, hover, selected } = this, thick = Math.min(1.6, Math.max(0.7, Math.sqrt(this.camera.k)))
+    const { pen, wide, high, hover, selected, shown } = this
+    const thick = Math.min(1.6, Math.max(0.7, Math.sqrt(this.camera.k)))
     const bright = hover === null ? this.lit : new Set([hover, ...this.near[hover]])
-    const drawn = new Set(this.shown), x = [], y = [], r = []
-    for (const i of this.shown) { x[i] = this.x(i); y[i] = this.y(i); r[i] = this.radius(i) }
+    const drawn = new Set(shown), x = [], y = [], r = []
+    for (const i of shown) { x[i] = this.x(i); y[i] = this.y(i); r[i] = this.radius(i) }
     pen.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
     pen.fillStyle = this.css("--ground")
     pen.fillRect(0, 0, wide, high)
@@ -215,7 +232,7 @@ class Picture {
     pen.strokeStyle = this.css("--ground")
     pen.lineWidth = 1.5
     const circle = (i, radius) => { pen.beginPath(); pen.arc(x[i], y[i], radius, 0, 2 * Math.PI) }
-    const order = bright ? [...this.shown.filter((i) => !bright.has(i)), ...this.shown.filter((i) => bright.has(i))] : this.shown
+    const order = bright ? [...shown.filter((i) => !bright.has(i)), ...shown.filter((i) => bright.has(i))] : shown
     const visible = order.filter((i) => x[i] > -r[i] && x[i] < wide + r[i] && y[i] > -r[i] && y[i] < high + r[i])
     for (const i of visible) {
       pen.globalAlpha = !bright || bright.has(i) ? 1 : 0.15
@@ -237,8 +254,9 @@ class Picture {
 
   /** The titles, those of the largest pages first, each only where none is yet. Zooming in makes room for more. */
   label(visible, bright, x, y, r) {
-    const { pen, hover, selected } = this, boxes = [], first = [hover, selected].filter((i) => visible.includes(i))
-    const others = visible.filter((i) => !first.includes(i) && (bright ? bright.has(i) : r[i] >= 6.5))
+    const { pen, hover, selected } = this, boxes = []
+    const first = [hover, selected].filter((i) => visible.includes(i))
+    const others = visible.filter((i) => bright ? bright.has(i) : r[i] >= 6.5)
     pen.font = `600 12px ${getComputedStyle(this.canvas).fontFamily}`
     pen.textBaseline = "middle"
     pen.lineJoin = "round"
@@ -248,8 +266,9 @@ class Picture {
     for (const i of new Set([...first, ...others])) {
       const text = i === hover ? this.nodes[i].title : cut(this.nodes[i].title, 24)
       if (!this.texts.has(text)) this.texts.set(text, pen.measureText(text).width)
-      const width = this.texts.get(text), after = x[i] + r[i] + 4, before = x[i] - r[i] - 4 - width
-      const left = after + width > this.wide && before > 0 ? before : after, right = left + width, top = y[i] - 8, bottom = y[i] + 8
+      const width = this.texts.get(text), beside = r[i] + (i === selected ? 8 : 4), before = x[i] - beside - width
+      const left = x[i] + beside + width > this.wide && before > 0 ? before : x[i] + beside
+      const right = left + width, top = y[i] - 8, bottom = y[i] + 8
       if (boxes.some((box) => left < box[2] && right > box[0] && top < box[3] && bottom > box[1])) continue
       boxes.push([left - 4, top, right + 4, bottom])
       pen.strokeText(text, left, y[i])
@@ -268,24 +287,27 @@ function refill(box, ...children) {
 
 /** What the card of an insight says: [title, reason, advice]. */
 function words({ nodes, communities }, card) {
-  const [i, j] = card.pages, title = (page) => nodes[page].title, many = number(card.pages.length)
-  const reasons = { community: "서로 다른 묶음을 잇습니다.", types: `유형이 다릅니다(${[i, j].map((page) =>
-    page === undefined ? "" : TYPES[kind(nodes[page])]).join(", ")}).`, degree: "링크가 적은 쪽이 많은 쪽과 이어집니다." }
+  const [i, j] = card.pages, many = number(card.pages.length)
+  const title = (page) => nodes[page].title, type = (page) => TYPES[kind(nodes[page])]
   return {
-    surprising: () => [`${title(i)} ↔ ${title(j)}`, card.reasons.map((reason) => reasons[reason]).join(" ")],
-    isolated: () => [`고립된 쪽 ${many}개`, card.pages.slice(0, 5).map(title).join(", ") +
+    surprising: () => [`${title(i)} ↔ ${title(j)}`, card.reasons.map((reason) => ({
+      community: "서로 다른 묶음을 잇습니다.", types: `유형이 다릅니다(${type(i)}, ${type(j)}).`,
+      degree: "링크가 적은 페이지가 많은 페이지와 이어집니다." })[reason]).join(" ")],
+    isolated: () => [`고립된 페이지 ${many}개`, card.pages.slice(0, 5).map(title).join(", ") +
       (card.pages.length > 5 ? ` 외 ${number(card.pages.length - 5)}개` : ""),
-    "링크가 하나뿐이거나 없습니다. 관련된 쪽과 [[링크]]로 이어 보세요."],
-    sparse: () => [`느슨한 묶음: ${communities[nodes[i].community].label}`, `쪽 ${many}개가 서로 드물게 이어져 있습니다.`,
+    "링크가 하나뿐이거나 없습니다. 관련된 페이지와 [[링크]]로 이어 보세요."],
+    sparse: () => [`느슨한 묶음: ${communities[nodes[i].community].label}`, `페이지 ${many}개가 서로 드물게 이어져 있습니다.`,
       "묶음 안에서 빠진 링크가 없는지 살펴보세요."],
     bridge: () => [`다리 역할: ${title(i)}`, `서로 다른 묶음 ${card.communities}개와 이어집니다.`,
-      "여러 주제가 이 쪽을 거칩니다. 내용이 얇으면 먼저 보강하세요."],
+      "여러 주제가 이 페이지를 거칩니다. 내용이 얇으면 먼저 보강하세요."],
   }[card.kind]()
 }
 
 function mount(root, ctx) {
-  const state = kept.get(ctx.vault) ?? { by: "type", off: { type: new Set(), community: new Set() }, query: false, hub: false,
-    insights: false, open: new Set(), nodes: "", at: null, camera: null }
+  // by: what the colours and the legend stand for; off: the groups switched off in each; query, hub, insights: shown;
+  // open: the groups whose pages are listed; nodes: the answer that `at`, the layout, and the camera belong to.
+  const state = kept.get(ctx.vault) ?? { by: "type", off: { type: new Set(), community: new Set() }, query: false,
+    hub: false, insights: false, open: new Set(), nodes: "", at: null, camera: null }
   kept.set(ctx.vault, state)
   let graph, order, card = null, gone = false
 
@@ -293,7 +315,7 @@ function mount(root, ctx) {
 
   const canvas = h("canvas", { class: "graph-canvas", tabindex: "0", role: "img" })
   const note = h("p", { class: "graph-note", role: "status" }, "그래프를 불러오는 중입니다")
-  const pages = h("span", { class: "badge" }), links = h("span", { class: "badge" }), found = h("span", { class: "badge" })
+  const pages = h("span", { class: "chip" }), links = h("span", { class: "chip" }), found = h("span", { class: "chip" })
   const legend = h("section", { class: "graph-legend card", "aria-label": "범례" })
   const insights = h("aside", { class: "graph-insights", "aria-label": "인사이트" })
   const button = (name, text, onclick, ...more) =>
@@ -312,25 +334,32 @@ function mount(root, ctx) {
     pages, links, tools), h("div", { class: "graph-work" }, field, insights))
   root.append(frame)
 
-  const picture = new Picture(canvas, { open: select, go: (i) => ctx.go("wiki", graph.nodes[i].key), clear: () => light(null) })
+  const picture = new Picture(canvas,
+    { open: select, go: (i) => ctx.go("wiki", graph.nodes[i].key), clear: () => light(null) })
   const watch = new ResizeObserver(([{ contentRect: box }]) => picture.resize(box.width, box.height))
   watch.observe(field)
-  frame.addEventListener("keydown", (event) => { if (event.key === "Escape" && (card || picture.selected !== null)) light(null) })
+  const colours = new MutationObserver(picture.recolour), dark = matchMedia("(prefers-color-scheme: dark)")
+  colours.observe(document.documentElement, { attributes: true })      // the shell's button sets the theme there
+  dark.addEventListener("change", picture.recolour)
+  frame.addEventListener("keydown", (event) => { if (event.key === "Escape" && graph) light(null) })
 
   // ---- what is shown
 
-  const group = (node) => state.by === "type" ? kind(node) : graph.communities[node.community].size > 1 ? node.community : ALONE
+  const group = (node) => state.by === "type" ? kind(node)
+    : graph.communities[node.community].size > 1 ? node.community : ALONE
   const switched = (node) => (state.query || node.type !== "query") && (state.hub || !node.hub)
-  const colour = (key) => state.by === "type" ? `--type-${key}` : key === ALONE ? "--type-other" : `--graph-${key % COLOURS + 1}`
+  const colour = (key) => state.by === "type" ? `--type-${key}`
+    : key === ALONE ? "--type-other" : `--graph-${key % COLOURS + 1}`
   const ring = (key) => state.by === "community" && Math.floor(key / COLOURS) % 2 === 1
 
   function show() {
     const { nodes, edges } = graph, off = state.off[state.by]
     const shown = order.filter((i) => picture.lit?.has(i) || picture.selected === i ||
       (switched(nodes[i]) && !off.has(group(nodes[i])))), on = new Set(shown)
-    pages.textContent = `${number(shown.length)}쪽`
-    links.textContent = `링크 ${number(edges.filter(([i, j]) => on.has(i) && on.has(j)).length)}개`
-    canvas.setAttribute("aria-label", `${pages.textContent}, ${links.textContent}의 그림. 쪽 목록은 범례에서 펼칩니다.`)
+    pages.textContent = `${number(shown.length)} 페이지`
+    links.textContent = `${number(edges.filter(([i, j]) => on.has(i) && on.has(j)).length)} 링크`
+    canvas.setAttribute("aria-label", `지식 그래프, ${pages.textContent}, ${links.textContent}. ` +
+      "화살표로 옮기고 +와 -로 확대, 축소, 0으로 화면에 맞춥니다. 페이지 목록은 범례에서 펼칩니다.")
     for (const [name, tool] of by) tool.setAttribute("aria-pressed", String(state.by === name))
     picture.show(shown, (i) => colour(group(nodes[i])), (i) => ring(group(nodes[i])))
     drawLegend()
@@ -351,8 +380,10 @@ function mount(root, ctx) {
     picture.selected = i
     show()
     if (!picture.inside(i)) picture.centre(i)
-    const page = await ctx.api.page(ctx.vault, graph.nodes[i].key)
-    if (!gone && picture.selected === i) ctx.setPanel(preview(page))
+    try {
+      const page = await ctx.api.get("/api/page", { vault: ctx.vault, key: graph.nodes[i].key })
+      if (!gone && picture.selected === i) ctx.setPanel(preview(page))
+    } catch (error) { ctx.toast(error.message) }
   }
 
   // ---- layout
@@ -361,14 +392,14 @@ function mount(root, ctx) {
   worker.onmessage = ({ data }) => { state.at = data; place(null) }
   worker.onerror = () => { note.textContent = "그래프를 배치하지 못했습니다" }
 
-  /** Lay out the pages that are shown. A link across two communities pulls less, so that a community stands together. */
+  /** Lay out the pages that are shown. A link across two communities pulls less, so that each stands together. */
   function arrange() {
     const { nodes, edges } = graph, on = nodes.map(() => false)
     for (const i of picture.shown) on[i] = true
     again.disabled = true
     note.textContent = "배치하는 중입니다"
-    worker.postMessage({ keys: nodes.map((node) => node.key), radii: picture.radii, on, edges: edges.map(([i, j, weight]) =>
-      [i, j, nodes[i].community === nodes[j].community ? weight : 0.35 * weight]) })
+    worker.postMessage({ keys: nodes.map((node) => node.key), radii: picture.radii, on, edges: edges.map(
+      ([i, j, weight]) => [i, j, nodes[i].community === nodes[j].community ? weight : 0.35 * weight]) })
   }
 
   function place(camera) {
@@ -387,14 +418,15 @@ function mount(root, ctx) {
       if (switched(node)) members.has(key) ? members.get(key).push(i) : members.set(key, [i])
     })
     const names = state.by === "type" ? Object.entries(TYPES).filter(([type]) => type !== "query")
-      : [...communities.map((c) => [c.id, c.label]), [ALONE, "이어지지 않은 쪽"]]
-    const switches = [["query", "질의", (node) => node.type === "query"], ["hub", "허브", (node) => node.hub]].map(
-      ([key, name, test]) => [key, name, nodes.flatMap((node, i) => test(node) ? [i] : [])])
+      : [...communities.map((c) => [c.id, c.label]), [ALONE, "이어지지 않은 페이지"]]
+    const all = (test) => nodes.flatMap((node, i) => test(node) ? [i] : [])
+    const switches = [["query", "질의", all((node) => node.type === "query"), state.by === "type" && "--type-query"],
+      ["hub", "허브", all((node) => node.hub)]]
     refill(legend, h("h3", {}, state.by === "type" ? "유형" : "묶음"),
-      h("ul", {}, ...names.filter(([key]) => members.has(key)).map(([key, name]) => row(key, name, members.get(key), !off.has(key),
-        () => off.delete(key) || off.add(key), colour(key), ring(key)))),
-      h("ul", { class: "graph-switches" }, ...switches.filter(([, , list]) => list.length).map(([key, name, list]) =>
-        row(key, name, list, state[key], () => { state[key] = !state[key] }, state.by === "type" && key === "query" && "--type-query"))))
+      h("ul", {}, ...names.filter(([key]) => members.has(key)).map(([key, name]) => row(key, name, members.get(key),
+        !off.has(key), () => off.delete(key) || off.add(key), colour(key), ring(key)))),
+      h("ul", { class: "graph-switches" }, ...switches.filter(([, , list]) => list.length).map(
+        ([key, name, list, paint]) => row(key, name, list, state[key], () => { state[key] = !state[key] }, paint))))
   }
 
   /** A group: a switch with its colour, name and number of pages, and its pages as buttons once it is opened. */
@@ -403,9 +435,11 @@ function mount(root, ctx) {
     if (paint) dot.style.setProperty("--dot", `var(${paint})`)
     return h("li", {}, h("div", { class: "graph-row" },
       h("button", { type: "button", role: "switch", "aria-checked": String(on), title: name, "data-row": `on ${key}`,
-        onclick: () => { flip(); show() } }, dot, h("span", { class: "graph-name" }, name), h("span", { class: "graph-count" }, number(list.length))),
-      h("button", { type: "button", class: "graph-more", "aria-expanded": String(open), "aria-label": `${name} 쪽 목록`,
-        "data-row": `list ${key}`, onclick: () => { state.open.delete(key) || state.open.add(key); drawLegend() } }, icon("more"))),
+        onclick: () => { flip(); show() } }, dot, h("span", { class: "graph-name" }, name),
+      h("span", { class: "graph-count" }, number(list.length))),
+      h("button", { type: "button", class: "graph-more", "aria-expanded": String(open), "aria-label": `${name} 페이지 목록`,
+        "data-row": `list ${key}`,
+        onclick: () => { state.open.delete(key) || state.open.add(key); drawLegend() } }, icon("more"))),
     open ? h("ul", { class: "graph-pages" }, ...titled(list)) : "")
   }
 
@@ -413,8 +447,8 @@ function mount(root, ctx) {
     const { compare } = new Intl.Collator("ko", { numeric: true }), title = (i) => graph.nodes[i].title
     return [...list].sort((i, j) => compare(title(i), title(j))).map((i) => {
       const here = () => picture.point(i), left = () => picture.point(null)
-      return h("li", {}, h("button", { type: "button", title: title(i), "data-row": `page ${i}`, onclick: () => select(i), onfocus: here, onmouseenter: here,
-        onblur: left, onmouseleave: left }, title(i)))
+      return h("li", {}, h("button", { type: "button", title: title(i), "data-row": `page ${i}`,
+        onclick: () => select(i), onfocus: here, onmouseenter: here, onblur: left, onmouseleave: left }, title(i)))
     })
   }
 
@@ -425,45 +459,49 @@ function mount(root, ctx) {
   function drawInsights() {
     const dismissed = new Set(JSON.parse(localStorage.getItem(DISMISSED) ?? "[]"))
     const keep = () => { localStorage.setItem(DISMISSED, JSON.stringify([...dismissed])); drawInsights() }
-    const lists = [["surprising", "뜻밖의 연결"], ["gaps", "지식의 빈틈"]].map(([name, text]) =>
-      [name, text, graph.insights[name].filter((card) => !dismissed.has(id(card)))])
-    const left = lists.flatMap(([, , list]) => list), all = [...graph.insights.surprising, ...graph.insights.gaps]
+    const all = Object.values(graph.insights).flat(), left = all.filter((one) => !dismissed.has(id(one)))
     found.textContent = number(left.length)
     lamp.setAttribute("aria-pressed", String(state.insights))
     insights.hidden = !state.insights
     if (!state.insights) return
-    refill(insights, ...lists.filter(([, , list]) => list.length).flatMap(([name, text, list]) => [
-      h("h3", { class: `graph-${name}` }, icon(name), text), ...list.map((one) => {
+    const part = (name, text) => {
+      const list = left.filter((one) => graph.insights[name].includes(one))
+      return list.length ? [h("h3", { class: `graph-${name}` }, icon(name), text), ...list.map((one) => {
         const [title, reason, advice] = words(graph, one)
         return h("article", { class: "card" },
-          h("button", { type: "button", "data-row": `card ${id(one)}`, "aria-pressed": String(one === card), onclick: () => light(one === card ? null : one) },
-            h("strong", {}, title), h("span", {}, reason), advice ? h("em", {}, advice) : ""),
-          small("close", "이 카드 숨기기", () => { dismissed.add(id(one)); if (one === card) light(null); keep() }))
-      })]), left.length ? "" : h("p", { class: "empty" }, "새로 볼 인사이트가 없습니다"),
-    left.length < all.length ? h("button", { class: "btn", type: "button", onclick: () => { all.forEach((one) => dismissed.delete(id(one))); keep() } },
-      `숨긴 카드 ${number(all.length - left.length)}개 다시 보기`) : "")
+          h("button", { type: "button", "data-row": `card ${id(one)}`, "aria-pressed": String(one === card),
+            onclick: () => light(one === card ? null : one) },
+          h("strong", {}, title), h("span", {}, reason), advice ? h("em", {}, advice) : ""),
+          small("close", "이 카드 숨기기", () => { dismissed.add(id(one)); keep(); if (one === card) light(null) }))
+      })] : []
+    }
+    refill(insights, ...part("surprising", "뜻밖의 연결"), ...part("gaps", "지식의 빈틈"),
+      left.length ? "" : h("p", { class: "graph-none" }, "새로 볼 인사이트가 없습니다"),
+      left.length === all.length ? "" : h("button", { class: "btn", type: "button",
+        onclick: () => { all.forEach((one) => dismissed.delete(id(one))); keep() } },
+      `숨긴 카드 ${number(all.length - left.length)}개 다시 보기`))
   }
 
   // ---- the panel
 
   function preview(page) {
-    const openPage = (key) => {
-      const i = graph.nodes.findIndex((node) => node.key === key)
-      i < 0 ? ctx.go("wiki", key) : select(i)
+    const openPage = (key, heading, vault = ctx.vault) => {
+      const i = vault === ctx.vault ? graph.nodes.findIndex((node) => node.key === key) : -1
+      i < 0 ? ctx.go("wiki", key, vault) : select(i)
     }
     return h("article", { class: "graph-preview" }, h("header", {}, h("strong", {}, page.title),
-      h("button", { class: "btn", type: "button", onclick: () => ctx.go("wiki", page.key) }, "쪽으로 이동"),
-      small("close", "닫기", () => ctx.setPanel(null))),
-    toDom(parse(page.text), { targets: page.targets, days: {}, openPage }))
+      h("button", { class: "btn", type: "button", onclick: () => ctx.go("wiki", page.key) }, "페이지로 이동"),
+      small("close", "닫기", () => { ctx.setPanel(null); picture.selected = null; show() })),
+    h("div", { class: "prose" }, toDom(parse(page.text), { targets: page.targets, days: {}, openPage })))
   }
 
-  ctx.api.graph(ctx.vault).then((answer) => {
+  ctx.api.get("/api/graph", { vault: ctx.vault }).then((answer) => {
     if (gone) return
     graph = answer
     order = graph.nodes.map((_, i) => i).sort((i, j) => graph.nodes[j].degree - graph.nodes[i].degree)
     picture.set(graph)
     const nodes = JSON.stringify(graph.nodes)
-    if (state.nodes !== nodes) {                // another vault than the one the reader left: other places and numbers
+    if (state.nodes !== nodes) {                // the vault has changed: other places, other numbers of communities
       Object.assign(state, { nodes, at: null, camera: null })
       state.off.community.clear()
     }
@@ -476,6 +514,8 @@ function mount(root, ctx) {
     state.camera = picture.camera
     worker.terminate()
     watch.disconnect()
+    colours.disconnect()
+    dark.removeEventListener("change", picture.recolour)
     ctx.setPanel(null)
   }
 }
