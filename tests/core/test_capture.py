@@ -84,7 +84,7 @@ class TestIndexAfterSkipped(T.ToyCase):
         def fake(name, argv):
             if name == "index":
                 return T.run_search("index", "--config", str(self.fx.config_path))[0]
-            with T.preserved_env(), T.no_git(), contextlib.redirect_stdout(io.StringIO()):
+            with T.preserved_env(), T.no_git():
                 return real(name, argv)
 
         with mock.patch.object(capture, "one", side_effect=fake), \
@@ -104,3 +104,18 @@ class TestIndexAfterSkipped(T.ToyCase):
         self.fx.a_put("c2", [T.item(3, "API 키 발급"), T.item(30, "later")])          # new rows for run 2
         self.assertEqual(self.task(), 75)
         self.assertEqual(self.heads(), (2, 2))
+
+    def test_an_origin_not_read_is_logged_with_the_type_and_place_of_its_error_and_not_its_message(self):
+        for origin, error, said in (("toy_a", KeyError("private"), "KeyError"),
+                                    ("toy_a", OSError(5, "private"), "OSError errno=5"),
+                                    ("toy_m", ValueError("private"), "ValueError"),             # toy_m: versions
+                                    ("toy_m", OSError(5, "private"), "OSError errno=5")):
+            def read(_ctx, error=error):
+                raise error
+            with self.subTest(origin=origin, said=said), T.policy(origin, read=read):
+                self.assertEqual(self.task(), 75)
+                log = self.fx.data_root / "task.log"
+                place = f"test_capture.py:{read.__code__.co_firstlineno + 1}"
+                self.assertIn(f"\n  origin error {origin} {said} at {place}\n", log.read_text(encoding="utf-8"))
+                self.assertNotIn("private", log.read_text(encoding="utf-8"))
+                log.unlink()

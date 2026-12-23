@@ -153,8 +153,8 @@ The exit codes of `search`, `setup`, `images`, `schedule` and `mattermost.fetch 
 
   The reason lines under `step=capture`:
   - `capture done ... seq=N`: committed.
-  - `<source_key> status=error`: that origin failed, for example the sync inside it. gmail and notion also print
-    a line starting `origin error <source_key>` before it; discord, mattermost and claudecode do not.
+  - `<source_key> status=error`: that origin failed, for example the sync inside it. A line before it says where:
+    `origin error <source_key> <Type> [errno=N] at <file>:<line>`.
   - `<source_key> status=unstable` (discord, mattermost and claudecode): the source kept changing through all three
     read passes, so nothing of that origin was read this run (another program was writing the archive). Capture
     still commits and exits 75.

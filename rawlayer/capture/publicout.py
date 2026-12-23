@@ -12,7 +12,9 @@ registry (install()); the first check loads it.
 """
 import json
 import math
+import os
 import re
+import traceback
 
 _VOCAB = set()
 _APP_WORDS = frozenset()
@@ -94,13 +96,21 @@ def check(obj, path="$"):
 
 
 class Lit(str):
-    """Prose written as a literal in this package's source."""
+    """Text from this package's source: a literal (lit) or an error's type and place (fault)."""
 
 
 def lit(s: str) -> Lit:
     if not s.isascii():
         raise LeakError("non-ascii literal")
     return Lit(s)
+
+
+def fault(e) -> Lit:
+    """A caught exception as "<Type> [errno=N] [at <file>:<line>]", the place where it was raised. All of it is code;
+    its message, which can hold private text, is not in it."""
+    en, last = getattr(e, "errno", None), traceback.extract_tb(e.__traceback__)[-1]
+    place = f" at {os.path.basename(last.filename)}:{last.lineno}" if last.filename.endswith(".py") else ""
+    return Lit(type(e).__name__ + (f" errno={en}" if isinstance(en, int) else "") + place)
 
 
 def render_json(obj, indent=1) -> bytes:
