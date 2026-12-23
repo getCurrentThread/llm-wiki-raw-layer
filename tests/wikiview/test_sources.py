@@ -4,6 +4,7 @@ toy vaults, the list, the days of a page and what is no source."""
 import os
 import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -77,7 +78,7 @@ class Toy(Case):
     def test_the_list(self):
         """The vault's own sources and the one of dev-brain a page cites; files an ingest does not take are left out."""
         site = self.site()
-        for name in (".obsidian/x.md", "manual/.x.md.1.tmp", "manual/표.xlsx", "혼자.txt"):
+        for name in (".obsidian/x.md", "manual/.x.md", "manual/표.xlsx", "혼자.txt"):
             fixtures.write(site.data / "second-brain/raw/sources" / name, "x")
         status, answer = get(site, "/api/sources", vault="second-brain")
         rows = {row["name"]: row for row in answer["sources"]}
@@ -89,18 +90,27 @@ class Toy(Case):
         self.assertEqual([rows["혼자.txt"][k] for k in ("app", "container")], ["", ""])
         self.assertEqual({row["name"] for row in get(site, "/api/sources", vault="dev-brain")[1]["sources"]},
                          set(fixtures.DEV_RAW))
+        fixtures.write(site.data / "dev-brain/raw/sources/새 글.md", "x")
+        self.assertIn("새 글.md", [row["name"] for row in get(site, "/api/sources", vault="dev-brain")[1]["sources"]])
 
     def test_the_list_does_not_wait_for_the_files(self):
-        """Out of time, a file not read yet has null days; the next answer reads on, and nothing twice."""
-        site = self.site()
+        """Out of time, a file not read yet has null days; the next answer reads on, however long the walk of the
+        folders takes, and nothing twice."""
+        site, walk = self.site(), os.walk
+
+        def slow(root):
+            time.sleep(0.05)
+            return walk(root)
         with mock.patch.object(sources, "SPEND", 0):
             rows = get(site, "/api/sources", vault="dev-brain")[1]["sources"]
         self.assertEqual([row["days"] for row in rows], [None, None])
         self.assertTrue(all(row["size"] for row in rows))
+        with mock.patch.object(sources, "SPEND", 0.02), mock.patch.object(os, "walk", slow):
+            self.assertEqual(get(site, "/api/sources", vault="dev-brain")[1]["sources"][0]["days"], 2)
         self.assertEqual([row["days"] for row in get(site, "/api/sources", vault="dev-brain")[1]["sources"]], [2, 1])
         read = site.vault("dev-brain")
         site.vault = lambda _name: read
-        with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("read again")):
+        with mock.patch.object(sources, "HEADING", None):       # what looks for the days of a file fails
             get(site, "/api/sources", vault="dev-brain")
             get(site, "/api/source", vault="dev-brain", name=fixtures.SESSION, day="2026-11-12")
 
@@ -116,8 +126,12 @@ class Toy(Case):
         self.assertEqual(get(site, "/api/source", **ask, **{"from": "-1"})[0], 400)
 
     def test_one_source(self):
-        """Without a day the first; the pages that cite it; a source without days is one part, its frontmatter apart."""
+        """Without a day the first; the pages that cite it; a source without days is one part, its frontmatter apart; of
+        two with one name the vault's own."""
         site = self.site()
+        fixtures.write(site.data / "second-brain/raw/sources" / fixtures.SESSION, "이 vault의 글")
+        self.assertEqual(get(site, "/api/source", vault="second-brain", name=fixtures.SESSION)[1]["lines"],
+                         ["이 vault의 글"])
         answer = get(site, "/api/source", vault="second-brain", name=fixtures.NOTICE)[1]
         self.assertEqual((answer["title"], answer["day"], answer["lines"]),
                          ("독서 모임 공지 2026-11", "2026-11-02", ["- 09:00 모임방 예약은 이제 하루 전까지 받습니다."]))
@@ -154,19 +168,54 @@ class Toy(Case):
         self.assertEqual(sources.days(site, v, both), {"2026-10-12": [fixtures.CHAT], "2026-11-02": [fixtures.NOTICE]})
 
     def test_a_file_that_changes(self):
-        """The next answer has the file as it is; one that is gone is no source, though the last walk had it."""
+        """The next answer has the file as it is, also at the same size; one that is gone is no source, though the last
+        walk had it."""
         site = self.site()
         path = site.data / "second-brain/raw/sources" / fixtures.NOTICE
         ask = {"vault": "second-brain", "name": fixtures.NOTICE}
         get(site, "/api/source", **ask)
-        fixtures.write(path, fixtures.raw("새 이름", {"2026-12-05": ["08:00 새 글"]}))
+        fixtures.write(path, fixtures.SECOND_RAW[fixtures.NOTICE].replace("독서", "산책").replace("11-02", "11-01"))
         os.utime(path, ns=(1, 1))
         answer = get(site, "/api/source", **ask)[1]
-        self.assertEqual((answer["title"], answer["day"], answer["lines"]), ("새 이름", "2026-12-05", ["- 08:00 새 글"]))
+        self.assertEqual((answer["title"], answer["day"]), ("산책 모임 공지 2026-11", "2026-11-01"))
         path.unlink()
         self.assertEqual(get(site, "/api/source", **ask)[0], 404)
         v = site.vault("second-brain")
         self.assertEqual(sources.days(site, v, v.pages["entities/달빛-독서회"]), {})
+
+    def test_a_file_that_is_held_open(self):
+        """Windows refuses to open a file while another program replaces it or holds it: it is tried again. After that
+        its days are those last read, or unknown, its text is refused, and the other sources are as ever."""
+        site, path_open, refusals = self.site(), Path.open, []
+        v = site.vault("second-brain")
+        site.vault, page = lambda _name: v, v.pages["entities/달빛-독서회"]
+        path = site.data / "second-brain/raw/sources" / fixtures.NOTICE
+
+        def refuse(this, *args, **kwargs):
+            if this == path and refusals:
+                raise refusals.pop()
+            return path_open(this, *args, **kwargs)
+
+        def answers():
+            rows = {row["name"]: row["days"] for row in get(site, "/api/sources", vault="second-brain")[1]["sources"]}
+            day = get(site, "/api/source", vault="second-brain", name=fixtures.NOTICE, day="2026-11-03")
+            return list(sources.days(site, v, page)), rows, day[0], day[1].get("error")
+
+        every = {fixtures.NOTICE: 3, fixtures.CHAT: 3, fixtures.GUIDE: 0, fixtures.SESSION: 2}
+        with mock.patch.object(Path, "open", refuse), mock.patch.object(time, "sleep"):
+            refusals += [PermissionError()] * 99
+            days, rows, *day = answers()
+            self.assertEqual((days, day), ([], [423, "busy"]))
+            self.assertLessEqual({**every, fixtures.NOTICE: None}.items(), rows.items())
+            refusals[1:] = []
+            days, rows, *day = answers()
+            self.assertEqual((days, day), (["2026-11-03", "2026-11-05"], [200, None]))
+            self.assertLessEqual(every.items(), rows.items())
+            os.utime(path, ns=(1, 1))
+            refusals += [PermissionError()] * 99
+            days, rows, *day = answers()
+            self.assertEqual((days, day), (["2026-11-03", "2026-11-05"], [423, "busy"]))
+            self.assertLessEqual(every.items(), rows.items())
 
 
 if __name__ == "__main__":

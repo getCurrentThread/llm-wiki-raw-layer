@@ -127,13 +127,16 @@ function makeTree(vault) {
     leave() {
       top = list.scrollTop;
     },
-    /** Fetch the list when it is old, and again while the server has files it had no time to read. */
+    /** Fetch the list when it is old, and again while the server gets on with the files it had no time to read. One
+     *  that another program holds stays unread. */
     async refresh(here) {
+      let left = Infinity;
       while (!here.gone && Date.now() - readAt > LIST_AGE) {
-        const {sources} = await ctx.api.get("/api/sources", {vault});
-        const first = !rows, whole = sources.every(row => row.days !== null), was = list.scrollTop;
-        if (whole) readAt = Date.now();
-        if (!first && (!whole || JSON.stringify(sources) === JSON.stringify(rows))) continue;  // a draw drops the focus
+        const {sources} = await ctx.api.get("/api/sources", {vault}), before = left;
+        left = sources.filter(row => row.days === null).length;
+        const first = !rows, done = !left || left >= before, was = list.scrollTop;
+        if (done) readAt = Date.now();
+        if (!first && (!done || JSON.stringify(sources) === JSON.stringify(rows))) continue;   // a draw drops the focus
         rows = sources;
         draw();
         list.scrollTop = was;
@@ -199,7 +202,7 @@ function rest(text, get, {day, days, next}, ctx) {
       more = await get({day, from: next});
     } catch (error) {
       button.disabled = false;
-      return ctx.toast(error.message);
+      return ctx.toast(reason(error));
     }
     button.remove();
     write(text, more.lines);
@@ -226,9 +229,12 @@ function write(text, lines) {
   flush();
 }
 
+const REASONS = {source: "이 이름의 출처가 없습니다.",
+                 busy: "다른 프로그램이 이 파일을 쓰고 있어 읽지 못했습니다. 잠시 뒤에 다시 여십시오."};
+const reason = error => REASONS[error.body.error] ?? error.message;
+
 function refusal(ctx, name, day, error) {
-  if (error.body.error !== "day")
-    return h("p", {class: "empty"}, error.body.error === "source" ? "이 이름의 출처가 없습니다." : error.message);
+  if (error.body.error !== "day") return h("p", {class: "empty"}, reason(error));
   return h("div", {class: "empty"}, h("p", null, `이 출처에는 ${day}의 글이 없습니다.`),
            h("button", {class: "btn", onclick: () => ctx.go("sources", name)}, "첫 날짜 보기"));
 }

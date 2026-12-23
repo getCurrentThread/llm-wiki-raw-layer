@@ -57,15 +57,40 @@ def _names(vault, age=WALK_AGE):
     return found
 
 
+def _open(path):
+    """The file, open. Windows refuses one that is being replaced or held open: tried again for 0.2 s."""
+    for _ in range(10):
+        try:
+            return path.open("rb")
+        except PermissionError:
+            time.sleep(0.02)
+    return path.open("rb")
+
+
 def _source(path, read=True):
-    """The Source of a file. With read=False a file that is new or has changed is not read: its parts are None."""
+    """The Source of a file. The parts of one that is new or has changed are None with read=False; while another program
+    keeps it from being read, they are those last read, or None."""
     st = path.stat()
     stamp, known = (st.st_size, st.st_mtime_ns), _known.get(path)
     if known and known.stamp == stamp:
         return known
-    if not read:
-        return Source(stamp, "", None)
-    data = path.read_bytes()
+    if read:
+        try:
+            with _open(path) as fh:
+                return _read(path, fh)
+        except PermissionError:
+            if known:
+                return known
+    return Source(stamp, "", None)
+
+
+def _read(path, fh):
+    """The Source of the file open as `fh`, read again only when it has changed."""
+    st = os.fstat(fh.fileno())
+    stamp, known = (st.st_size, st.st_mtime_ns), _known.get(path)
+    if known and known.stamp == stamp:
+        return known
+    data = fh.read()
     front, heads = FRONT.match(data), {}
     for m in HEADING.finditer(data):
         heads.setdefault(m[1].decode(), m.span())       # a day once more is a line of the part it stands in
@@ -81,34 +106,32 @@ def _source(path, read=True):
     return _known[path]
 
 
-def _open(names, name):
-    """(path, Source) of a source by its name, or None: no such file, or gone since the walk."""
-    with contextlib.suppress(FileNotFoundError):
-        return (names[name], _source(names[name])) if name in names else None
-
-
 def days(_site, vault, page):
     """{day: names of the sources that have it} for the dates in the body of a page that are a day of a source it
     cites."""
     dates, names, found = set(DATE.findall(lint.FM.sub("", page.text))), _names(vault), {}
     for name in dict.fromkeys(page.sources) if dates else ():
-        if opened := _open(names, name):
-            for day in sorted(dates & opened[1].parts.keys()):
-                found.setdefault(day, []).append(name)
+        if name in names:
+            with contextlib.suppress(FileNotFoundError):
+                for day in sorted(dates & set(_source(names[name]).parts or ())):
+                    found.setdefault(day, []).append(name)
     return found
 
 
 def _list(site, query, _body):
-    """The vault's sources and those of dev-brain that its pages cite. "days" is null for a file there was no time to
-    read: the next request goes on from there."""
+    """The vault's sources and those of dev-brain that its pages cite. "days" is null for a file that was not
+    read: there was no time and the next request goes on from there, or another program keeps it from being read."""
     vault = site.vault(query["vault"])
     cited = Counter(name for page in vault.pages.values() for name in set(page.sources))
-    rows, own, until = [], source_roots(vault)[0], time.monotonic() + SPEND
+    rows, own, until = [], source_roots(vault)[0], None
     for name, path in sorted(_names(vault, age=0).items()):
         if name not in cited and not path.is_relative_to(own):
             continue
         with contextlib.suppress(FileNotFoundError):
-            source = _source(path, read=time.monotonic() < until)
+            source = _source(path, read=False)
+            if source.parts is None:
+                until = until or time.monotonic() + SPEND       # the walk takes none of it: every request reads one
+                source = _source(path, read=time.monotonic() < until)
             app, _, rest = name.rpartition("/")[0].partition("/")
             rows.append({"name": name, "app": app, "container": rest, "file": path.name, "size": source.stamp[0],
                          "days": source.parts and sum(map(bool, source.parts)), "pages": cited[name]})
@@ -121,21 +144,27 @@ def _day(site, query, _body):
     vault, name, start = site.vault(query["vault"]), query["name"], query.get("from", "0")
     if not start.isdecimal():
         return 400, {"error": "from"}
-    found, start = _open(_names(vault), name), int(start)
-    if not found:
+    path, start = _names(vault).get(name), int(start)
+    if not path:
         return 404, {"error": "source"}
-    path, source = found
-    day = query.get("day") or next(iter(source.parts))
-    if day not in source.parts:
-        return 404, {"error": "day"}
-    begin, end, count = source.parts[day]
+    try:
+        with _open(path) as fh:         # one open file for the days and the lines: a replacement comes before or after
+            source = _read(path, fh)
+            day = query.get("day") or next(iter(source.parts))
+            if day not in source.parts:
+                return 404, {"error": "day"}
+            begin, end, count = source.parts[day]
+            fh.seek(begin)
+            text = fh.read(end - begin)
+    except FileNotFoundError:           # gone since the walk
+        return 404, {"error": "source"}
+    except PermissionError:
+        return 423, {"error": "busy"}
     stop = min(start + LINES, count)
-    with path.open("rb") as fh:
-        fh.seek(begin)
-        lines = fh.read(end - begin).split(b"\n", stop)[start:stop]
     return 200, {
         "name": name, "title": source.title, "days": [{"day": d, "lines": n} for d, (_, _, n) in source.parts.items()],
-        "day": day, "from": start, "lines": [line.decode("utf-8", "replace").removesuffix("\r") for line in lines],
+        "day": day, "from": start,
+        "lines": [line.decode("utf-8", "replace").removesuffix("\r") for line in text.split(b"\n", stop)[start:stop]],
         "next": stop if stop < count else None,
         "pages": [{"key": page.key, "title": page.title, "type": page.type} for page in vault.pages.values()
                   if name in page.sources]}
