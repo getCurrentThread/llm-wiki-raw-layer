@@ -51,6 +51,11 @@ class Status(unittest.TestCase):
             return self.ask("/api/progress")["ingest"]["runs"]
 
     def test_counts_are_those_the_scripts_print(self):
+        self.agree()
+        (self.data / "second-brain/raw/sources/gdrive/읽지 못한 문서 (0f0f0f0f).md").unlink()   # state.json keeps it
+        self.agree()
+
+    def agree(self):
         for name, state in vault.STATES.items():
             with self.subTest(name):
                 root = self.data / name

@@ -35,26 +35,33 @@ def progress(site, query, body):
     vault = site.vault(query.get("vault", ""))
     # the lock first: a run that ends in between has its `run` record by the time the log is read
     held = runner.held(vault.state / "ingest.lock")
-    answer = {"held": held, "ingest": _progress(vault.state, held)}
+    answer = {"held": held, "ingest": _progress(vault.state, held, vault.root / "raw" / "sources")}
     digest = vault.state.parent / "digest"
     if vault.name == "dev-brain" and digest.is_dir():       # its digests, written under the lock of its ingest
         answer["digest"] = _progress(digest, held)
     return 200, answer
 
 
-def _progress(folder, held):
-    return {**_counts(folder / "state.json"), "runs": _runs(folder / "run.log", held)}
+def _progress(folder, held, sources=None):
+    """{"statuses": {status: entries}, "parts": {"files", "total", "done"}, "runs"} of a state folder; `parts` counts
+    the entries that go in parts, also those that are done or failed by now. An entry whose file is no longer in
+    `sources` is left out: the state keeps it for good, and no run looks at it."""
+    entries = [e for name, e in _entries(folder / "state.json").items() if not sources or (sources / name).is_file()]
+    statuses = collections.Counter(e["status"] for e in entries)
+    parts = [(total, e.get("parts_done", 0)) for e in entries if (total := e.get("parts_total") or e.get("parts"))]
+    return {"statuses": {status: statuses[status] for status in STATUSES},
+            "parts": {"files": len(parts), "total": sum(t for t, _ in parts), "done": sum(d for _, d in parts)},
+            "runs": _runs(folder / "run.log", held)}
 
 
-def _counts(path):
-    """{"statuses": {status: entries}, "parts": {"files", "total", "done"}} of state.json, zeros without one. `parts`
-    counts the entries that go in parts, also those that are done or failed by now."""
+def _entries(path):
+    """{name: entry} of a state.json, empty without one."""
     for again in (True, True, False):
         try:
             st = path.stat()
-            return _count(path, st.st_mtime_ns, st.st_size)
+            return _read(path, st.st_mtime_ns, st.st_size)
         except FileNotFoundError:
-            return _tally(())
+            return {}
         except PermissionError:         # the runner is replacing it at this moment
             if not again:
                 raise
@@ -62,18 +69,11 @@ def _counts(path):
 
 
 @functools.lru_cache(maxsize=4)
-def _count(path, mtime_ns, size):
+def _read(path, mtime_ns, size):
     """Kept while the file is the same, so that a polling screen does not open it: Windows refuses the runner's
     os.replace while somebody has the file open, and that would end a run."""
     state = json.loads(path.read_bytes())
-    return _tally((state.get("files") or state.get("digests") or {}).values())
-
-
-def _tally(entries):
-    statuses = collections.Counter(e["status"] for e in entries)
-    parts = [(total, e.get("parts_done", 0)) for e in entries if (total := e.get("parts_total") or e.get("parts"))]
-    return {"statuses": {status: statuses[status] for status in STATUSES},
-            "parts": {"files": len(parts), "total": sum(t for t, _ in parts), "done": sum(d for _, d in parts)}}
+    return state.get("files") or state.get("digests") or {}
 
 
 def _runs(path, held):
