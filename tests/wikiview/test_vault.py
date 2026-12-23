@@ -170,6 +170,22 @@ class Toy(unittest.TestCase):
                              ((), ("gone",), ()))
             self.assertEqual(v.pages["queries/a"].type, "query")        # the folder's
 
+    def test_a_page_that_is_held_open(self):
+        """Windows refuses to read a file while it is replaced or held: load() tries again, then keeps the page it has,
+        which the next load reads. Without one it raises: a page is not left out in silence."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "dev-brain/wiki/a.md")
+            fixtures.write(path, "")
+            old = vault.load("dev-brain", folder)
+            fixtures.write(path, "[[new]]")
+            with mock.patch.object(Path, "read_bytes", side_effect=PermissionError):
+                self.assertIs(vault.load("dev-brain", folder, old), old)
+                with self.assertRaises(PermissionError):
+                    vault.load("dev-brain", folder)
+            self.assertEqual(vault.load("dev-brain", folder, old).pages["a"].broken, ("new",))
+            with mock.patch.object(Path, "read_bytes", side_effect=[PermissionError, b"[[newer]]"]):
+                self.assertEqual(vault.load("dev-brain", folder).pages["a"].broken, ("newer",))
+
     def test_folders(self):
         roots = [self.data / name / "raw/sources" for name in vault.STATES]
         self.assertEqual((vault.source_roots(self.second), vault.source_roots(self.dev)), (roots, roots[1:]))

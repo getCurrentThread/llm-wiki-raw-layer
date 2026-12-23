@@ -148,6 +148,11 @@ class Command(unittest.TestCase):
                 self.assertIn(why, err)
         self.assertIn("wiki: the wiki vaults", self.run_search("회의록")[2])
 
+    def test_an_error_is_one_line(self):
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("held")):
+            self.assertEqual(self.run_search("wiki", "발표", "--data", str(self.data)),
+                             (1, "", "search: error PermissionError: held\n"))
+
     def test_search_help_names_it_first(self):
         with mock.patch.object(search_command, "search_all", return_value=0) as every:
             rc, out, _err = self.run_search("--help")
