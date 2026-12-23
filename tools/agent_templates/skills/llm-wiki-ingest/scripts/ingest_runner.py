@@ -21,15 +21,15 @@ sources are other people's messages), reads inside the vault only, writes under 
 saved (a saved transcript would come back as a claudecode source), SKILL.md as the appended system prompt. No console
 window: the scheduled task runs it with pythonw.
 
-The way back: a run commits the vault to a history outside it before its calls (also when it has none) and after them
-(commit_vault). A call that damages a page or drops a line of index.md or log.md gets the old file back and counts as
-failed (restore_pages, restore_logs); what it wrote is kept in <state>\rejected\<time>\.
+The way back: a run commits the vault to a history outside it before its calls (also when it has none), after each call
+and after hub_sync (commit_vault). A call that damages a page or drops a line of index.md or log.md gets the old file
+back and counts as failed (restore_pages, restore_logs); what it wrote is kept in <state>\rejected\<time>\.
 
 After a run of dev-brain (not --dry-run, not busy) while jobs\project-vaults\registry.json exists: project_vaults.py
 apply, then mirror (plan D: pages move to the project vaults), once the lock is released; the result goes to run.log.
 
 Exit codes: 0 done (failures are recorded in state.json) | 75 another run holds the lock, or the run stopped on a
-limit | 1 error (the reason is in run.log; no call is made when the commit before the calls fails).
+limit | 1 error (the reason is in run.log; no call is made after a commit that fails).
 """
 import argparse
 import collections
@@ -549,6 +549,8 @@ def run(vault, state_dir, apps, limit, max_chars, dry, runner=call, skip_oversiz
         save_state(state_dir, state)
         log(state_dir, rec)
         records.append(rec)
+        # a later call may drop a little of what this one wrote (KEEP_BODY); a failed commit ends the run
+        commit_vault(vault, state_dir, f"after ingest call {len(records)}")
         if rec["outcome"] == "stop":
             rc = 75
             break
@@ -563,7 +565,7 @@ def run(vault, state_dir, apps, limit, max_chars, dry, runner=call, skip_oversiz
         report["lint"] = touched_lint(vault, start)
     log(state_dir, {k: v for k, v in report.items() if k != "failed"})
     if records:
-        commit_vault(vault, state_dir, "after an ingest run")
+        commit_vault(vault, state_dir, "after an ingest run")    # what hub_sync placed
     return report, rc
 
 

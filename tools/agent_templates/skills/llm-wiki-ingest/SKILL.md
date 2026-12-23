@@ -66,9 +66,9 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [
   `state.json` (per source: sha256, status, attempts, at), `run.log` (a JSON line per call and per run: outcome,
   files done, cost, `restored_pages`, hub placements, lint counts), `rejected\<time>\` (what a call wrote over a page
   that was put back) and `ingest.lock` (held while a run goes; hub-sync waits for the second-brain one).
-- Way back: a run commits `wiki/`, `schema.md` and `purpose.md` before its calls (also when it has none) and after them
-  to a local git history outside the vault, `{{DATA}}\jobs\vault-history\<vault name>.git`. When the first commit fails
-  it makes no call and exits 1 (reason in `run.log`).
+- Way back: a run commits `wiki/`, `schema.md` and `purpose.md` before its calls (also when it has none), after each
+  call and after hub-sync to a local git history outside the vault, `{{DATA}}\jobs\vault-history\<vault name>.git`. When
+  a commit fails it makes no further call and exits 1 (reason in `run.log`).
   - Look at a page: `git --git-dir={{DATA}}\jobs\vault-history\second-brain.git log -p -- wiki/<folder>/<page>.md`.
     Restore it: the same with `restore --source=<commit>` in place of `log -p`. Never run `git init` in a vault.
   - After a call, a page whose `type`, `title` or `created` changed, that lost a source or more than 20% of its body

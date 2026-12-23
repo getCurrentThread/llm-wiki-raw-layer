@@ -588,7 +588,7 @@ class HistoryTest(unittest.TestCase):
     def subjects(self):
         return self.git("log", "--reverse", "--format=%s").splitlines()
 
-    def test_a_run_commits_the_vault_before_and_after_its_calls(self):
+    def test_a_run_commits_the_vault_before_its_calls_and_after_each(self):
         seen = []
 
         def fake(*a):
@@ -596,7 +596,7 @@ class HistoryTest(unittest.TestCase):
             return Fake()(*a)
         self.assertEqual(self.go(fake)[1], 0)
         self.assertEqual(seen, [["before an ingest run"]])
-        self.assertEqual(self.subjects(), ["before an ingest run", "after an ingest run"])
+        self.assertEqual(self.subjects(), ["before an ingest run", "after ingest call 1"])
         self.assertEqual(self.git("ls-files").splitlines(),               # no raw/, whose text is other people's
                          ["schema.md", "wiki/index.md", "wiki/log.md", "wiki/sources/c-small-2026-01.md"])
         self.assertEqual(set(self.git("log", "--format=%an <%ae> %cn <%ce>").splitlines()),
@@ -608,15 +608,61 @@ class HistoryTest(unittest.TestCase):
             self.assertNotEqual(subprocess.run(["git", "-C", str(folder), "rev-parse", "--is-inside-work-tree"],
                                                capture_output=True, creationflags=R.NO_WINDOW).returncode, 0)
 
+    def test_text_a_later_call_drops_is_in_the_history(self):
+        """A call may shorten a page a little (KEEP_BODY): what an earlier call of the same run wrote there must stay
+        findable."""
+        self.v.src("d/small/2026-01.md", "tiny")
+        shared = self.v.root / "wiki" / "entities" / "p.md"
+        shared.parent.mkdir()
+        body = "---\ntype: entity\ntitle: P\nsources: []\n---\n" + "old fact\n" * 50
+        shared.write_text(body, encoding="utf-8")
+
+        def fake(vault, batch, *a):
+            shared.write_text(body + "new fact\n" if batch[0].startswith("c/") else body, encoding="utf-8")
+            return Fake()(vault, batch, *a)
+        report, _ = self.go(fake, limit=2)
+        self.assertEqual(report["outcomes"], {"ok": 2})
+        self.assertEqual(self.subjects(), ["before an ingest run", "after ingest call 1", "after ingest call 2"])
+        self.assertNotIn("new fact", shared.read_text("utf-8"))
+        self.assertIn("+new fact", self.git("log", "-p", "--", "wiki/entities/p.md"))
+
+    def test_what_hub_sync_places_is_committed(self):
+        hub = self.v.root / "wiki" / "synthesis" / "x-허브.md"
+        hub.parent.mkdir()
+        hub.write_bytes(b"# Hub\n")
+
+        def place(*a):
+            hub.write_bytes(b"# Hub\n- [[c-small-2026-01]]\n")
+            return {}
+        with mock.patch.object(R, "hub_sync", side_effect=place):
+            self.go()
+        self.assertEqual(self.subjects(), ["before an ingest run", "after ingest call 1", "after an ingest run"])
+        self.assertIn("[[c-small-2026-01]]", self.git("show", "HEAD:wiki/synthesis/x-허브.md"))
+
+    def test_a_failed_commit_after_a_call_ends_the_run_and_keeps_its_state(self):
+        self.v.src("d/small/2026-01.md", "tiny")
+        calls = []
+
+        def fake(vault, batch, *a):
+            calls.append(batch)
+            (self.git_dir / "index.lock").write_bytes(b"")
+            return Fake()(vault, batch, *a)
+        with self.assertRaisesRegex(RuntimeError, "index.lock"):
+            self.go(fake, limit=2)
+        self.assertEqual(calls, [["c/small/2026-01.md"]])
+        files = json.loads((self.state_dir / "state.json").read_text("utf-8"))["files"]
+        self.assertEqual({k: v["status"] for k, v in files.items()},
+                         {"c/small/2026-01.md": "done", "d/small/2026-01.md": "pending"})
+
     def test_a_run_without_calls_commits_only_a_change(self):
         self.go()                                                           # the only source: done
         self.go()
-        self.assertEqual(self.subjects(), ["before an ingest run", "after an ingest run"])
+        self.assertEqual(self.subjects(), ["before an ingest run", "after ingest call 1"])
         page = self.v.root / "wiki" / "schedules" / "일정.md"              # what the weekly job wrote
         page.parent.mkdir()
         page.write_bytes(b"a\nb\n")
         self.go()
-        self.assertEqual(self.subjects(), ["before an ingest run", "after an ingest run", "before an ingest run"])
+        self.assertEqual(self.subjects(), ["before an ingest run", "after ingest call 1", "before an ingest run"])
         page.unlink()
         self.git("restore", "--source=HEAD", "--", "wiki/schedules/일정.md")   # the way back, byte for byte
         self.assertEqual(page.read_bytes(), b"a\nb\n")
