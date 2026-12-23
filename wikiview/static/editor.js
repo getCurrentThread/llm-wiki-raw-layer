@@ -107,7 +107,7 @@ export function edit(root, ctx, page, close) {
       if (found) targets[target] = found;
       else lost.add(target);
     }
-    const openPage = (to, ...more) => ctx.go("wiki", to, more.find(word => /^(second|dev)-brain$/.test(word)));
+    const openPage = (to, _heading, other) => ctx.go("wiki", to, other);
     preview.replaceChildren(toDom(parse(text), {targets, days: {}, openPage, openDay() {}}));
     note.textContent = lost.size ? `없는 페이지로 가는 링크 ${lost.size}개` : "";
     note.title = [...lost].join("\n");

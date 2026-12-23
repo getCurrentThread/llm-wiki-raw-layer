@@ -147,15 +147,15 @@ class Status(unittest.TestCase):
     def test_state_replaced_while_it_is_read(self):
         """The one moment of the runner's os.replace is waited out; and the file is opened again only when it changed,
         since an open one makes that os.replace fail."""
-        state, real, opened = self.data / "jobs/ingest/state.json", Path.read_bytes, []
+        state, real, opened = self.data / "jobs/ingest/state.json", Path.open, []
 
-        def read(path):
+        def look(path, *args, **kwargs):
             if path == state:
                 opened.append(path)
                 if len(opened) == 1:
                     raise PermissionError(13, "in use")
-            return real(path)
-        with mock.patch.object(Path, "read_bytes", read), mock.patch("time.sleep"):
+            return real(path, *args, **kwargs)
+        with mock.patch.object(Path, "open", look), mock.patch("time.sleep"):
             before = self.ask("/api/progress")["ingest"]["statuses"]
             self.ask("/api/progress")
             self.assertEqual(len(opened), 2)

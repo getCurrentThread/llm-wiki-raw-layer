@@ -3,6 +3,7 @@
 load; on the toy vaults, what a page's fields hold. The toy folder itself: refused over a real one, and the ingest
 runner agrees with its state.json."""
 import hashlib
+import io
 import os
 import random
 import re
@@ -181,12 +182,12 @@ class Toy(unittest.TestCase):
             fixtures.write(path, "")
             old = vault.load("dev-brain", folder)
             fixtures.write(path, "[[new]]")
-            with mock.patch.object(Path, "read_bytes", side_effect=PermissionError):
+            with mock.patch.object(Path, "open", side_effect=PermissionError):
                 self.assertIs(vault.load("dev-brain", folder, old), old)
                 with self.assertRaises(PermissionError):
                     vault.load("dev-brain", folder)
             self.assertEqual(vault.load("dev-brain", folder, old).pages["a"].broken, ("new",))
-            with mock.patch.object(Path, "read_bytes", side_effect=[PermissionError, b"[[newer]]"]):
+            with mock.patch.object(Path, "open", side_effect=[PermissionError, io.BytesIO(b"[[newer]]")]):
                 self.assertEqual(vault.load("dev-brain", folder).pages["a"].broken, ("newer",))
 
     def test_folders(self):

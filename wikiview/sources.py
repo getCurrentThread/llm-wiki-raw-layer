@@ -19,7 +19,7 @@ from typing import NamedTuple
 import lint_structural as lint
 from ingest_runner import TEXT
 
-from .vault import source_roots
+from .vault import opened, source_roots
 
 LINES = 2000        # at most, in one answer
 SPEND = 0.5         # seconds one answer of /api/sources may read files for: the first read of 1,446 took 18 s
@@ -57,16 +57,6 @@ def _names(vault, age=WALK_AGE):
     return found
 
 
-def _open(path):
-    """The file, open. Windows refuses one that is being replaced or held open: tried again for 0.2 s."""
-    for _ in range(10):
-        try:
-            return path.open("rb")
-        except PermissionError:
-            time.sleep(0.02)
-    return path.open("rb")
-
-
 def _source(path, read=True):
     """The Source of a file. The parts of one that is new or has changed are None with read=False; while another program
     keeps it from being read, they are those last read, or None."""
@@ -76,7 +66,7 @@ def _source(path, read=True):
         return known
     if read:
         try:
-            with _open(path) as fh:
+            with opened(path) as fh:
                 return _read(path, fh)
         except PermissionError:
             if known:
@@ -148,7 +138,7 @@ def _day(site, query, _body):
     if not path:
         return 404, {"error": "source"}
     try:
-        with _open(path) as fh:         # one open file for the days and the lines: a replacement comes before or after
+        with opened(path) as fh:        # one open file for the days and the lines: a replacement comes before or after
             source = _read(path, fh)
             day = query.get("day") or next(iter(source.parts))
             if day not in source.parts:

@@ -9,10 +9,11 @@ import contextlib
 import functools
 import json
 import re
-import time
 
 import ingest_runner as runner
 import lint_structural
+
+from .vault import opened
 
 RUNS = 14
 STATUSES = ("done", "pending", "oversize", "failed")
@@ -68,23 +69,19 @@ def _progress(folder, goes, sources=None):
 
 def _entries(path):
     """{name: entry} of a state.json, empty without one."""
-    for again in (True, True, False):
-        try:
-            st = path.stat()
-            return _read(path, st.st_mtime_ns, st.st_size)
-        except FileNotFoundError:
-            return {}
-        except PermissionError:         # the runner is replacing it at this moment
-            if not again:
-                raise
-            time.sleep(.05)
+    try:
+        st = path.stat()
+        return _read(path, st.st_mtime_ns, st.st_size)
+    except FileNotFoundError:
+        return {}
 
 
 @functools.lru_cache(maxsize=4)
 def _read(path, mtime_ns, size):
     """Kept while the file is the same, so that a polling screen does not open it: Windows refuses the runner's
     os.replace while somebody has the file open."""
-    state = json.loads(path.read_bytes())
+    with opened(path) as fh:
+        state = json.load(fh)
     return state.get("files") or state.get("digests") or {}
 
 

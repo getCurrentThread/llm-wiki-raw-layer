@@ -47,9 +47,6 @@ export const typeName = type => TYPES[known(type)][0];
 export const typeIcon = (type, size) =>
   h("span", {class: `type-icon type-${known(type)}`}, icon(TYPES[known(type)][1], size));
 
-/** Whether the viewer has this file below static/: the views and the editor are parts of their own. */
-export const has = file => document.documentElement.dataset.files.split(" ").includes(`/static/${file}`);
-
 /** A link that is a place in the viewer, not an address: a click or Enter calls `open`. */
 export function placeLink(props, open, ...children) {
   return h("a", {role: "link", tabindex: "0", ...props, onclick: open,

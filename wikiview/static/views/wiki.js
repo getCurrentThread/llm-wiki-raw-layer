@@ -1,5 +1,6 @@
 // A page of the wiki to read, and in the right panel what it is, what it stands on and what is around it.
-import {h, has, icon, placeLink, typeIcon, typeName, known} from "../dom.js";
+import {h, icon, placeLink, typeIcon, typeName, known} from "../dom.js";
+import * as editor from "../editor.js";
 import {parse, toDom} from "../markdown.js";
 
 const PENCIL = "M4 20l1-5L16 4l4 4L9 19zM14 6l4 4";
@@ -8,7 +9,6 @@ const MANY = 50;                                        // links of one section 
 const LOCKED = {schedule: "일정 페이지는 스크립트가 다시 쓰므로 여기서 고칠 수 없습니다.",
                 stub: "다른 vault로 옮긴 페이지의 자리표시라 고칠 수 없습니다.",
                 log: "색인과 기록은 자동으로 쓰므로 여기서 고칠 수 없습니다."};
-const editor = has("editor.js") ? import("../editor.js") : Promise.resolve(null);
 const scrolled = new Map();                             // place in the tab's history -> how far its page was read
 let wanted = null;                                      // {key, heading} of a followed link, until its page is there
 
@@ -27,11 +27,13 @@ function mount(root, ctx) {
     const blocks = parse(page.text);
     const [first] = blocks;                             // the title once more
     if (first?.type === "heading" && first.children.map(c => c.text ?? "").join("") === page.title) blocks.shift();
-    const create = title => editor.then(e => e?.create(ctx, {title}));
+    const create = title => editor.create(ctx, {title});
     const body = h("div", {class: "prose"}, toDom(blocks, {
       targets: page.targets, days: page.days, openPage: open, missing: create,
       openDay: (day, from) => openDay(ctx, page.days[day], day, from)}));
-    const actions = h("div", {class: "actions"});
+    const actions = h("div", {class: "actions"},
+      !page.locked && h("button", {class: "btn", onclick: change}, icon(PENCIL, 14), "편집"),
+      h("button", {class: "btn", onclick: () => editor.create(ctx, {})}, icon(PLUS, 14), "새 페이지"));
     const article = h("article", {class: "sheet"},
       h("header", null, h("h1", null, page.title), actions,
         h("div", {class: "facts"}, h("span", {class: "chip"}, typeIcon(page.type, 13), typeName(page.type)),
@@ -41,22 +43,18 @@ function mount(root, ctx) {
       blocks.length ? body : h("p", {class: "empty"}, "본문이 없습니다."));
     root.replaceChildren(article);
     ctx.setPanel(panel(page, ctx, open, create), true);
-    editor.then(e => {
-      if (!e || gone) return;
-      actions.append(...[
-        !page.locked && h("button", {class: "btn", onclick: () => {
-          const top = root.scrollTop;
-          editing = true;
-          e.edit(root, ctx, page, after => {
-            if (gone) return;
-            editing = false;
-            read(after ?? page);
-            root.scrollTop = top;
-            if (after) ctx.refresh();                   // the tree shows its title
-            else load();
-          });
-        }}, icon(PENCIL, 14), "편집"),
-        h("button", {class: "btn", onclick: () => e.create(ctx, {})}, icon(PLUS, 14), "새 페이지")].filter(Boolean));
+  }
+
+  function change() {
+    const top = root.scrollTop;
+    editing = true;
+    editor.edit(root, ctx, page, after => {
+      if (gone) return;
+      editing = false;
+      read(after ?? page);
+      root.scrollTop = top;
+      if (after) ctx.refresh();                         // the tree shows its title
+      else load();
     });
   }
 
@@ -138,12 +136,8 @@ function panel(page, ctx, open, create) {
       : h("div", {class: "item lost", title: source.name}, typeIcon("other", 14), name,
           h("span", {class: "chip"}, "파일 없음"));
   });
-  const lost = page.broken.map(target => {
-    const row = h("div", {class: "item lost"}, h("span", {class: "name"}, target));
-    const make = () => create(target.split("/").at(-1));
-    editor.then(e => e && row.append(h("button", {class: "btn small", onclick: make}, "만들기")));
-    return row;
-  });
+  const lost = page.broken.map(target => h("div", {class: "item lost"}, h("span", {class: "name"}, target),
+    h("button", {class: "btn small", onclick: () => create(target)}, "만들기")));
   const typed = h("span", {class: "typed"}, typeIcon(page.type, 14), typeName(page.type),
                   known(page.type) !== page.type && ` (${page.type})`);
   return h("div", {class: "info"},

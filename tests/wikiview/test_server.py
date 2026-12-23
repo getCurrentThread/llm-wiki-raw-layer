@@ -155,11 +155,10 @@ class Access(Served):
         self.assertRegex(self.httpd.token, r"^[\w-]{43}$")
 
     def test_static_files(self):
-        """index.html loads what is there, and the files it names are those the server gives."""
+        """What index.html loads is there, and every file is given as it is."""
         page = self.ask("/")[2].decode()
-        files = re.search('data-files="([^"]+)"', page)[1].split()
-        self.assertLessEqual({*re.findall('(?:src|href)="([^"]+)"', page), "/static/views/wiki.js"}, set(files))
-        for path in files:
+        self.assertLessEqual({*re.findall('(?:src|href)="([^"]+)"', page), "/static/views/wiki.js"}, set(self.httpd.files))
+        for path in self.httpd.files:
             _status, headers, body = self.ask(path)
             self.assertEqual(headers["Content-Type"], server.TYPES[Path(path).suffix])
             self.assertEqual(body, (server.STATIC / path.removeprefix("/static/")).read_bytes())
@@ -192,8 +191,7 @@ class Pages(Served):
         self.assertEqual((loose["path"], loose["type"]), ("notes/Loose Note.md", "other"))
 
     def test_a_page(self):
-        with mock.patch.object(server, "_feature", lambda _name: None):
-            got = self.page("concepts/발표-준비")
+        got = self.page("concepts/발표-준비")
         file = self.data / "second-brain/wiki/concepts/발표-준비.md"
         inbound = {ref["key"]: ref for ref in got.pop("inbound")}
         self.assertEqual(got, {
@@ -208,7 +206,8 @@ class Pages(Served):
             "sources": [{"name": fixtures.NOTICE, "kind": "raw", "vault": "second-brain"}],
             "outbound": [{"key": "entities/달빛-독서회", "title": "달빛 독서회", "type": "entity"},
                          {"key": "comparisons/노트앱-비교", "title": "노트앱 비교", "type": "comparison"},
-                         {"key": "sources/독서-모임-공지", "title": "독서 모임 공지", "type": "source"}], "days": {}})
+                         {"key": "sources/독서-모임-공지", "title": "독서 모임 공지", "type": "source"}],
+            "days": {"2026-11-03": [fixtures.NOTICE]}})
         self.assertEqual(list(inbound), list(self.httpd.site.vault("second-brain").inbound["concepts/발표-준비"]))
         self.assertEqual(inbound["concepts/회의록-작성-규칙"], {
             "key": "concepts/회의록-작성-규칙", "title": "회의록 작성 규칙", "type": "concept",

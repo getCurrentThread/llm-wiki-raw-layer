@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """The viewer's HTTP server on 127.0.0.1: who may ask (Handler), what the vaults hold right now (Site) and the routes
-that read pages. FEATURES names the modules that bring routes of their own.
+that read pages. The modules in FEATURES bring routes of their own.
 
 The texts are private and the machine runs other programs and web pages, so an answer with data needs the token of this
 start in a header (a page of another site can send no such header), a Host that is this server (a name rebound to
@@ -9,8 +9,6 @@ up in what the server listed itself. Nothing is logged: a request line holds a p
 
 A route is `handler(site, query, body) -> (status, answer)`, query a dict of strings, body the JSON object of a PUT or
 POST. It raises LookupError for a vault or page that is not there."""
-import importlib
-import importlib.util
 import json
 import re
 import secrets
@@ -27,9 +25,9 @@ from lint_structural import CODE, FM
 from rawlayer.capture.publicout import fault
 from rawlayer.core.search import Fail
 
-from . import find, vault
+from . import edit, find, graph, sources, status, vault
 
-FEATURES = ("sources", "edit", "graph", "status")
+FEATURES = (sources, edit, graph, status)
 STATIC = Path(__file__).with_name("static")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
@@ -126,7 +124,7 @@ def page(site, query, _body):
 
 def page_answer(site, v, p):
     """What /api/page answers for the Page p of the Vault v; a save answers with it too."""
-    related, sources = [(name, vault.resolve(v, name)) for name in p.related], _feature("sources")
+    related = [(name, vault.resolve(v, name)) for name in p.related]
     return {"key": p.key, "title": p.title, "type": p.type, "created": p.created, "updated": p.updated,
             "tags": p.tags, "path": _path(v, p), "text": p.text, "sha256": p.sha256, "locked": p.locked,
             "targets": p.targets, "broken": p.broken,
@@ -134,7 +132,7 @@ def page_answer(site, v, p):
             "sources": [_source(v, name) for name in p.sources],
             "inbound": [{**_ref(v, key), "snippet": _snippet(v, v.pages[key], p.key)} for key in v.inbound[p.key]],
             "outbound": [_ref(v, key) for key in p.links],
-            "days": sources.days(site, v, p) if sources else {}}
+            "days": sources.days(site, v, p)}
 
 
 def search(site, query, _body):
@@ -188,12 +186,6 @@ def _plain(v, p, text):
     return re.sub(r"\*\*|`", "", LINK.sub(shown, text))
 
 
-def _feature(name):
-    """The module of FEATURES, or None while it is not there."""
-    name = f"{__package__}.{name}"
-    return importlib.import_module(name) if importlib.util.find_spec(name) else None
-
-
 ROUTES = {("GET", "/api/vaults"): vaults, ("GET", "/api/tree"): tree, ("GET", "/api/page"): page,
           ("GET", "/api/search"): search}
 
@@ -213,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
             path, _, query = self.path.partition("?")
             file = self.server.files.get(path)
             if self.command == "GET" and path == "/":
-                self._send(200, TYPES[".html"], self.server.index)
+                self._send(200, TYPES[".html"], (STATIC / "index.html").read_bytes())
             elif self.command == "GET" and file:
                 self._send(200, TYPES[file.suffix], file.read_bytes())
             else:
@@ -306,11 +298,8 @@ class Server(ThreadingHTTPServer):
         self.hosts = [f"{name}:{self.server_port}" for name in ("127.0.0.1", "localhost")]
         self.url = f"http://{self.hosts[0]}/#t={self.token}"
         self.files = {"/static/" + f.relative_to(STATIC).as_posix(): f for f in STATIC.rglob("*") if f.suffix in TYPES}
-        # the page is told which files there are: asking for one that is not leaves an error in the browser's console
-        self.index = (STATIC / "index.html").read_bytes().replace(
-            b'data-files=""', f'data-files="{" ".join(sorted(self.files))}"'.encode())
         self.routes = dict(ROUTES)
-        for feature in filter(None, map(_feature, FEATURES)):
+        for feature in FEATURES:
             self.routes |= feature.ROUTES
         self.reader = threading.Thread(target=self.site.warm, daemon=True)
 

@@ -1,7 +1,7 @@
 // The shell: which vault and view the address names, the icon rail, the left and right panels, and what a view is given
 // (the ctx of make()). A view is views/<name>.js, loaded when it is first opened.
 import * as api from "./api.js";
-import {h, has, icon} from "./dom.js";
+import {h, icon} from "./dom.js";
 import {makeTree} from "./tree.js";
 
 const VIEWS = {
@@ -272,14 +272,13 @@ async function show() {
     for (const button of rail.querySelectorAll("[data-view]"))
       button.ariaCurrent = button.dataset.view === to.view ? "page" : null;
     side.select(to.view === "wiki" ? to.arg : null);
-    title = module?.title ?? VIEWS[to.view][0];
+    title = module.title;
     setDirty(false);
     sizes();
     view.replaceChildren();
     view.scrollTop = 0;
     view.dataset.view = to.view;
     if (document.activeElement === document.body) view.focus({preventScroll: true});    // so the keys scroll it
-    if (!module) return message("아직 없는 화면입니다");
     unmount = module.mount(view, make(to)) ?? null;
   } catch (error) {
     if (call === latest) failed(error);
@@ -305,7 +304,6 @@ function make({vault, view: name, arg}) {
 const styled = new Set();
 
 async function load(name) {
-  if (!has(`views/${name}.js`)) return null;
   const module = (await import(`./views/${name}.js`)).default;
   if (module.css && !styled.has(module.css)) {
     styled.add(module.css);
@@ -353,7 +351,6 @@ async function refresh() {
 
 /** The number on the rail's 점검: what the lint calls a warning. */
 async function countWarnings(vault) {
-  if (!has("views/lint.js")) return;
   try {
     const {findings} = await api.get("/api/lint", {vault});
     const count = findings.filter(finding => finding.severity === "warning").length;

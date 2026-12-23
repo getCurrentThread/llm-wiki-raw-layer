@@ -16,11 +16,16 @@ const LONG = 30;                                        // a group with more row
 
 function mount(root, ctx) {
   let gone = false;
-  root.replaceChildren(h("div", {class: "empty"}, h("div", {class: "spinner"})));
-  ctx.api.get("/api/lint", {vault: ctx.vault}).then(answer => gone || draw(root, ctx, answer), error => {
+  const load = () => ctx.api.get("/api/lint", {vault: ctx.vault}).then(answer => gone || draw(root, ctx, answer), error => {
     if (!gone) root.replaceChildren(h("div", {class: "empty"}, h("p", {class: "big"}, "점검하지 못했습니다"), h("p", null, error.message)));
   });
-  return () => gone = true;
+  root.replaceChildren(h("div", {class: "empty"}, h("div", {class: "spinner"})));
+  load();
+  addEventListener("pageschange", load);                // the owner mended a page in another window
+  return () => {
+    gone = true;
+    removeEventListener("pageschange", load);
+  };
 }
 
 function draw(root, ctx, {pages, findings}) {
@@ -29,7 +34,8 @@ function draw(root, ctx, {pages, findings}) {
   const types = new Set([...Object.keys(FINDINGS), ...todo.map(finding => finding.type)]);
   const groups = [...types].map(type => group(ctx, type, todo.filter(finding => finding.type === type))).filter(Boolean);
   const none = h("p", {class: "found", role: "status"}, "거르는 말이 든 항목이 없습니다.");
-  const input = h("input", {type: "search", placeholder: "제목이나 내용으로 거르기", "aria-label": "점검 항목 거르기", value: ctx.arg});
+  const input = h("input", {type: "search", placeholder: "제목이나 내용으로 거르기", "aria-label": "점검 항목 거르기",
+                            value: root.querySelector("input")?.value ?? ctx.arg});
   const filter = () => {
     ctx.rename(input.value);                            // back from a page comes to the same rows
     none.hidden = groups.map(show => show.filter(input.value.trim().toLowerCase())).some(Boolean);

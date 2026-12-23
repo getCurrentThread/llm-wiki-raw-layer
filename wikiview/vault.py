@@ -100,19 +100,20 @@ def load(name, data, old=None):
                  {key: tuple(keys) for key, keys in inbound.items()}, version)
 
 
-def _bytes(path):
-    """What a file holds. Windows refuses one that is being replaced or held open: tried again for 0.2 s."""
+def opened(path):
+    """The file, open to read. Windows refuses one that is being replaced or held open: tried again for 0.2 s."""
     for _ in range(10):
         try:
-            return path.read_bytes()
+            return path.open("rb")
         except PermissionError:
             time.sleep(0.02)
-    return path.read_bytes()
+    return path.open("rb")
 
 
 def _read(path, rel, stamp):
     """The Page of a file, its links still to be resolved."""
-    data = _bytes(path)
+    with opened(path) as fh:
+        data = fh.read()
     text = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
     front, key = lint.frontmatter(text), lint.norm(str(rel))
 
