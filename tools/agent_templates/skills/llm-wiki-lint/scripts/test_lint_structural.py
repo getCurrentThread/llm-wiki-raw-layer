@@ -80,6 +80,15 @@ class LintStructuralTest(unittest.TestCase):
                          [[], ["a.md"], ["a, b.md"]])
         self.assertEqual((L.frontmatter("no block"), L.page_sources("")), ({}, []))
 
+    def test_frontmatter_comments(self):
+        """a comment is no part of a value; a # in quotes, inside a word or in a block text is."""
+        text = ("---\ntype: concept\ntitle: one\n  # why\nsources: [\"[a] # b, 1.md\", c#.md] # it's \"d\", e\n"
+                "tags:\n  # why\n  - x # y\n  # z\n  - z\nrelated: [[[x]], [[y|z]]] # a, b\nnote: |  # c\n  # 1\n  two\n---\n")
+        self.assertIsNone(L.frontmatter_error(text))
+        self.assertEqual(L.frontmatter(text), {
+            "type": "concept", "title": "one", "sources": ["[a] # b, 1.md", "c#.md"], "tags": ["x", "z"],
+            "related": ["x", "y|z"], "note": "# 1 two"})
+
     def sources(self, vault):
         write(vault, "sources/s.md", '---\ntype: source\ntitle: x\nsources: ["a/here.md", "a/moved, 1.md", "a/gone.md", '
                                      '"wiki/concepts/beta.md", "beta"]\n---\n')

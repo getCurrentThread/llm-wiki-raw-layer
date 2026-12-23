@@ -25,7 +25,7 @@ AGGREGATE = {"index", "log", "overview"}
 FM = re.compile(r"^---\r?\n(.*?)\r?\n---", re.S)
 QUOTED = re.compile(r'"(?:[^"\\]|\\(?:[0abtnvfre "/\\N_LP]|x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}))*"|\'(?:[^\']|\'\')*\'')
 STRING = r'"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\''            # a quoted value, whatever it escapes
-ITEM = re.compile(STRING + r'|[^\s,\[\]"\'][^,\]]*')         # of an inline list
+ITEM = re.compile(STRING + r'|#.*|[^\s,\[\]"\'][^,\]]*')     # of an inline list, or the comment that ends the line
 RECENT = "Recently Updated"     # the section of index.md the former desktop app wrote: it repeats the others' lines
 
 
@@ -52,13 +52,15 @@ def frontmatter(text):
     """The frontmatter of a page, {key: its text, or its list of texts}, in the shape the vaults write: a one-line
     value, an inline list, a block list, a block text (joined to one line). A line YAML cannot read (frontmatter_error)
     spoils its own key only; of a repeated key the first counts."""
-    m, out, key = FM.match(text), {}, None
+    m, out, key, block = FM.match(text), {}, None, None
     for line in m[1].splitlines() if m else ():
         if new := re.match(r"([\w-]+):\s*(.*)$", line):
-            key = new[1] if new[1] not in out else None
+            key, block = new[1] if new[1] not in out else None, re.match(r"[|>][-+\d]*(\s+#.*)?$", new[2])
             if key:
-                v = re.sub(r"^[|>][-+\d]*(\s+#.*)?$", "", new[2])
-                out[key] = [_plain(x) for x in ITEM.findall(v)] if v.startswith("[") else _plain(v)
+                v = "" if block else new[2]
+                out[key] = [_plain(x) for x in ITEM.findall(v) if x[0] != "#"] if v.startswith("[") else _plain(v)
+        elif not block and line.lstrip().startswith("#"):
+            continue
         elif key and (item := re.match(r"\s*- +(.*)$", line)):
             out[key] = [*as_list(out[key]), _plain(item[1])]
         elif key and line[:1] == " " and isinstance(out[key], str):
