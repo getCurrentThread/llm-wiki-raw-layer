@@ -68,10 +68,10 @@ class Status(unittest.TestCase):
 
     def test_runs_of_the_toy_log(self):
         first, second, third = self.ask("/api/progress")["ingest"]["runs"]
-        self.assertEqual(first, {"time": "2026-11-20T03:04:09", "end": "ended", "error": "", "calls": 1,
+        self.assertEqual(first, {"time": "2026-11-20T03:04:05", "end": "ended", "error": "", "calls": 1,
                                  "outcomes": {"ok": 1}, "done": 2, "parts": 0, "cost_usd": 0.31, "seconds": 58,
                                  "restored": 0})
-        self.assertEqual(second, {"time": "2026-11-21T03:20:04", "end": "ended", "error": "", "calls": 2,
+        self.assertEqual(second, {"time": "2026-11-21T03:20:00", "end": "ended", "error": "", "calls": 2,
                                   "outcomes": {"ok": 1, "error": 1}, "done": 0, "parts": 1, "cost_usd": 0.62,
                                   "seconds": 116, "restored": 1})
         self.assertEqual((third["end"], third["error"], third["calls"]), ("error", "OSError", 0))

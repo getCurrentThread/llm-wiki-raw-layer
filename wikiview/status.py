@@ -17,7 +17,7 @@ import lint_structural
 RUNS = 14
 STATUSES = ("done", "pending", "oversize", "failed")
 CALLS = ("batch", "part", "digest")     # the kinds of run.log's records that are one call each
-RAISED = re.compile(r"^Traceback .*\n(?: .*\n)*([\w.]+)", re.M | re.A)      # the type of the exception, not its message
+RAISED = re.compile(r"^Traceback .*\n(?: .*\n)*([\w.]+)", re.M | re.A)     # an exception's type, not its message
 
 
 def lint(site, query, body):
@@ -83,7 +83,7 @@ def _runs(path, held):
     for rec in _records(path):
         if rec.get("kind") in CALLS:
             calls.append(rec)
-        elif rec.get("kind") == "recover":      # the next run checked what the killed call left; that call has no record
+        elif rec.get("kind") == "recover":      # what a killed call left was checked; that call has no record
             runs.append(_run("recovered", calls, rec))
             calls = []
         elif rec.get("kind") == "run":
@@ -109,11 +109,11 @@ def _records(path):
 
 
 def _run(end, calls, last=None):
-    """One run for the screen; `last` is the record that ended it. `done` counts finished sources (or digests),
-    `restored` the files put back after a call damaged them, `time` is that of the last record."""
+    """One run for the screen; `last` is the record that ended it. `time` is that of its last call, or of `last` when
+    there was none; `done` counts finished sources (or digests), `restored` the files put back after a damaging call."""
     records = [*calls, last] if last else calls
     raised = RAISED.findall((last or {}).get("traceback", ""))
-    return {"time": records[-1]["time"], "end": end, "error": raised[-1] if raised else "", "calls": len(calls),
+    return {"time": (calls or records)[-1]["time"], "end": end, "error": raised[-1] if raised else "", "calls": len(calls),
             "outcomes": collections.Counter(c["outcome"] for c in calls),
             "done": sum(c.get("file_done", c["done"]) for c in calls),      # a part ends its file or not
             "parts": sum(c.get("part_done", c["done"] if c["kind"] == "part" else 0) for c in calls),
