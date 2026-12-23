@@ -86,6 +86,17 @@ class Communities(unittest.TestCase):
                                  {sorted(sizes, reverse=True).index(size)}, seed)
                 start += size
 
+    def test_loose_ones_are_found(self):
+        """Half of the pairs inside a group are linked and one in a hundred between two: resolution 2 splits these."""
+        for seed in range(25):
+            rnd = random.Random(seed)
+            sizes = [rnd.randint(14, 22) for _ in range(5)]
+            group = rnd.sample(range(5), sum(sizes), counts=sizes)
+            edges = [(i, j, 1.0) for i, j in itertools.combinations(range(len(group)), 2)
+                     if rnd.random() < (0.5 if group[i] == group[j] else 0.01)]
+            found = graph.communities(len(group), edges)
+            self.assertEqual((len(set(zip(group, found))), len(set(found))), (5, 5), seed)
+
     def test_weight_decides(self):
         """A square falls into the pairs its heavy sides join, and equal ones keep the order of their first nodes."""
         self.assertEqual(graph.communities(4, [(0, 1, 1), (1, 2, 9), (2, 3, 1), (0, 3, 9)]), [0, 1, 1, 0])
@@ -143,7 +154,7 @@ class Insights(unittest.TestCase):
             rows += [("concept", 2, c, False)] * 3
             edges += [[first, first + 1, 1], [first + 1, first + 2, 1]]
         dense = len(rows)
-        rows += [("entity", 5, 9, False)] * 3               # a triangle, 2 links each, is not sparse
+        rows += [("entity", 5, 9, False)] * 3               # a triangle
         edges += [[dense, dense + 1, 1], [dense, dense + 2, 1], [dense + 1, dense + 2, 1]]
         for i, others in ((0, 3), (1, 4), (2, 2)):
             edges += [[3 * c, dense + i, 1] for c in range(others)]
@@ -157,7 +168,13 @@ class Insights(unittest.TestCase):
             {"kind": "bridge", "pages": [dense], "communities": 4},
             {"kind": "bridge", "pages": [dense + 2], "communities": 3}])
 
-    def test_an_empty_vault(self):
+    def test_nothing_to_say(self):
+        """A community of 2 pages with one link is not sparse, nor is a triangle; a page that reaches 2 communities is
+        no bridge; a link that scores 2 does not surprise."""
+        nodes = self.nodes(("concept", 3, 0, False), ("source", 3, 0, False), ("synthesis", 9, 1, True),
+                           *[("entity", 3, 2, False)] * 3)
+        edges = [[0, 1, 5], [0, 2, 5], [3, 4, 5], [3, 5, 5], [4, 5, 5]]
+        self.assertEqual(graph.insights(nodes, edges), {"surprising": [], "gaps": []})
         self.assertEqual(graph.insights([], []), {"surprising": [], "gaps": []})
 
 
@@ -229,9 +246,9 @@ class Layout(unittest.TestCase):
     CODE = ("const { layout } = await import(process.argv[1]); let text = ''; for await (const part of process.stdin) "
             "text += part; console.log(JSON.stringify(JSON.parse(text).map((graph) => [...layout(graph)])))")
 
-    def places(self, *graphs):
+    def places(self, *graphs, size=1):
         """[[(x, y) of each page] for each graph], a graph being (number of pages, links, the pages that are off)."""
-        data = [{"keys": [f"concepts/쪽-{i}" for i in range(n)], "radii": [4 + i % 7 for i in range(n)],
+        data = [{"keys": [f"concepts/쪽-{i}" for i in range(n)], "radii": [size * (4 + i % 7) for i in range(n)],
                  "edges": [[*pair, 5] for pair in links], "on": [i not in off for i in range(n)]}
                 for n, links, off in graphs]
         done = subprocess.run([shutil.which("node"), "--input-type=module", "-e", self.CODE, LAYOUT.as_uri()],
@@ -248,6 +265,12 @@ class Layout(unittest.TestCase):
         self.assertEqual([pair for pair, d in far.items() if d < 4 + pair[0] % 7 + 4 + pair[1] % 7], [])
         self.assertLess(sum(far[pair] for pair in pairs) / len(pairs), 0.4 * sum(far.values()) / len(far))
         self.assertLess(max(far.values()), 1500)
+
+    def test_large_pages(self):
+        """Circles that their links pull together stay apart."""
+        pairs = list(itertools.combinations(range(60), 2))
+        [at] = self.places((60, pairs, ()), size=3)
+        self.assertEqual([(i, j) for i, j in pairs if math.dist(at[i], at[j]) < 3 * (8 + i % 7 + j % 7)], [])
 
     def test_a_page_that_is_off(self):
         """It moves no other, and stands beside its neighbours."""
