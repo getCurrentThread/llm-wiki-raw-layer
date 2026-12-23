@@ -178,6 +178,10 @@ stats only: no lock, no file content, masked paths.
   is installed, not which shell runs your commands. So always run 0.1's `$PSVersionTable.PSVersion` and
   `$PSNativeCommandArgumentPassing` gates yourself, in your own shell. The rows below stay the definition of each
   gate; run a row's own command when doctor names a problem in it, or when the owner asks.
+- Its `wiki` block, there once `<DATA_PARENT>\second-brain` exists (not with `--app`), lists the owner's tasks of the wiki
+  layer (6.7, 13.10) with their last result and last run. One that is missing or whose last result is an error is an item under
+  `need attention`; `75` (stopped on a limit or a lock) and `has not run yet` are not. `wiki-ingest-dev` is listed only
+  when it is registered.
 Gate for Phase 0: its `machine` lines show no problem, and `need attention` lists no `machine` item.
 
 Do 0.6 first: the installs in 0.1 and 0.2 and the exclusion in 0.5 can need the owner.

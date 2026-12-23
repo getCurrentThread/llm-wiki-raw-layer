@@ -54,6 +54,13 @@ NEEDS = {
                 "(the desktop app installed, signed in and synced)")],
 }
 KINDS = {key: kind for needs in NEEDS.values() for key, kind, _s, _w in needs if kind in ("file", "dir")}
+WIKI_FOLDER = "\\llm-wiki\\"
+# The owner's tasks of the wiki layer: name -> the llm.md step that registers it
+WIKI_TASKS = {"hub-sync": "13.10", "images": "6.7", "morning-brief": "13.10", "schedule-refresh": "13.10",
+              "wiki-ingest": "13.10", "wiki-ingest-dev": "13.10"}
+WIKI_OPTIONAL = ("wiki-ingest-dev",)        # shown when registered, never missed
+# What their scripts' exit codes mean (schedule.RESULTS says it of a capture); 75 is no fault, the next run goes on
+WIKI_RESULTS = {"1": "error", "2": "refused", "75": "stopped on a limit or a lock"}
 _INT = re.compile(r"-?(0|[1-9][0-9]*)")
 _KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}(\.[A-Za-z_][A-Za-z0-9_]{0,39})?$")
 # where an argparse message starts to repeat what was typed: at its first quote (%r) or after one of these prefixes
@@ -337,6 +344,18 @@ def read_checkpoints(data_root):
     return gates if isinstance(gates, dict) else {}
 
 
+def run_state(info):
+    """What doctor reports of a registered task's last run (info: schedule.run_infos)."""
+    from rawlayer import schedule  # noqa: PLC0415
+    shown, ok = schedule.result_text(info["last_result"])
+    try:
+        code = int(info["last_result"]) & 0xFFFFFFFF
+    except (TypeError, ValueError):
+        code = None
+    return {"state": info["state"], "last_run": info["last_run"], "last_result": shown, "result_ok": ok,
+            "next_run": info["next_run"], "never_ran": code == 0x41303, "running": code == 0x41301}
+
+
 def probe(app):
     """What doctor reports of one app, from a process that selects only it (one process, one app)."""
     from rawlayer import registry, schedule  # noqa: PLC0415
@@ -365,14 +384,7 @@ def probe(app):
                     task["definition"] = f"unreadable ({type(e).__name__})"
                 info = schedule._run_info(s.task)
                 if info:
-                    shown, ok = schedule.result_text(info["last_result"])
-                    try:
-                        code = int(info["last_result"]) & 0xFFFFFFFF
-                    except (TypeError, ValueError):
-                        code = None
-                    task.update(state=info["state"], last_run=info["last_run"], last_result=shown,
-                                result_ok=ok, next_run=info["next_run"], never_ran=code == 0x41303,
-                                running=code == 0x41301)
+                    task.update(run_state(info))
             else:
                 task["registered"] = False if schedule.elevated() else "unknown"
     out["task"] = task
@@ -550,6 +562,31 @@ def _probe_child(app):
         return {"app": app, "error": "unreadable probe output"}
 
 
+# ---------------------------------------------------------------------------------------------------- the wiki tasks
+
+def wiki():
+    """({task: what doctor reports of it}, the problems among them [(step, text)]) of WIKI_TASKS, from one query of
+    their folder; (None, []) on a machine without the wiki vault."""
+    from rawlayer import schedule  # noqa: PLC0415
+    from rawlayer.capture import paths  # noqa: PLC0415
+    if not Path(paths.DATA_PARENT, "second-brain").is_dir():
+        return None, []
+    infos, tasks, problems = schedule.run_infos(WIKI_FOLDER), {}, []
+    for name, step in WIKI_TASKS.items():
+        info = infos.get((WIKI_FOLDER + name).casefold())
+        if info:
+            t = tasks[name] = {"registered": True, **run_state(info)}
+            code = info["last_result"]
+            if code in WIKI_RESULTS:
+                t.update(last_result=f"{code} ({WIKI_RESULTS[code]})", result_ok=code == "75")
+            if not t["result_ok"]:
+                problems.append((step, f"{WIKI_FOLDER}{name}: last result {t['last_result']}"))
+        elif name not in WIKI_OPTIONAL:
+            tasks[name] = {"registered": False}
+            problems.append((step, f"{WIKI_FOLDER}{name}: not registered, or not readable from this prompt"))
+    return tasks, problems
+
+
 def doctor(a):
     apps, off = in_scope_apps()
     named = a.app or []
@@ -559,6 +596,7 @@ def doctor(a):
     report = {"v": 1}
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
         fm = ex.submit(machine)
+        fw = None if named else ex.submit(wiki)
         probes = {app: ex.submit(_probe_child, app) for app in todo}
         idxs = {app: ex.submit(index_state, app) for app in todo}
         m, problems = fm.result()
@@ -571,7 +609,10 @@ def doctor(a):
             entry = dict(p, index=idx, next={"step": step, "why": why})
             entry.pop("app", None)
             results[app] = entry
+        tasks, wiki_problems = fw.result() if fw else (None, [])
     report["apps"] = results
+    if tasks is not None:
+        report["wiki"] = tasks
     report["skipped"] = [f"{x} (not covered)" for x in off]
     attention = [f"machine {step}: {text}" for step, text in problems]
     for app, r in results.items():
@@ -579,6 +620,7 @@ def doctor(a):
         configured = r.get("error") or (r.get("config") or {}).get("exists")
         if r["next"]["step"] != "8" and (configured or app in named):
             attention.append(f"{app} {r['next']['step']}: {r['next']['why']}")
+    attention += [f"wiki {step}: {text}" for step, text in wiki_problems]
     report["attention"] = attention
     rc = 3 if attention else 0
     report["rc"] = rc
@@ -587,6 +629,14 @@ def doctor(a):
     else:
         _print_doctor(report)
     return rc
+
+
+def _print_wiki(tasks):
+    _out(f"doctor: wiki  the owner's tasks under {WIKI_FOLDER}")
+    for name, t in tasks.items():
+        ran = "" if not t["registered"] else (f" ({t['state']}); last result {t['last_result']}; last run "
+                                              f"{'never' if t['never_ran'] else t['last_run']}")
+        _out(f"  {name:<16}  {'registered' if t['registered'] else 'NOT registered'}{ran}")
 
 
 def _print_doctor(r):
@@ -642,6 +692,8 @@ def _print_doctor(r):
                  f"{'; a newer run has started and finished no step yet' if log.get('newer_started') else ''}")
         if e.get("checkpoints"):
             _out("  checkpoints: " + ", ".join(sorted(e["checkpoints"])))
+    if "wiki" in r:
+        _print_wiki(r["wiki"])
     for s in r["skipped"]:
         _out(f"doctor: {s}: not checked")
     if r["attention"]:
@@ -953,7 +1005,8 @@ def parser():
     ap = Parser(prog="tools/bootstrap.py", description=__doc__.split("\n\n")[0],
                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
-    p = sub.add_parser("doctor", help="the machine's and the apps' state, and each app's next llm.md step")
+    p = sub.add_parser("doctor", help="the state of the machine, the apps and the wiki tasks, and each app's next "
+                                      "llm.md step")
     p.add_argument("--app", action="append", help="check only this app (repeatable)")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("config", help="read or change an app's config.json (never printing its values)")
