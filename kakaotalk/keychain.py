@@ -25,10 +25,10 @@ info의 relpath는 map 키 문자열을 **원문 그대로**(역슬래시 포함
   profile.dat(40B) = AES-KW-wrap(W, root_file 32B)
 
 핵심 함정: profile.dat 의 평문 root_file 은 **실가동 루트가 아닌 스트레일 값**일 수
-있다(2026-10-02 실측: 56d8… 스트레일 vs 실가동 8e7e…). 실가동 루트는 서버발급 세션
+있다(2026-10-02 실측). 실가동 루트는 서버발급 세션
 자료(엔트로피)의 Themida VM 변환으로만 생긴다. 그래서 root_file ≠ live root 라고
 해서 곧바로 "키 무효"가 아니다 — **appstate 언랩 성공률**이 권위 있는 판정이다
-(unwrap_store가 623/623이면 루트 유효, 0이면 회전됨).
+(unwrap_store가 전부 성공하면 루트 유효, 0이면 회전됨).
 
 의존성: 표준 라이브러리 + pycryptodome(AES). keystore(CBOR 파서) 재사용.
 프라이버시: DEK·루트는 키 자격증명 — 로그에는 절대 찍지 않고(개수/해시카운트만),

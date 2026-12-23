@@ -71,7 +71,9 @@ def acl_defect(path):
 def indexed(path):
     """True when the Windows Search indexer runs and `path` is not under an excluded location."""
     sc = conf.system_dir() / "sc.exe"        # System32's, never PATH's
-    if "RUNNING" not in subprocess.run([str(sc), "query", "WSearch"], capture_output=True, text=True).stdout:
+    # sc.exe answers in the OEM code page, which Python's UTF-8 mode cannot decode on a Korean Windows
+    if "RUNNING" not in subprocess.run([str(sc), "query", "WSearch"], capture_output=True, text=True,
+                                       errors="replace").stdout:
         return False
     t = os.path.abspath(path).lower().rstrip("\\")    # text, compared with the rules' text
     best = None
