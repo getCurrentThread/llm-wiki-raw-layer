@@ -109,8 +109,8 @@ def _settle(links, own):
 
 
 def insights(nodes, edges):
-    """{"surprising": [{"pages": [i, j], "score", "reasons"}], "gaps": [{"kind", "pages", ...}]}, pages as places in
-    nodes.
+    """{"surprising": [{"kind", "pages": [i, j], "score", "reasons"}], "gaps": [{"kind", "pages", ...}]}, pages as
+    places in nodes.
 
     surprising: the links that score most, 3 or more, the heavier first of two alike. Reasons: "community" (+3: it
     crosses one), "types" (+2 for TELLING, +1 for another difference), "degree" (+2: a page of at most 2 links meets one
@@ -136,7 +136,8 @@ def insights(nodes, edges):
         points = {"community": 3 * (a["community"] != b["community"]),
                   "types": 2 if types in TELLING else int(types[0] != types[1]),
                   "degree": 2 * (low <= 2 and high >= most / 2)}
-        return {"pages": [i, j], "score": sum(points.values()), "reasons": [why for why, p in points.items() if p]}
+        return {"kind": "surprising", "pages": [i, j], "score": sum(points.values()),
+                "reasons": [why for why, p in points.items() if p]}
     known = set(named)
     links = [score(i, j) for i, j, _ in sorted(edges, key=lambda edge: -edge[2]) if i in known and j in known]
     surprising = sorted((link for link in links if link["score"] >= 3), key=lambda link: -link["score"])

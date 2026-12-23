@@ -126,12 +126,12 @@ class Insights(unittest.TestCase):
                            ("concept", 3, 0, False), ("entity", 20, 1, True), ("schedule", 9, 1, False),
                            ("query", 1, 0, False), ("worklog", 4, 1, False))
         edges = [[0, 1, 5], [0, 2, 9], [0, 3, 9], [1, 3, 4], [0, 4, 9], [0, 5, 9], [2, 6, 7], [3, 7, 8], [0, 6, 6]]
-        self.assertEqual(graph.insights(nodes, edges)["surprising"], [
+        self.assertEqual(graph.insights(nodes, edges)["surprising"], [{"kind": "surprising", **link} for link in (
             {"pages": [0, 1], "score": 7, "reasons": ["community", "types", "degree"]},
             {"pages": [1, 3], "score": 5, "reasons": ["community", "types"]},
             {"pages": [3, 7], "score": 4, "reasons": ["community", "types"]},
             {"pages": [2, 6], "score": 4, "reasons": ["types", "degree"]},         # 4 is half of 8: the hub's 20 is not
-            {"pages": [0, 6], "score": 3, "reasons": ["types", "degree"]}])
+            {"pages": [0, 6], "score": 3, "reasons": ["types", "degree"]})])
 
     def test_gaps(self):
         """Isolated pages in one entry, then sparse communities, then at most 3 bridges, 8 in all; no hub, no schedule."""
@@ -219,6 +219,46 @@ class Toy(unittest.TestCase):
         site.vault = lambda name: vault.load(name, self.data)
         with self.assertRaises(LookupError):
             handler(site, {}, None)
+
+
+@unittest.skipUnless(shutil.which("node"), "node lays the graph out")
+class Layout(unittest.TestCase):
+    CODE = ("const { layout } = await import(process.argv[1]); let text = ''; for await (const part of process.stdin) "
+            "text += part; console.log(JSON.stringify(JSON.parse(text).map((graph) => [...layout(graph)])))")
+
+    def places(self, *graphs):
+        """[[(x, y) of each page] for each graph], a graph being (number of pages, links, the pages that are off)."""
+        data = [{"keys": [f"concepts/쪽-{i}" for i in range(n)], "radii": [4 + i % 7 for i in range(n)],
+                 "edges": [[*pair, 5] for pair in links], "on": [i not in off for i in range(n)]}
+                for n, links, off in graphs]
+        done = subprocess.run([shutil.which("node"), "--input-type=module", "-e", self.CODE, LAYOUT.as_uri()],
+                              input=json.dumps(data).encode(), capture_output=True, check=True)
+        return [list(itertools.batched(flat, 2)) for flat in json.loads(done.stdout)]
+
+    def test_a_picture(self):
+        """The same graph gives the same picture; no page covers another; linked ones are near; the parts stay near."""
+        pairs = [(i, j) for i, j, _ in cliques([12] * 8)]
+        one, two, other = self.places((100, pairs, ()), (100, pairs, ()), (100, pairs[:-9], ()))
+        self.assertEqual(one, two)
+        self.assertNotEqual(one, other)
+        far = {(i, j): math.dist(one[i], one[j]) for i, j in itertools.combinations(range(100), 2)}
+        self.assertEqual([pair for pair, d in far.items() if d < 4 + pair[0] % 7 + 4 + pair[1] % 7], [])
+        self.assertLess(sum(far[pair] for pair in pairs) / len(pairs), 0.4 * sum(far.values()) / len(far))
+        self.assertLess(max(far.values()), 1500)
+
+    def test_a_page_that_is_off(self):
+        """It moves no other, and stands beside its neighbours."""
+        pairs = [(i, j) for i, j, _ in cliques([10, 10])]
+        without, off, alone = self.places((20, pairs, ()), (21, [*pairs, (3, 20), (4, 20)], (20,)), (21, pairs, (20,)))
+        self.assertEqual(without, off[:20])
+        middle = [(a + b) / 2 for a, b in zip(off[3], off[4])]
+        self.assertLess(math.dist(off[20], middle), 41)
+        self.assertLess(math.dist(alone[20], (0, 0)), 41)
+
+    def test_small_graphs(self):
+        empty, one, two, off = self.places((0, (), ()), (1, (), ()), (2, [(0, 1)], ()), (2, [(0, 1)], (0, 1)))
+        self.assertEqual(empty, [])
+        self.assertTrue(all(math.isfinite(v) for place in (*one, *two, *off) for v in place))
 
 
 if __name__ == "__main__":
