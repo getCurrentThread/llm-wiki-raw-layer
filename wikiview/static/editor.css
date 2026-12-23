@@ -1,4 +1,4 @@
-/* The editor of the wiki view. The colours are the tokens of style.css. */
+/* The editor of the wiki view and the dialog for a new page. The colours are the tokens of style.css. */
 .editor {
   --mono: "Cascadia Mono", Consolas, D2Coding, "Malgun Gothic", monospace;
   container-type: inline-size; display: flex; flex-direction: column; height: 100%; min-height: 70vh;
@@ -68,6 +68,32 @@
 .editor-lines .differs td::before { position: absolute; left: 10px; content: "≠"; }
 .editor-lines .differs .none { background: var(--ground); }
 .editor-lines .differs .none::before { content: none; }
+
+.editor-new {
+  width: min(480px, calc(100vw - 32px)); padding: 20px 22px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--bg); color: var(--fg);
+}
+.editor-new::backdrop { background: rgb(0 0 0 / .35); }
+.editor-new h2 { margin: 0 0 14px; font-size: 18px; }
+.editor-new fieldset { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; border: 0; }
+.editor-new legend, .editor-title { padding: 0; color: var(--muted); font-size: 12.5px; }
+.editor-new legend { margin-bottom: 6px; }
+.editor-new fieldset label { cursor: pointer; }
+.editor-new fieldset label::before { width: 8px; height: 8px; border-radius: 50%; background: var(--dot); content: ""; }
+.editor-new fieldset input { position: absolute; opacity: 0; pointer-events: none; }
+.editor-new fieldset label:has(:checked) { border-color: var(--fg); background: var(--ground); font-weight: 600; }
+.editor-new fieldset label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.editor-type-concept { --dot: var(--type-concept); } .editor-type-entity { --dot: var(--type-entity); }
+.editor-type-query { --dot: var(--type-query); } .editor-type-comparison { --dot: var(--type-comparison); }
+.editor-type-synthesis { --dot: var(--type-synthesis); }
+.editor-hint { margin: 6px 0 14px; color: var(--muted); font-size: 12.5px; }
+.editor-title { display: grid; gap: 6px; }
+.editor-title input {
+  width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+  color: var(--fg); font-size: 15px;
+}
+.editor-said { min-height: 1.6em; margin: 10px 0; }
+.editor-new .editor-choice { justify-content: end; }
 
 @container (max-width: 640px) {
   .editor-tabs { display: flex; }

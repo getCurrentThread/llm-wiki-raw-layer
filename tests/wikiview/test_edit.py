@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Saving a page, on the toy vaults with their real files, a real history and a second process at
+"""Saving a page and making a new one, on the toy vaults with their real files, a real history and a second process at
 the lock: what is on the disk and in the history after each, after a refusal and after an end between two steps."""
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import unicodedata
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
@@ -17,6 +20,7 @@ from tests.wikiview import fixtures
 from wikiview import edit, vault
 
 import ingest_runner
+import lint_structural as lint
 
 TODAY = "2026-12-23"
 PAGE = "concepts/발표-준비"
@@ -253,6 +257,137 @@ class Save(Case):
                     self.assertFalse(ingest_runner.held(self.state / "ingest.lock"))
                     self.assertEqual(self.save(self.page().text + "다음\n")[0], 200)
                     self.assertEqual(self.committed(old.path), old.path.read_bytes())
+
+
+class Create(Case):
+    def create(self, type, title, name="second-brain"):
+        return edit.create(self.site, {}, {"vault": name, "type": type, "title": title})
+
+    def findings(self):
+        return {(f["type"], f["page"], f["detail"]) for f in lint.lint(self.root)["findings"]}
+
+    def test_a_new_page(self):
+        """The page, the last line of its section of index.md and the last entry of log.md, in one commit. The lint
+        script has nothing to say but that no page links to it, and that it links to none."""
+        index, log, before = self.page("index"), self.page("log"), self.findings()
+        index.path.write_bytes(index.path.read_bytes().replace(b"\n", b"\r\n"))
+        status, got = self.create("concept", "  API: 발표  순서 [v2] ")
+        key = "concepts/api-발표-순서-v2"
+        self.assertEqual((status, got["key"], got["title"], got["type"]), (201, key, "API: 발표 순서 [v2]", "concept"))
+        path = self.root / f"wiki/{key}.md"
+        self.assertEqual(path.read_text(encoding="utf-8"), f"""---
+type: concept
+title: "API: 발표 순서 [v2]"
+created: {TODAY}
+updated: {TODAY}
+tags: []
+related: []
+sources: []
+---
+
+# API: 발표 순서 [v2]
+""")
+        last = "- [[entities/긴-문서|긴 문서]] — 문단 300개 (색인의 폴더가 틀린 줄)\n"
+        self.assertIn(last, index.text)
+        want = index.text.replace(last, f"{last}- [[{key}|API: 발표 순서 (v2)]]\n")
+        self.assertEqual(index.path.read_bytes().decode("utf-8"), want.replace("\n", "\r\n"))
+        self.assertEqual(log.path.read_bytes().decode("utf-8"),
+                         f"{log.text}\n## [{TODAY}] edit | API: 발표 순서 (v2)\n\n- [[{key}]] 작성\n")
+        self.assertEqual(self.commits(), ["new page in the viewer"])
+        for p in (path, index.path, log.path):
+            self.assertEqual(self.committed(p), p.read_bytes())
+        self.assertEqual({(kind, page) for kind, page, _ in self.findings() - before},
+                         {("orphan", key), ("no-outlinks", key)})
+
+    def test_where_the_line_goes(self):
+        for text, want in (("# I\n\n## Queries\n\n## Digests\n- a\n", "# I\n\n## Queries\n- new\n\n## Digests\n- a\n"),
+                           ("## queries\n- a\n\n\n", "## queries\n- a\n- new\n\n\n"),
+                           ("## Queries\n- a\n## B\n", "## Queries\n- a\n- new\n## B\n"),
+                           ("# I\n\n## B\n- a\n", "# I\n\n## B\n- a\n\n## Queries\n- new\n")):
+            with self.subTest(text):
+                self.assertEqual(edit._listed(text, "queries", "- new"), want)
+
+    def test_any_title(self):
+        """Each is refused, or its page has the title as typed, frontmatter YAML can read and a name Windows takes; and
+        index.md and log.md name it with a link that leads there."""
+        self.enterContext(mock.patch.object(ingest_runner, "commit_vault"))
+        for title in ('따옴표 "안" \\ 끝\\', "C:\\새 폴더\\파일?.md", "- 줄", "# 제목 #태그", "a`b```c", "가" * 120, "{x}: [y",
+                      "Ünï—çødé", "\ud68c의록 e\u0301", "한\u2028줄", "'작은' 따옴표", "日本語 タイトル", "1", "a|b", "con air", "'"):
+            with self.subTest(title):
+                status, got = self.create("query", title)
+                if title == "'":
+                    self.assertEqual((status, got), (422, {"error": "title"}))
+                    continue
+                page = self.page(got["key"])
+                self.assertEqual((status, page.title), (201, " ".join(unicodedata.normalize("NFC", title).split())))
+                self.assertIsNone(lint.frontmatter_error(page.text))
+                self.assertRegex(page.path.stem, r"\A[^\W_A-Z]+(-[^\W_A-Z]+)*\Z")
+                self.assertEqual(self.page("log").links[-1], page.key)
+                self.assertIn(page.key, self.page("index").links)
+
+    def test_a_refusal_writes_nothing(self):
+        (self.data / "dev-brain/schema.md").write_text("| entity | wiki/entities/ | x |\n", encoding="utf-8")
+        before = self.files()
+        for type, title, status, want in (
+                *((type, "새 쪽", 422, {"error": "type"})
+                  for type in ("source", "schedule", "digest", "worklog", "overview", "stub", ".*", "")),
+                *(("entity", title, 422, {"error": "title"})
+                  for title in ("", " \n", "?!", "_", "가" * 121, "[[모임방]]", "CON", "nul.", "com1")),
+                *(("concept", title, 409, {"error": "exists", "key": "entities/달빛-독서회"})
+                  for title in ("달빛 독서회", "달빛독서회", "달 빛-독서--회")),
+                ("query", "loose-note", 409, {"error": "exists", "key": "notes/loose note"}),
+                ("query", "INDEX", 409, {"error": "exists", "key": "index"})):
+            with self.subTest(type, title=title):
+                self.assertEqual(self.create(type, title), (status, want))
+        self.assertEqual(self.create("synthesis", "새 쪽", "dev-brain"), (422, {"error": "type"}))  # not in its schema.md
+        self.assertEqual(edit.create(self.site, {}, {"vault": "second-brain"}), (400, {"error": "request"}))
+        with ingest_runner.locked(self.state / "ingest.lock"):
+            self.assertEqual(self.create("entity", "새 쪽"), (423, {"error": "busy"}))
+        with open(self.page("log").path, "rb"):             # the third file: the two before it are put back
+            self.assertEqual(self.create("entity", "새 쪽"), (423, {"error": "open"}))
+        self.assertEqual((self.files(), self.commits()), (before, []))
+
+    def test_an_end_between_two_steps_leaves_nothing(self):
+        """Before and after each file and the commit; the folder of a type that had no page goes too."""
+        shutil.rmtree(self.root / "wiki/synthesis")
+        ingest_runner.commit_vault(self.root, self.state, "before")
+        before = self.files()
+        for step in ("os.rename", "os.replace 1", "os.replace 2", "ingest_runner.commit_vault"):
+            for when in ("before", "after"):
+                with self.subTest(step, when=when):
+                    target, _, nth = step.partition(" ")
+                    module, _, name = target.rpartition(".")
+                    real, calls = getattr(sys.modules[module], name), []
+
+                    def killed(*args, real=real, calls=calls, nth=int(nth or 1), when=when):
+                        calls.append(args)
+                        if len(calls) != nth or when == "after":
+                            real(*args)
+                        if len(calls) == nth:
+                            raise Killed
+                    with mock.patch(target, killed), self.assertRaises(Killed):
+                        self.create("synthesis", "새 쪽")
+                    self.assertEqual(self.files(), before)
+                    self.assertFalse((self.root / "wiki/synthesis").exists())
+                    self.assertFalse(ingest_runner.held(self.state / "ingest.lock"))
+        self.assertEqual(self.create("synthesis", "새 쪽")[0], 201)
+
+    def test_what_another_program_writes_meanwhile_stays(self):
+        """hub_sync.py adds its entry to log.md while the page is made: before ours, the page is not made; after it,
+        and the commit fails, ours is not taken back out of log.md, for theirs would go with it."""
+        log, theirs = self.page("log").path, "\n## [2026-12-23] hub-sync | 허브 배치 1건\n".encode()
+
+        def write(*_):
+            log.write_bytes(log.read_bytes() + theirs)
+        real, before = os.rename, self.files()
+        with mock.patch("os.rename", lambda *args: (real(*args), write())):
+            self.assertEqual(self.create("entity", "새 쪽"), (423, {"error": "open"}))
+        self.assertEqual(self.files(), {**before, log: before[log] + theirs})
+        with mock.patch.object(ingest_runner, "commit_vault", lambda *_: (write(), 1 / 0)), \
+                self.assertRaises(ZeroDivisionError):
+            self.create("entity", "새 쪽")
+        self.assertTrue(log.read_bytes().endswith("작성\n".encode() + theirs))
+        self.assertEqual({p for p, data in self.files().items() if before.get(p) != data}, {log})
 
 
 if __name__ == "__main__":

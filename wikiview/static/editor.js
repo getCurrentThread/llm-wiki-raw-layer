@@ -1,5 +1,5 @@
-// Edit mode of the wiki view. What the person typed stays in the text field whatever the server answers. Only a button
-// that says so puts another text there, and Ctrl+Z takes that back.
+// Edit mode of the wiki view (edit) and the dialog for a new page (create). What the person typed stays in the text
+// field whatever the server answers. Only a button that says so puts another text there, and Ctrl+Z takes that back.
 import {h} from "./dom.js";
 import {parse, toDom} from "./markdown.js";
 
@@ -11,7 +11,16 @@ const REASONS = {       // `error` or status of an answer -> why nothing was wri
   404: "디스크에 이 페이지가 없어",
   token: "서버가 다시 시작되어 이 화면에서는",
   offline: "서버가 답하지 않아",
+  type: "이 vault의 schema.md에 없는 유형이라",
+  title: "글자나 숫자가 없거나, 120자를 넘거나, [[가 있거나, Windows가 쓰는 이름(con, nul)이라",
 };
+const NEW = [           // the types a person makes: [type, folder, name, what it is for]
+  ["concept", "concepts", "개념", "생각, 방법, 용어"],
+  ["entity", "entities", "엔티티", "사람, 조직, 장소, 도구처럼 이름이 있는 것"],
+  ["query", "queries", "질의", "질문 하나와 그 답"],
+  ["comparison", "comparisons", "비교", "여럿을 나란히 놓고 본 것"],
+  ["synthesis", "synthesis", "종합", "여러 페이지를 묶은 정리"],
+];
 const FRONT = /^---\n[^]*?\n---/;                                       // these three are lint_structural's
 const CODE = /```[^]*?```|`[^`\n]*`/g;
 const LINK = /\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
@@ -325,6 +334,49 @@ export function edit(root, ctx, page, close) {
     const fits = under + list.offsetHeight <= area.clientHeight;
     list.style.left = `${Math.max(0, Math.min(left, area.clientWidth - list.offsetWidth))}px`;
     list.style.top = `${fits ? under : Math.max(0, top - list.offsetHeight)}px`;
+  }
+}
+
+/** Ask for the type and the title of a new page, make it and go to it. */
+export function create(ctx, {type = "concept", title = ""} = {}) {
+  const [, folder, name] = /^(?:wiki\/)?(\w+)\/(.+)$/.exec(title) ?? [];      // a link to a page that is not there
+  const kind = NEW.find(row => row[1] === folder);
+  if (kind) [type, title] = [kind[0], name];
+  const vault = ctx.vault, field = h("input", {name: "title", required: true, maxlength: "120", autocomplete: "off"});
+  const said = h("p", {class: "editor-said", role: "alert"}), hint = h("p", {class: "editor-hint"});
+  const make = button("만들기", null, {class: "btn btn-primary", type: "submit"});
+  const kinds = NEW.map(([value, , name, use]) => h("label", {class: `btn editor-type-${value}`}, h("input", {
+    type: "radio", name: "type", value, checked: value === type, onchange: () => { hint.textContent = use; }}), name));
+  const form = h("form", {onsubmit: submit}, h("h2", {id: "editor-new"}, "새 페이지"),
+    h("fieldset", null, h("legend", null, "유형"), kinds), hint,
+    h("label", {class: "editor-title"}, "제목", field), said,
+    h("div", {class: "editor-choice"}, button("취소", () => dialog.close()), make));
+  const dialog = h("dialog", {class: "editor-new", "aria-labelledby": "editor-new",
+                              onclose: () => dialog.remove()}, form);
+  field.value = title;
+  hint.textContent = NEW.find(row => row[0] === type)?.[3] ?? "";
+  document.body.append(dialog);
+  dialog.showModal();
+  field.focus();
+
+  async function submit(event) {
+    event.preventDefault();
+    make.disabled = true;
+    said.replaceChildren("만드는 중");
+    try {
+      const {key} = await ctx.api.post("/api/page", {vault, type: form.elements.type.value, title: field.value});
+      dialog.close();
+      ctx.go("wiki", key, vault);
+    } catch (error) {
+      const {key} = error.body ?? {};
+      said.replaceChildren(...key ? ["이름이 같은 페이지가 이미 있습니다. ", button(ctx.tree.get(key)?.title ?? key, () => {
+        dialog.close();
+        ctx.go("wiki", key, vault);
+      })] : [why(error, "만들")]);
+      field.focus();
+    } finally {
+      make.disabled = false;
+    }
   }
 }
 

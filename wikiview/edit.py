@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Saving a page. Every write holds the vault's ingest lock, so no ingest or digest run writes meanwhile, and is
-committed to the vault's history. A file is replaced in one step, right after a look that it still is the one the text
-was made from: a reader sees the old page or the new one, and an edit made elsewhere since then is answered, not lost.
+"""Saving a page and making a new one. Every write holds the vault's ingest lock, so no ingest or digest run writes
+meanwhile, and is committed to the vault's history. A file is replaced in one step, right after a look that it still is
+the one the text was made from: a reader sees the old page or the new one, and an edit made elsewhere since then is
+answered, not lost.
 
 Not covered:
 - A program that writes without the lock between that look and the replacement (a few ms): its edit is lost, or, when it
@@ -10,15 +11,23 @@ Not covered:
   This one is then in the history.
 - The text a save replaces is in the history only when a run or a save committed it, as with an edit in Obsidian.
 - An ingest run that starts during a save (about half a second) finds the lock taken and ends; the next one does its
-  work."""
+  work.
+- A new page is three files. When the process is killed between them, the page is there and index.md or log.md does not
+  name it: the page goes first, so that index.md never names one that is not there."""
+import contextlib
 import hashlib
+import json
 import os
 import re
 import time
+import unicodedata
 from datetime import date
 
 import ingest_runner as ingest
 import lint_structural as lint
+
+NEW = ("entity", "concept", "query", "comparison", "synthesis")     # programs make the pages of the other types
+MAX_TITLE = 120         # characters: the path of its file stays below Windows' 260
 
 
 def save(site, _query, body):
@@ -62,7 +71,47 @@ def _save(site, name, key, text, sha256):
     return 200, {**_answer(site, name, key), "history": history}
 
 
-ROUTES = {("PUT", "/api/page"): save}
+def create(site, _query, body):
+    """POST /api/page {"vault", "type", "title"}: a page with that frontmatter and a heading, its line in index.md and
+    an entry in log.md, in one commit. 201: the page as /api/page answers it. When a step fails, the commit too, the
+    three files are put back as they were and the error is raised. Refused: 422 "type" (not one of NEW, or not in the
+    vault's schema.md) or "title" (no file name can be made of it); 409 "exists" with the key of a page whose name
+    differs in nothing but spaces, hyphens and case (a [[link]] could not tell the two apart); 423 as for a save."""
+    if not all(isinstance(body.get(field), str) for field in ("vault", "type", "title")):
+        return 400, {"error": "request"}
+    name, type = body["vault"], body["type"]
+    title = " ".join(unicodedata.normalize("NFC", body["title"]).split())
+    stem = _file_name(title)
+    if not stem or len(title) > MAX_TITLE or "[[" in title or os.path.isreserved(stem):
+        return 422, {"error": "title"}
+    return _alone(site, name, lambda: _create(site, name, type, title, stem))
+
+
+def _create(site, name, type, title, stem):
+    v, today = site.vault(name), date.today()
+    schema = (v.root / "schema.md").read_text(encoding="utf-8")
+    folder = type in NEW and re.search(rf"^\|\s*{type}\s*\|\s*wiki/([\w-]+)/", schema, re.M)
+    if not folder:
+        return 422, {"error": "type"}
+    if same := next((key for key in v.pages if _alike(lint.base(key)) == _alike(stem)), None):
+        return 409, {"error": "exists", "key": same}
+    section, index, log = folder[1], v.pages["index"], v.pages["log"]
+    label = title.translate(str.maketrans("[]|`", "()/'"))         # as text of a link
+    page = "".join(f"{line}\n" for line in (
+        "---", f"type: {type}", f"title: {json.dumps(title, ensure_ascii=False)}", f"created: {today}",
+        f"updated: {today}", "tags: []", "related: []", "sources: []", "---", "", f"# {title}"))
+    listed = _listed(index.text, section, f"- [[{section}/{stem}|{label}]]")
+    logged = f"{log.text.rstrip('\n')}\n\n## [{today}] edit | {label}\n\n- [[{section}/{stem}]] 작성\n"
+    try:
+        _write_all(v, [(v.root / "wiki" / section / f"{stem}.md", None, page.encode("utf-8")),
+                       (index.path, index.sha256, _encoded(listed, index.path)),
+                       (log.path, log.sha256, _encoded(logged, log.path))])
+    finally:
+        site.changed(name)
+    return 201, _answer(site, name, lint.norm(f"{section}/{stem}"))
+
+
+ROUTES = {("PUT", "/api/page"): save, ("POST", "/api/page"): create}
 
 
 def _alone(site, name, work):
@@ -101,17 +150,21 @@ def _encoded(text, path):
 
 def _replace(path, sha256, data, tmp):
     """Put the bytes `data` in the place of the file `path`, by way of the file `tmp` on its volume. False, and nothing
-    done, when the file is gone or its SHA-256 is another. Windows refuses while a program has the file open, as a
-    reader does for a moment: tried for a second, then PermissionError."""
+    done, when the file is gone or its SHA-256 is another, or, with None for a new file, when there is one. Windows
+    refuses while a program has the file open, as a reader does for a moment: tried for a second, then
+    PermissionError."""
     try:
         for left in reversed(range(10)):
             try:
                 tmp.write_bytes(data)
+                if sha256 is None:
+                    os.rename(tmp, path)        # on Windows it replaces nothing
+                    return True
                 if hashlib.sha256(path.read_bytes()).hexdigest() != sha256:
                     return False
                 os.replace(tmp, path)
                 return True
-            except FileNotFoundError:
+            except (FileNotFoundError, FileExistsError):
                 return False
             except PermissionError:
                 if not left:
@@ -119,3 +172,49 @@ def _replace(path, sha256, data, tmp):
                 time.sleep(0.1)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _file_name(title):
+    """The name of a page's file without .md, by the rule of schema.md: kebab-case, Korean as it is."""
+    return re.sub(r"[\W_]+", "-", title.lower()).strip("-")
+
+
+def _alike(name):
+    return re.sub(r"[\s-]", "", unicodedata.normalize("NFC", name)).casefold()
+
+
+def _listed(text, section, line):
+    """The text of index.md with `line` as the last of its `## section`, a new last section when it has none."""
+    lines = text.split("\n")
+    heads = [n for n, x in enumerate(lines) if x.startswith("## ")]
+    start = next((n for n in heads if lines[n][3:].strip().lower() == section.lower()), None)
+    if start is None:
+        return f"{text.rstrip('\n')}\n\n## {section.capitalize()}\n{line}\n"
+    end = next((n for n in heads if n > start), len(lines))
+    while not lines[end - 1].strip():
+        end -= 1
+    return "\n".join([*lines[:end], line, *lines[end:]])
+
+
+def _write_all(v, files):
+    """Write each (path, SHA-256 of the file it replaces or None for a new one, bytes) and commit them; or raise, with
+    every file as it was. PermissionError when another program has a file open or wrote it meanwhile."""
+    tmp, undo, new_folder = v.state / "edit.tmp", [], not files[0][0].parent.exists()
+    try:
+        files[0][0].parent.mkdir(exist_ok=True)
+        for path, sha256, data in files:
+            undo.append((path, hashlib.sha256(data).hexdigest(), path.read_bytes() if sha256 else None))
+            if not _replace(path, sha256, data, tmp):
+                raise PermissionError("another program wrote a file of the wiki")
+        ingest.commit_vault(v.root, v.state, "new page in the viewer")
+    except BaseException:
+        for path, ours, old in reversed(undo):
+            with contextlib.suppress(OSError):          # held open: the others are still put back
+                if old is not None:
+                    _replace(path, ours, old, tmp)      # not when somebody wrote it since: that would go too
+                elif hashlib.sha256(path.read_bytes()).hexdigest() == ours:
+                    path.unlink()
+        if new_folder:
+            with contextlib.suppress(OSError):
+                files[0][0].parent.rmdir()
+        raise
