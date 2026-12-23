@@ -40,10 +40,8 @@ const view = h("div", {class: "view", tabindex: "-1"});
 const heading = h("strong");
 const back = tool("뒤로", ICONS.back, () => history.back(), " (Alt+←)");
 const forward = tool("앞으로", ICONS.forward, () => history.forward(), " (Alt+→)");
-const bar = h("div", {class: "leave-bar", role: "alertdialog", "aria-label": "저장하지 않은 글", hidden: true},
-              h("span", null, "저장하지 않은 글이 있습니다."),
-              h("button", {class: "btn btn-primary", onclick: stay}, "계속 편집"),
-              h("button", {class: "btn", onclick: leave}, "버리고 이동"));
+const bar = h("div", {class: "leave-bar", role: "alertdialog", "aria-label": "편집 중인 글", hidden: true},
+              h("span"), h("button", {class: "btn", onclick: stay}, "계속 편집"), h("button", {class: "btn", onclick: leave}));
 const toasts = h("div", {class: "toasts", role: "status"});
 const badge = h("span", {class: "badge", hidden: true});
 const rail = h("nav", {class: "rail", "aria-label": "화면"}, h("span", {class: "logo"}),
@@ -230,15 +228,24 @@ function stay() {
 
 function leave() {
   setDirty(false);
+  show();
 }
 
-/** Once nothing is unsaved, by a save too, the place that waits behind the bar is opened. */
+/** The bar stays when a save or Ctrl+Z leaves nothing unsaved: the editor closes by a click only, as its Ctrl+Z may still
+ *  bring a text back. */
 function setDirty(on) {
-  const waits = !on && !bar.hidden;
+  const [text, stays, leaves] = bar.children;
   dirty = on;
-  bar.hidden = true;
+  text.textContent = on ? "저장하지 않은 글이 있습니다." : "모두 저장했습니다.";
+  leaves.textContent = on ? "버리고 이동" : "이동";
+  stays.classList.toggle("btn-primary", on);
+  leaves.classList.toggle("btn-primary", !on);
   drawTitle();
-  if (waits) show();
+}
+
+/** The editor is gone: open the place that waits behind the bar. */
+function closed() {
+  if (!bar.hidden) leave();
 }
 
 /** The right panel, headed by the node's aria-label. It opens for what the reader asked to see there; `beside`, what
@@ -253,12 +260,14 @@ function setPanel(node, beside = false) {
 
 async function show() {
   const call = ++latest, to = named();
+  bar.hidden = true;
   try {
     if (to.vault !== at.vault || version === null) {
       if (!await ready(to.vault, call)) return;
       const got = await api.get("/api/tree", {vault: to.vault});
       if (call !== latest) return;
       Object.assign(at, {vault: to.vault, n: null});    // the tree is no longer that of what is on the screen
+      drawVaults(to.vault);
       badge.hidden = true;
       take(got);
     }
@@ -293,7 +302,7 @@ async function show() {
  *  or renamed; when pages did change, by whomever, window gets "pageschange". title and arg may change while a view
  *  stays: rename(arg) puts it in the address without a new entry. */
 function make({vault, view: name, arg}) {
-  return {vault, arg, api, go, setPanel, toast, setDirty, refresh,
+  return {vault, arg, api, go, setPanel, toast, setDirty, closed, refresh,
           get tree() { return tree; },
           setTitle(text) {
             title = text;
@@ -346,6 +355,7 @@ function take(got) {
 async function refresh() {
   const {vault} = at;
   ({vaults} = await api.get("/api/vaults"));
+  if (vault !== at.vault) return;
   drawVaults(vault);
   const got = await api.get("/api/tree", {vault});
   if (vault !== at.vault || got.version === version) return;

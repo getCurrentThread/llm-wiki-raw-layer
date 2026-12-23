@@ -76,6 +76,7 @@ function mount(root, ctx) {
   input.addEventListener("input", () => {
     clearTimeout(timer);
     timer = setTimeout(ask, 120);
+    asked++;                                            // an answer that is under way is to other words
     waits = true;
     enter = false;
     choose(-1);

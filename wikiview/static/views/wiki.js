@@ -53,6 +53,7 @@ function mount(root, ctx) {
       editing = false;
       read(after ?? page);
       root.scrollTop = top;
+      ctx.closed();
       if (after) ctx.refresh();                         // the tree shows its title
       else load();
     });
