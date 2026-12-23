@@ -13,7 +13,7 @@ Output: one object {"query", "normalized_query"?, "relaxed"?, "total", "rows": [
 "updated", "path" (the file to read), "snippet" (matches in [ ])}], "notes"?}; --format lines: a "#" line of totals,
 then updated | vault | title | path | snippet per page.
 
-Exit codes: 0 ok (0 hits too) | 2 refused (usage, bad query, no such vault) | 1 error. A refusal is a line on stderr."""
+Exit codes: 0 ok (0 hits too) | 2 refused (usage, bad query, no such vault) | 1 error. A failure is a line on stderr."""
 import contextlib
 import itertools
 import sys
@@ -32,6 +32,9 @@ def search_wiki(argv):
     except s.Fail as e:
         print(f"search: {e.args[1]}", file=sys.stderr)
         return e.args[2]
+    except Exception as e:  # noqa: BLE001
+        print(f"search: error {type(e).__name__}: {e}", file=sys.stderr)
+        return s.EXIT_ERR
     envs = [e for e in envs if e["total"] and "relaxed" not in e] or envs
     turns = itertools.zip_longest(*(e["rows"] for e in envs))
     env = {**envs[0], "total": sum(e["total"] for e in envs), "rows": [r for t in turns for r in t if r][:a.limit]}
@@ -43,7 +46,7 @@ def _arguments(argv):
     p = s.parser("manage.py search wiki", description=__doc__.partition("\n\n")[2])
     p.add_argument("query", metavar="QUERY", help='words AND-ed, "exact phrase", a OR b, -exclude, prefix*')
     p.add_argument("--vault", choices=[*vault.STATES, "all"], default="all")
-    p.add_argument("--type", help="only pages of this type: " + ", ".join([*vault.TYPES.values(), "overview"]))
+    p.add_argument("--type", choices=[*vault.TYPES.values(), "overview", "other"], help="only pages of this type")
     p.add_argument("--limit", type=int, default=20, help="rows (default 20)")
     p.add_argument("--literal", action="store_true",
                    help="match the terms as typed: no Korean particle or ending stripping, no relaxing")

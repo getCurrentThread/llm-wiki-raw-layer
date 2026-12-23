@@ -2,6 +2,7 @@
 """One vault as an immutable model: its pages, what they link to and what links to them. Links resolve as
 lint_structural.lint resolves them, with one difference: a `[[...]]` in the frontmatter is no link."""
 import hashlib
+import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -60,7 +61,8 @@ def source_roots(vault):
 
 def load(name, data, old=None):
     """The Vault `name` below the folder `data`, or LookupError. With `old`, an earlier one, only the files whose size
-    or mtime differ are read; `old` itself when there is none."""
+    or mtime differ are read; `old` itself when there is none. A page another program keeps from being read stays as
+    `old` has it, and the next load tries again; PermissionError when `old` lacks it."""
     root = Path(data) / name
     wiki = root / "wiki"
     if name not in STATES or not wiki.is_dir():
@@ -71,12 +73,16 @@ def load(name, data, old=None):
         rel = path.relative_to(wiki)
         if any(part.startswith(".") for part in rel.parts):
             continue
+        page = kept.get(path)
         try:
             st = path.stat()
-            page, stamp = kept.get(path), (st.st_size, st.st_mtime_ns)
+            stamp = st.st_size, st.st_mtime_ns
             page = page if page and page.stamp == stamp else _read(path, rel, stamp)
         except FileNotFoundError:       # gone since the walk, or being replaced: the next load sees which
             continue
+        except PermissionError:
+            if not page:
+                raise
         pages[page.key] = page
     if old and pages == old.pages:
         return old
@@ -94,9 +100,19 @@ def load(name, data, old=None):
                  {key: tuple(keys) for key, keys in inbound.items()}, version)
 
 
+def _bytes(path):
+    """What a file holds. Windows refuses one that is being replaced or held open: tried again for 0.2 s."""
+    for _ in range(10):
+        try:
+            return path.read_bytes()
+        except PermissionError:
+            time.sleep(0.02)
+    return path.read_bytes()
+
+
 def _read(path, rel, stamp):
     """The Page of a file, its links still to be resolved."""
-    data = path.read_bytes()
+    data = _bytes(path)
     text = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
     front, key = lint.frontmatter(text), lint.norm(str(rel))
 

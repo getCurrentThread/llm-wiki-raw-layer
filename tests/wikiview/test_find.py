@@ -139,7 +139,7 @@ class Command(unittest.TestCase):
 
     def test_refusals(self):
         for argv, why in ((["-회의록 규칙"], "cannot start with an excluded"), ([], "required: QUERY"),
-                          (["a", "--limit", "0"], "--limit"),
+                          (["a", "--limit", "0"], "--limit"), (["a", "--type", "concepts"], "invalid choice"),
                           (["회의록", "--data", str(self.data / "jobs")], "no vault 'second-brain'"),
                           (["a", "--vault", "other"], "invalid choice")):
             with self.subTest(argv):
@@ -147,6 +147,11 @@ class Command(unittest.TestCase):
                 self.assertEqual((rc, out), (2, ""))
                 self.assertIn(why, err)
         self.assertIn("wiki: the wiki vaults", self.run_search("회의록")[2])
+
+    def test_an_error_is_one_line(self):
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("held")):
+            self.assertEqual(self.run_search("wiki", "발표", "--data", str(self.data)),
+                             (1, "", "search: error PermissionError: held\n"))
 
     def test_search_help_names_it_first(self):
         with mock.patch.object(search_command, "search_all", return_value=0) as every:

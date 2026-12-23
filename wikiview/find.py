@@ -77,5 +77,5 @@ def search(index, query, type=None, limit=20, literal=False):
             found = core.hits(index.con, APP, a, q, where, None, terms=terms)
     return core.compact_env({
         "query": query, "normalized_query": normalized, "relaxed": bool(loose), "total": found["total"],
-        "rows": found["rows"], "notes": ["no page holds every term, so these pages hold any of them, the ones with "
-                                         "most terms first (relaxed)"] if loose else []})
+        "rows": found["rows"], "notes": ["no page holds every term, so this is a search for any of them, the pages "
+                                         "with most terms first (relaxed)"] if loose else []})
