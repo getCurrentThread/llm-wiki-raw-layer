@@ -10,7 +10,6 @@ import random
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from unittest import mock
 
@@ -151,8 +150,6 @@ class Fake:
 
     def __call__(self, vault, batch, today, part=None):
         src = vault / "wiki" / "sources"
-        for p in src.glob("*.md"):
-            os.utime(p, (time.time() - 100,) * 2)       # the earlier calls were long ago
         key = (batch[0], part["i"]) if part else None
         self.calls.append(("part", batch[0], part["i"], part["n"]) if part else ("batch", list(batch)))
         self.parts.append(part)
@@ -414,6 +411,16 @@ class BatchTest(unittest.TestCase):
         self.assertEqual(self.state["files"][self.batch[0]]["status"], "done")
         self.assertEqual(self.state["files"][self.batch[1]], {"sha256": "x", "status": "pending", "attempts": 1,
                                                              "at": rec["time"]})
+
+    def test_a_recent_page_is_no_work_of_a_stopped_call(self):
+        """The previous call can be less than a second ago, even if it ended by being killed."""
+        rel = self.batch[0]
+        p = self.v.root / "wiki" / "sources" / "previous.md"
+        p.write_text(page(rel), encoding="utf-8")
+        with mock.patch.object(R.time, "time", return_value=p.stat().st_mtime + 0.1):
+            rec = self.go(self.fake("usage limit"))
+        self.assertEqual((rec["outcome"], rec["done"]), ("stop", 0))
+        self.assertEqual(self.state["files"][rel]["status"], "pending")
 
     def test_rewritten_index_is_restored(self):
         before = (self.v.root / "wiki" / "index.md").read_bytes()

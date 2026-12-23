@@ -334,8 +334,6 @@ def put_back(vault, p, old, reject_dir):
         dst.write_bytes(p.read_bytes())
     p.parent.mkdir(parents=True, exist_ok=True)
     write(p, old)
-    before = time.time() - 2        # named() must not take it for a page the next call wrote
-    os.utime(p, (before, before))
 
 
 def guard_logs(vault):
@@ -427,11 +425,11 @@ def front(text):
     return {k: v.strip().strip("\"'") for k, v in re.findall(r"^(\w+):[ \t]*(.*?)\r?$", m[1], re.M)} if m else {}
 
 
-def named(vault, since):
-    """{path: {page file names}}: the paths named in `sources` by the pages under wiki/sources/ written since `since`."""
+def named(vault, before=None):
+    """{path: {page file names}} for wiki/sources/. With the mtimes from before a call, count only its writes."""
     out = collections.defaultdict(set)
     for p in (vault / "wiki" / "sources").glob("*.md"):
-        if p.stat().st_mtime >= since:
+        if before is None or p.stat().st_mtime_ns != before.get(p):
             for s in page_sources(p.read_text(encoding="utf-8", errors="replace")):
                 out[s].add(p.name)
     return out
@@ -448,7 +446,9 @@ def run_batch(vault, state, batch, today, reject_dir, runner=call, part=None):
         info = {"i": part + 1, "n": e["parts_total"], "a": e["ranges"][part][0], "b": e["ranges"][part][1],
                 "page": e.get("page")}
     guarded, kept = guard_logs(vault), guard_pages(vault)
-    start = time.time() - 1
+    # Even a page written or restored a moment ago is no work of this call.
+    before = {p: p.stat().st_mtime_ns for p in (vault / "wiki" / "sources").glob("*.md")}
+    start = time.time()
     r = runner(vault, batch, today, info)
     result = outcome(r)
     reject_dir /= time.strftime("%Y%m%d-%H%M%S")
@@ -457,7 +457,7 @@ def run_batch(vault, state, batch, today, reject_dir, runner=call, part=None):
     blamed = set(batch) if logs or any(s.isdisjoint(batch) for s in pages_back) else set().union(*pages_back)
     if (logs or pages_back) and result == "ok":
         result = "error"
-    found = named(vault, start)
+    found = named(vault, before)
     now = datetime.datetime.now().isoformat(timespec="seconds")
     done, failed = [], []
     for rel in batch:
@@ -541,7 +541,7 @@ def done_without_page(vault, done):
     if vault.resolve() == DEV.resolve() and REGISTRY.exists():
         targets = json.loads(REGISTRY.read_text(encoding="utf-8")).get("targets", {}).values()
         vaults += [*(pathlib.Path(t["folder"]) / ".dev-brain" for t in targets), *ATTIC.glob("dev-brain-*")]
-    return len(set(done).difference(*(named(v, 0) for v in vaults)))
+    return len(set(done).difference(*(named(v) for v in vaults)))
 
 
 def touched_lint(vault, since):
