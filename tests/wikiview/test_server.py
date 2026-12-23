@@ -2,9 +2,11 @@
 """The viewer's server over a real socket on the toy data folder: whom it refuses, what each route answers, that a page
 changed on disk is answered as it is now; and `manage.py view`."""
 import contextlib
+import hashlib
 import http.client
 import io
 import json
+import os
 import re
 import socket
 import tempfile
@@ -190,7 +192,7 @@ class Pages(Served):
         self.assertEqual(got, {
             "key": "concepts/발표-준비", "title": "발표 준비", "type": "concept", "created": "2026-11-02", "updated": "2026-11-20",
             "tags": ["모임", "발표"], "path": "concepts/발표-준비.md", "text": file.read_text(encoding="utf-8"),
-            "sha256": server.vault.hashlib.sha256(file.read_bytes()).hexdigest(), "locked": "",
+            "sha256": hashlib.sha256(file.read_bytes()).hexdigest(), "locked": "",
             "targets": {"달빛-독서회": "entities/달빛-독서회", "노트앱-비교": "comparisons/노트앱-비교",
                         "sources/독서-모임-공지": "sources/독서-모임-공지", "발표-준비": "concepts/발표-준비"},
             "broken": ["발표-평가표", "concepts/질문-모음"],
@@ -285,7 +287,7 @@ class Site(unittest.TestCase):
         path = self.data / "second-brain/wiki/entities/홍길동.md"
         old, st = self.site.vault("second-brain"), path.stat()
         path.write_bytes(path.read_bytes().replace("총무".encode(), "회장".encode()))
-        server.vault.lint.pathlib.os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
         self.assertIs(self.site.vault("second-brain"), old)
         self.site.changed("second-brain")
         self.assertIn("회장", self.site.vault("second-brain").pages["entities/홍길동"].text)

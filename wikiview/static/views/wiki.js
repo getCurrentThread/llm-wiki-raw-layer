@@ -16,14 +16,14 @@ function mount(root, ctx) {
   const place = history.state.n;
   let gone = false;
   const open = (key, heading = "", vault = ctx.vault) => {
-    if (heading) wanted = {key, heading};
-    if (heading && key === ctx.arg && vault === ctx.vault) toHeading(root);
-    else ctx.go("wiki", key, vault);
+    if (heading && key === ctx.arg && vault === ctx.vault) return toHeading(root, heading);
+    wanted = {key, heading};
+    ctx.go("wiki", key, vault);
   };
 
   function read(page) {
     ctx.setTitle(page.title);
-    const blocks = parse(page.text), names = Object.values(page.days).flat();
+    const blocks = parse(page.text);
     if (blocks[0]?.type === "heading" && blocks[0].children.map(c => c.text ?? "").join("") === page.title) blocks.shift();
     const create = title => editor.then(e => e?.create(ctx, {title}));
     const body = h("div", {class: "prose"}, toDom(blocks, {
@@ -57,7 +57,7 @@ function mount(root, ctx) {
     if (gone) return;
     if (!ctx.tree.has(page.key)) ctx.refresh();         // made since the tree was read
     read(page);
-    if (wanted?.key === page.key) toHeading(root);
+    if (wanted?.key === page.key && wanted.heading) toHeading(root, wanted.heading);
     else root.scrollTop = scrolled.get(place) ?? 0;
     wanted = null;
   }).catch(error => {
@@ -73,10 +73,10 @@ function mount(root, ctx) {
   };
 }
 
-function toHeading(root) {
+function toHeading(root, heading) {
   const same = text => text.replace(/\s+/g, " ").trim().toLowerCase();
   const found = [...root.querySelectorAll(".prose :is(h1, h2, h3, h4, h5, h6)")]
-    .find(node => same(node.textContent) === same(wanted.heading));
+    .find(node => same(node.textContent) === same(heading));
   found?.scrollIntoView({block: "start"});
 }
 

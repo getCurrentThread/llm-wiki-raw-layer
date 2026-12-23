@@ -1,5 +1,5 @@
 // Ranked search over the vault's pages: it answers while the reader types; the arrow keys choose and Enter opens.
-import {h, icon, TYPES, typeIcon, typeName, known} from "../dom.js";
+import {h, icon, TYPES, typeIcon, typeName} from "../dom.js";
 
 const LIMIT = 50;
 const [START, END] = ["\ue010", "\ue011"];              // around a match in a snippet (find.MARK)

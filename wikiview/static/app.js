@@ -195,8 +195,10 @@ function arrived() {
   if (location.hash.startsWith("#t=")) return location.reload();      // the address of a new start, in this tab
   if (history.state?.n == null) history.replaceState({n: here + 1}, "");
   here = history.state.n;
-  if (here === at.n) latest++;                          // back before the other view was there
-  else if (dirty) bar.hidden = false;
+  if (here === at.n) {                                  // back before the other view was there
+    latest++;
+    bar.hidden = true;
+  } else if (dirty) bar.hidden = false;
   else show();
 }
 
@@ -228,7 +230,7 @@ async function show() {
       if (!await ready(to.vault, call)) return;
       const got = await api.get("/api/tree", {vault: to.vault});
       if (call !== latest) return;
-      at.vault = to.vault;
+      Object.assign(at, {vault: to.vault, n: null});    // the tree is no longer that of what is on the screen
       take(got);
       countWarnings(to.vault);
     }
@@ -311,8 +313,11 @@ function take(got) {
   drawTree();
 }
 
+/** Read the tree and the state of the vaults again: the owner or an ingest may have changed pages. */
 async function refresh() {
   const {vault} = at;
+  ({vaults} = await api.get("/api/vaults"));
+  drawVaults(vault);
   const got = await api.get("/api/tree", {vault});
   if (vault === at.vault) take(got);
 }
@@ -348,7 +353,7 @@ addEventListener("keydown", event => {
 addEventListener("hashchange", arrived);
 addEventListener("beforeunload", event => dirty && event.preventDefault());
 addEventListener("resize", sizes);
-addEventListener("focus", () => version && refresh().catch(() => {}));  // the owner or an ingest may have changed pages
+addEventListener("focus", () => version && refresh().catch(() => {}));  // a server that ended is told by the next click
 addEventListener("pagehide", () => keep({groups: [...opened.types]}));
 system.addEventListener("change", drawTheme);
 
