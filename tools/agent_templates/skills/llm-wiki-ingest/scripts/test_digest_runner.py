@@ -314,13 +314,25 @@ class DigestTest(unittest.TestCase):
                          ["before a digest run", "after digest call 1", "after digest call 2"])
 
     def test_the_history_is_the_one_of_the_dev_ingest(self):
+        """So a dev ingest call that was killed is undone before a digest run plans or commits: after that commit its
+        damage would be the text to go back to."""
         self.commit.side_effect = self.commit_vault                              # the real one
-        vault, state = self.root / "dev-brain", self.root / "data-jobs" / "digest"
+        vault, state, ing = self.root / "dev-brain", self.root / "data-jobs" / "digest", self.root / "data-jobs" / "ing"
         vault.mkdir()
         (self.root / "wiki").rename(vault / "wiki")
-        state.mkdir(parents=True)
+        for p in (state, ing):
+            p.mkdir(parents=True)
+        wl = vault / "wiki" / "worklogs" / "c-2026-03-q-작업기록.md"
+        before = wl.read_bytes()
         with mock.patch.object(D.R, "touched_lint", return_value={}):
             D.run(vault, state, None, None, 1, False, Fake())
+            wl.write_bytes(b"cut")
+            (ing / "call.json").write_text('{"batch": ["claudecode/p/s.md"], "part": null}', encoding="utf-8")
+            self.assertEqual(D.run(vault, state, None, None, 1, True, Fake(), ing)[0]["skipped_worklogs"], 2)
+            self.assertEqual(wl.read_bytes(), b"cut")                            # a dry run changes nothing
+            rep, _ = D.run(vault, state, None, None, 1, False, Fake(), ing)
+        self.assertEqual((wl.read_bytes(), rep["skipped_worklogs"], rep["remaining"]), (before, 1, 0))
+        self.assertIn('"kind": "recover"', (ing / "run.log").read_text("utf-8"))
         out = subprocess.run(["git", f"--git-dir={state.parent / 'vault-history' / 'dev-brain.git'}", "log",
                               "--format=%s"], capture_output=True, check=True, creationflags=D.R.NO_WINDOW).stdout
         self.assertEqual(out.decode().splitlines(), ["after digest call 1", "before a digest run"])
