@@ -205,6 +205,7 @@ function openSearch() {
 function arrived() {
   if (location.hash.startsWith("#t=")) return location.reload();      // the address of a new start, in this tab
   if (history.state?.n == null) {                       // a new entry: those that were ahead are gone
+    if (at.n > here) at.n = null;                      // the editor may have been in one of them
     last = here + 1;
     sessionStorage.setItem("last", last);
     history.replaceState({n: last}, "");
@@ -222,12 +223,16 @@ function arrived() {
 
 function stay() {
   bar.hidden = true;
-  if (here !== at.n) history.go(at.n - here);
+  if (at.n === null) {                                 // Back, then a new link replaced the editor's entry
+    at.n = here;
+    history.replaceState(history.state, "", address(at.vault, at.view, at.arg));
+  } else if (here !== at.n) history.go(at.n - here);
   view.querySelector("textarea").focus();
 }
 
 function leave() {
   setDirty(false);
+  message("여는 중입니다");                              // no more typing after the explicit discard
   show();
 }
 
@@ -236,6 +241,11 @@ function leave() {
 function setDirty(on) {
   const [text, stays, leaves] = bar.children;
   dirty = on;
+  if (on && here !== at.n && bar.hidden) {             // typing while a slow switch is still loading
+    latest++;
+    drawVaults(at.vault);
+    bar.hidden = false;
+  }
   text.textContent = on ? "저장하지 않은 글이 있습니다." : "모두 저장했습니다.";
   leaves.textContent = on ? "버리고 이동" : "이동";
   stays.classList.toggle("btn-primary", on);
@@ -262,6 +272,8 @@ async function show() {
   const call = ++latest, to = named();
   bar.hidden = true;
   try {
+    const module = await load(to.view);
+    if (call !== latest) return;
     if (to.vault !== at.vault || version === null) {
       if (!await ready(to.vault, call)) return;
       const got = await api.get("/api/tree", {vault: to.vault});
@@ -275,8 +287,6 @@ async function show() {
       to.arg = ["overview", "index", tree.keys().next().value].find(key => tree.has(key)) ?? "";
       history.replaceState(history.state, "", address(to.vault, "wiki", to.arg));
     }
-    const module = await load(to.view);
-    if (call !== latest) return;
     unmount?.();
     unmount = null;
     over = {};
@@ -309,6 +319,7 @@ function make({vault, view: name, arg}) {
             drawTitle();
           },
           rename(next) {
+            if (here !== at.n) return;                  // a delayed search on the page being left
             at.arg = next;
             history.replaceState(history.state, "", address(vault, name, next));
           }};

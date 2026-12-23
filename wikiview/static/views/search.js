@@ -21,6 +21,8 @@ function mount(root, ctx) {
     filters.replaceChildren(...["", ...Object.keys(TYPES).filter(name => there.has(name))].map(name =>
       h("button", {class: "chip", "aria-pressed": String(name === type), onclick: () => {
         type = name;
+        clearTimeout(timer);
+        enter = false;
         drawFilters();
         ask();
       }}, name ? [typeIcon(name, 13), typeName(name)] : "전체")));
@@ -50,6 +52,14 @@ function mount(root, ctx) {
 
   const open = i => ctx.go("wiki", rows[i].dataset.key);
 
+  function wait() {
+    waits = true;
+    choose(-1);
+    rows = [];
+    list.replaceChildren();
+    count.textContent = "";
+  }
+
   function ask() {
     const query = input.value.trim(), call = ++asked;
     ctx.rename(query);                                  // back from a page comes to these results
@@ -60,6 +70,7 @@ function mount(root, ctx) {
       count.textContent = "최근에 고친 페이지";
       return draw(recent, title => title);
     }
+    wait();
     ctx.api.get("/api/search", {vault: ctx.vault, q: query, type, limit: LIMIT}).then(answer => {
       if (call !== asked) return;
       const {total, rows: {length}} = answer, more = total > length ? `${total}개 가운데 ${length}개` : `${total}개`;
@@ -77,9 +88,8 @@ function mount(root, ctx) {
     clearTimeout(timer);
     timer = setTimeout(ask, 120);
     asked++;                                            // an answer that is under way is to other words
-    waits = true;
     enter = false;
-    choose(-1);
+    wait();
   });
   input.addEventListener("keydown", event => {
     if (event.isComposing) return;                      // Enter and the arrows belong to the Korean input first
