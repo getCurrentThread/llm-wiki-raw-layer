@@ -12,9 +12,11 @@ registry (install()); the first check loads it.
 """
 import json
 import math
-import os
 import re
 import traceback
+from pathlib import Path
+
+from . import paths
 
 _VOCAB = set()
 _APP_WORDS = frozenset()
@@ -106,11 +108,14 @@ def lit(s: str) -> Lit:
 
 
 def fault(e) -> Lit:
-    """A caught exception as "<Type> [errno=N] [at <file>:<line>]", the place where it was raised. All of it is code;
-    its message, which can hold private text, is not in it."""
-    en, last = getattr(e, "errno", None), traceback.extract_tb(e.__traceback__)[-1]
-    place = f" at {os.path.basename(last.filename)}:{last.lineno}" if last.filename.endswith(".py") else ""
-    return Lit(type(e).__name__ + (f" errno={en}" if isinstance(en, int) else "") + place)
+    """An exception this project caught, as "<Type> [errno=N] at <file>:<line>": the last line of the project it passed,
+    not the library's line that raised it. All of it is code; its message, which can hold private text, is not in it."""
+    en = getattr(e, "errno", None)
+    # ".py": resolve() would put "<frozen codecs>" under the current folder, which is often the project
+    last = [f for f in traceback.extract_tb(e.__traceback__)
+            if f.filename.endswith(".py") and Path(f.filename).resolve().is_relative_to(paths.REPO)][-1]
+    return Lit(type(e).__name__ + (f" errno={en}" if isinstance(en, int) else "")
+               + f" at {Path(last.filename).name}:{last.lineno}")
 
 
 def render_json(obj, indent=1) -> bytes:

@@ -2,6 +2,7 @@
 """manage.py capture, the scheduled task's body: capture, then the indexes after every capture whatever its rc; the log
 stays in the data parent."""
 import contextlib
+import functools
 import io
 import tempfile
 import unittest
@@ -70,7 +71,7 @@ class TestErrorLine(T.ToyCase):
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(capture.main(["toy", "--config", str(self.fx.config_path)]), 1)
             log = (Path(self.fx.data_root) / "reports" / "task.log").read_text(encoding="utf-8")
-            self.assertRegex(log, f"(?m)^  {said}\\w+\\.py:\\d+$")
+            self.assertRegex(log, f"(?m)^  {said}capture\\.py:\\d+$")        # not mock.py, which raises it
             self.assertNotRegex(log, "private|withheld")
 
 
@@ -106,12 +107,17 @@ class TestIndexAfterSkipped(T.ToyCase):
         self.assertEqual(self.heads(), (2, 2))
 
     def test_an_origin_not_read_is_logged_with_the_type_and_place_of_its_error_and_not_its_message(self):
+        bad = self.fx.base / "private"
+        bad.write_bytes(b"\xff")
         for origin, error, said in (("toy_a", KeyError("private"), "KeyError"),
                                     ("toy_a", OSError(5, "private"), "OSError errno=5"),
                                     ("toy_m", ValueError("private"), "ValueError"),             # toy_m: versions
-                                    ("toy_m", OSError(5, "private"), "OSError errno=5")):
+                                    ("toy_m", OSError(5, "private"), "OSError errno=5"),
+                                    # raised in the standard library: the place is still the reader's line
+                                    ("toy_m", (self.fx.base / "private-gone").open, "FileNotFoundError errno=2"),
+                                    ("toy_m", functools.partial(bad.read_text, "utf-8"), "UnicodeDecodeError")):
             def read(_ctx, error=error):
-                raise error
+                raise error() if callable(error) else error
             with self.subTest(origin=origin, said=said), T.policy(origin, read=read):
                 self.assertEqual(self.task(), 75)
                 log = self.fx.data_root / "task.log"
