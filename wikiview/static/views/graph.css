@@ -56,4 +56,4 @@
 
 .graph-preview { padding: 10px 16px 32px; }
 .graph-preview > header { display: flex; align-items: center; gap: 6px; margin-bottom: 14px; }
-.graph-preview > header strong { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-weight: 400; }
+.graph-preview > header p { flex: 1; min-width: 0; margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }

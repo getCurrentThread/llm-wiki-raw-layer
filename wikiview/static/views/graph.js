@@ -17,10 +17,8 @@ const ICONS = {
   gaps: "M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0M12 9v4M12 17h.01",
   more: "m9 18 6-6-6-6", close: "M18 6 6 18M6 6l12 12",
 }
-const VAULTS = ["second-brain", "dev-brain"]
 const COLOURS = 12              // of the communities, --graph-1 to --graph-12; the next twelve are drawn as rings
 const ALONE = -1                // the legend's one group for all communities of a single page
-const LEGEND = 240              // pixels it takes at the left of the canvas
 const CLASSES = 6               // of edges by weight, each drawn as one path
 const DISMISSED = "wiki.graph.dismissed"        // in localStorage: the ids of the insights this browser hides
 const kept = new Map()          // vault -> its state (see mount), so that Back finds the picture as it was
@@ -32,9 +30,10 @@ const cut = (text, n) => text.length > n ? text.slice(0, n - 1).trimEnd() + "…
 /** The canvas: its camera, what is under the pointer, and the drawing. A page is its place in graph.nodes; `at` are the
     places graph-layout.js gave them, null until then. `lit`: a Set of the pages all others are dimmed for. */
 class Picture {
-  /** act: {open(i), go(i), clear()} for a click on a page, a double click, a click beside all pages. */
-  constructor(canvas, act) {
-    Object.assign(this, { canvas, pen: canvas.getContext("2d"), wide: 0, high: 0, camera: null, at: null, shown: [],
+  /** legend: the box over the canvas's lower left corner. act: {open(i), go(i), clear()} for a click on a page, a double
+      click, a click beside all pages. */
+  constructor(canvas, legend, act) {
+    Object.assign(this, { canvas, legend, pen: canvas.getContext("2d"), wide: 0, high: 0, camera: null, at: null, shown: [],
       hover: null, lit: null, selected: null, colours: new Map(), texts: new Map() })
     let from = null, dragged = false, timer = 0
     const place = (event) => {
@@ -42,12 +41,12 @@ class Picture {
       return [event.clientX - box.left, event.clientY - box.top]
     }
     canvas.addEventListener("pointerdown", (event) => {
-      if (event.button || !this.at) return
+      if (event.button || !this.camera) return
       canvas.setPointerCapture(event.pointerId)
       from = { x: event.clientX, y: event.clientY, camera: { ...this.camera }, moved: false }
     })
     canvas.addEventListener("pointermove", (event) => {
-      if (!this.at) return
+      if (!this.camera) return
       if (!from) return this.point(this.under(...place(event)))
       const dx = event.clientX - from.x, dy = event.clientY - from.y
       if (!from.moved && Math.hypot(dx, dy) < 4) return
@@ -56,16 +55,19 @@ class Picture {
     })
     canvas.addEventListener("pointerup", () => { dragged = Boolean(from?.moved); from = null })
     canvas.addEventListener("click", (event) => {
-      if (!this.at || dragged || event.detail > 1) return
+      if (!this.camera || dragged || event.detail > 1) return
       const i = this.selected = this.under(...place(event))
       this.redraw()
       clearTimeout(timer)
-      // The panel that a click opens takes room from the canvas: a second click must not find something else there.
       timer = setTimeout(() => i === null ? act.clear() : act.open(i), 230)
-    })
-    canvas.addEventListener("dblclick", () => {
-      clearTimeout(timer)
-      if (this.selected !== null) act.go(this.selected)
+      // The panel that a click opens moves the picture: a slow second click may land on the panel or on the legend.
+      if (i !== null) document.addEventListener("click", (next) => {
+        if (next.detail !== 2) return
+        next.preventDefault()
+        next.stopPropagation()
+        clearTimeout(timer)
+        act.go(i)
+      }, { capture: true, once: true })
     })
     canvas.addEventListener("pointercancel", () => { from = null })
     canvas.addEventListener("pointerleave", () => this.point(null))
@@ -74,7 +76,7 @@ class Picture {
       this.zoom(Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0015)), ...place(event))
     }, { passive: false })
     canvas.addEventListener("keydown", (event) => {
-      if (!this.at) return
+      if (!this.camera) return
       const step = { ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] }[event.key]
       if (step) this.move({ ...this.camera, x: this.camera.x + step[0], y: this.camera.y + step[1] })
       else if (event.key === "+" || event.key === "=") this.zoom(1.4)
@@ -125,17 +127,26 @@ class Picture {
     return document.elementFromPoint(left + this.x(i), top + this.y(i)) === this.canvas
   }
 
+  /** The part of the canvas in which a picture of this width and height is larger, beside the legend or above it: its
+      middle, and the zoom that fills it but for a margin. */
+  room(wide = 1, high = 1) {
+    const { offsetLeft, offsetWidth, offsetTop } = this.legend
+    const [beside, above] = [[offsetLeft + offsetWidth, this.high], [0, offsetTop]].map(([left, bottom]) => ({
+      x: (left + this.wide) / 2, y: bottom / 2, k: Math.min((this.wide - left - 120) / wide, (bottom - 80) / high) }))
+    return beside.k > above.k ? beside : above
+  }
+
   /** All of these pages in view. While that is the whole graph (`whole`), a resize fits it again. */
   fit(pages = this.shown) {
-    if (!this.at || !pages.length || !this.wide) return
+    if (!this.at || !this.wide) return
+    if (!pages.length) return void (this.camera ??= { ...this.room(), k: 1 })
     let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity]
     for (const i of pages) {
       left = Math.min(left, this.at[2 * i]); right = Math.max(right, this.at[2 * i])
       top = Math.min(top, this.at[2 * i + 1]); bottom = Math.max(bottom, this.at[2 * i + 1])
     }
-    const wide = this.wide - Math.max(0, Math.min(LEGEND, this.wide - this.high))       // beside it where there is room
-    const k = Math.max(0.05, Math.min(2.2, (wide - 120) / (right - left), (this.high - 80) / (bottom - top)))
-    this.camera = { k, x: this.wide - (wide + (left + right) * k) / 2, y: (this.high - (top + bottom) * k) / 2 }
+    const room = this.room(right - left || 1, bottom - top || 1), k = Math.max(0.05, Math.min(2.2, room.k))
+    this.camera = { k, x: room.x - (left + right) / 2 * k, y: room.y - (top + bottom) / 2 * k }
     this.whole = pages === this.shown
     this.redraw()
   }
@@ -146,13 +157,13 @@ class Picture {
   }
 
   centre(i) {
-    const { camera, wide, high } = this
-    this.move({ ...camera, x: camera.x + wide / 2 - this.x(i), y: camera.y + high / 2 - this.y(i) })
+    const { camera } = this, { x, y } = this.room()
+    this.move({ ...camera, x: camera.x + x - this.x(i), y: camera.y + y - this.y(i) })
   }
 
   /** Nearer or farther, the place (x, y) of the screen staying where it is. */
   zoom(by, x = this.wide / 2, y = this.high / 2) {
-    if (!this.at) return
+    if (!this.camera) return
     const { camera } = this, k = Math.min(8, Math.max(0.05, camera.k * by))
     this.move({ k, x: x - (x - camera.x) * k / camera.k, y: y - (y - camera.y) * k / camera.k })
   }
@@ -197,7 +208,7 @@ class Picture {
   draw() {
     cancelAnimationFrame(this.queued)
     this.queued = null
-    if (!this.at || !this.camera) return
+    if (!this.camera) return
     const { pen, wide, high, hover, selected, shown } = this
     const thick = Math.min(1.6, Math.max(0.7, Math.sqrt(this.camera.k)))
     const bright = hover === null ? this.lit : new Set([hover, ...this.near[hover]])
@@ -330,7 +341,7 @@ function mount(root, ctx) {
     h("div", { class: "graph-work" }, field, insights))
   root.append(frame)
 
-  const picture = new Picture(canvas,
+  const picture = new Picture(canvas, legend,
     { open: select, go: (i) => ctx.go("wiki", graph.nodes[i].key), clear: () => light(null) })
   const watch = new ResizeObserver(([{ contentRect: box }]) => picture.resize(box.width, box.height))
   watch.observe(field)
@@ -358,14 +369,18 @@ function mount(root, ctx) {
       "화살표로 옮기고 +와 -로 확대, 축소, 0으로 화면에 맞춥니다. 페이지 목록은 범례에서 펼칩니다.")
     for (const [name, tool] of by) tool.setAttribute("aria-pressed", String(state.by === name))
     picture.show(shown, (i) => colour(group(nodes[i])), (i) => ring(group(nodes[i])))
+    if (!again.disabled) tell()
     drawLegend()
     drawInsights()
   }
 
-  /** Light up the pages of an insight, all others dimmed, or none. */
+  function tell() { note.textContent = picture.shown.length ? "" : "보여 줄 페이지가 없습니다" }
+
+  /** Light up the pages of an insight, all others dimmed, or none. No page is selected any longer. */
   function light(insight) {
     card = insight
     picture.selected = null
+    ctx.setPanel(null)
     picture.lit = card && new Set(card.pages)
     show()
     if (card && !card.pages.every((i) => picture.inside(i))) picture.fit(card.pages)
@@ -378,7 +393,7 @@ function mount(root, ctx) {
     if (!picture.inside(i)) picture.centre(i)
     try {
       const page = await ctx.api.get("/api/page", { vault: ctx.vault, key: graph.nodes[i].key })
-      if (!gone && picture.selected === i) ctx.setPanel(preview(page))
+      if (!gone && picture.selected === i) ctx.setPanel(preview(page, graph.nodes[i]))
     } catch (error) { ctx.toast(error.message) }
   }
 
@@ -400,7 +415,7 @@ function mount(root, ctx) {
 
   function place(camera) {
     again.disabled = false
-    note.textContent = ""
+    tell()
     Object.assign(picture, { at: state.at, camera })
     camera ? picture.redraw() : picture.fit()
   }
@@ -481,16 +496,17 @@ function mount(root, ctx) {
 
   // ---- the panel
 
-  function preview(page) {
-    const openPage = (key, ...where) => {               // where: a heading, and the name of another vault
-      const vault = where.find((name) => VAULTS.includes(name)) ?? ctx.vault
+  function preview(page, node) {
+    const { size, label } = graph.communities[node.community]
+    const openPage = (key, _heading, vault = ctx.vault) => {
       const i = vault === ctx.vault ? graph.nodes.findIndex((node) => node.key === key) : -1
       i < 0 ? ctx.go("wiki", key, vault) : select(i)
     }
     return h("article", { class: "graph-preview", "aria-label": page.title },
-      h("header", {}, h("strong", {}, page.title),
+      h("header", {}, h("p", {}, `${TYPES[kind(node)][0]} · 이웃 ${number(node.degree)}개 · ` +
+        (size > 1 ? `묶음 ${label}` : "이어지지 않은 페이지")),
         h("button", { class: "btn", type: "button", onclick: () => ctx.go("wiki", page.key) }, "페이지로 이동"),
-        small("close", "닫기", () => { ctx.setPanel(null); picture.selected = null; show() })),
+        small("close", "닫기", () => light(card))),
       h("div", { class: "prose" }, toDom(parse(page.text), { targets: page.targets, days: {}, openPage })))
   }
 
@@ -512,7 +528,7 @@ function mount(root, ctx) {
 
   return () => {
     gone = true
-    state.camera = picture.camera
+    state.camera = picture.whole ? null : picture.camera         // the canvas may have another size by then
     worker.terminate()
     watch.disconnect()
     theme.disconnect()
