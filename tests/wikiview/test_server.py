@@ -322,6 +322,13 @@ class View(unittest.TestCase):
         self.assertEqual((rc, out, err.count("\n")), (75, "", 1))
         self.assertIn(f"port {port} is taken", err)
 
+    def test_a_browser_connects_while_the_server_is_busy(self):
+        """A browser opens six connections at once, and one refused script leaves its page empty."""
+        data = fixtures.make(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-busy-")))
+        with server.Server(data, 0) as httpd:            # listens, and answers nobody yet
+            for _ in range(12):
+                self.enterContext(socket.create_connection(("127.0.0.1", httpd.server_port), timeout=10))
+
     def test_a_port_that_is_none(self):
         data = str(fixtures.make(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-port-"))))
         for port in ("65536", "-1"):

@@ -290,6 +290,7 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     """Bound to the port when made (OSError: it is taken); serve_forever() reads the vaults and answers meanwhile."""
     allow_reuse_address = False         # on Windows it would share a port another viewer listens on
+    request_queue_size = 128            # of 5, the sixth connection of a browser is refused while the vaults are read
 
     def __init__(self, data, port):
         self.site, self.token = Site(data), secrets.token_urlsafe(32)       # first: a refused port calls server_close
