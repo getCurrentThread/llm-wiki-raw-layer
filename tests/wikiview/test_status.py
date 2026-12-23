@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """The lint and progress answers: on the toy folder their counts are those lint_structural.py --json and
-ingest_runner.py --dry-run print; what a log of killed, failed and running calls reads as; files that are missing, cut
-off or replaced meanwhile; and that no name leaves the state folder."""
+ingest_runner.py --dry-run print; what a log of killed, failed and running calls reads as; when an ingest needs a look;
+files that are missing, cut off or replaced meanwhile; and that no name leaves the state folder."""
 import collections
 import contextlib
 import io
@@ -9,11 +9,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from tests.wikiview import fixtures
-from wikiview import status, vault
+from wikiview import server, status, vault
 
 import digest_runner
 import ingest_runner as runner
@@ -21,6 +20,9 @@ import lint_structural
 
 CALL = {"kind": "batch", "outcome": "ok", "files": 2, "done": 2, "restored": [], "restored_pages": 0, "cost_usd": 0.25,
         "seconds": 60}
+STOP = {**CALL, "outcome": "stop", "done": 0}           # as when the sign-in expired
+UNREAD = "second-brain/raw/sources/gdrive/읽지 못한 문서 (0f0f0f0f).md"      # the toy source that failed
+ROUTES = server.ROUTES | status.ROUTES
 
 
 def printed(main, *argv):
@@ -34,25 +36,40 @@ def printed(main, *argv):
 class Status(unittest.TestCase):
     def setUp(self):
         self.data = fixtures.make(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-status-")))
-        self.site = SimpleNamespace(data=self.data, vault=lambda name: vault.load(name, self.data))
+        self.site = server.Site(self.data)
 
-    def ask(self, handler, name="second-brain"):
-        code, answer = status.ROUTES["GET", handler](self.site, {"vault": name}, None)
+    def ask(self, path, name="second-brain"):
+        code, answer = ROUTES["GET", path](self.site, {"vault": name}, None)
         self.assertEqual(code, 200)
         return json.loads(json.dumps(answer))
 
-    def runs(self, *records, held=False):
-        """The runs of a run.log that holds these records."""
-        log = self.data / "jobs/ingest/run.log"
+    def row(self, name="second-brain"):
+        """The `ingest` of the vault in /api/vaults."""
+        return next(v["ingest"] for v in self.ask("/api/vaults")["vaults"] if v["name"] == name)
+
+    def state(self, name="second-brain"):
+        """row(), and that the progress answer says the same."""
+        state = self.ask("/api/progress", name)["state"]
+        self.assertEqual(state, self.row(name))
+        return state
+
+    def write(self, *records, folder="ingest"):
+        """A run.log that holds these records."""
+        log = self.data / "jobs" / folder / "run.log"
         log.write_text("".join(json.dumps({"time": f"2026-12-01T03:{i:02d}:00", **r}, ensure_ascii=False) + "\n"
                                for i, r in enumerate(records)), encoding="utf-8")
+        return log
+
+    def runs(self, *records, held=False):
+        """The runs of a run.log that holds these records."""
+        log = self.write(*records)
         lock = runner.locked(log.with_name("ingest.lock")) if held else contextlib.nullcontext()
         with lock:
             return self.ask("/api/progress")["ingest"]["runs"]
 
     def test_counts_are_those_the_scripts_print(self):
         self.agree()
-        (self.data / "second-brain/raw/sources/gdrive/읽지 못한 문서 (0f0f0f0f).md").unlink()   # state.json keeps it
+        (self.data / UNREAD).unlink()   # state.json keeps it
         self.agree()
 
     def agree(self):
@@ -73,13 +90,13 @@ class Status(unittest.TestCase):
 
     def test_runs_of_the_toy_log(self):
         first, second, third = self.ask("/api/progress")["ingest"]["runs"]
-        self.assertEqual(first, {"time": "2026-11-20T03:04:05", "end": "ended", "error": "", "calls": 1,
-                                 "outcomes": {"ok": 1}, "done": 2, "parts": 0, "cost_usd": 0.31, "seconds": 58,
-                                 "restored": 0})
-        self.assertEqual(second, {"time": "2026-11-21T03:20:00", "end": "ended", "error": "", "calls": 2,
-                                  "outcomes": {"ok": 1, "error": 1}, "done": 0, "parts": 1, "cost_usd": 0.62,
-                                  "seconds": 116, "restored": 1})
-        self.assertEqual((third["end"], third["error"], third["calls"]), ("error", "OSError", 0))
+        self.assertEqual(first, {"time": "2026-11-20T03:04:05", "end": "ended", "error": "", "failed": False,
+                                 "calls": 1, "outcomes": {"ok": 1}, "done": 2, "parts": 0, "cost_usd": 0.31,
+                                 "seconds": 58, "restored": 0})
+        self.assertEqual(second, {"time": "2026-11-21T03:20:00", "end": "ended", "error": "", "failed": False,
+                                  "calls": 2, "outcomes": {"ok": 1, "error": 1}, "done": 0, "parts": 1,
+                                  "cost_usd": 0.62, "seconds": 116, "restored": 1})
+        self.assertEqual((third["end"], third["error"], third["failed"], third["calls"]), ("error", "OSError", True, 0))
 
     def test_a_killed_run_ends_where_the_next_one_begins(self):
         killed, recover = {**CALL, "cost_usd": None}, {"kind": "recover", "restored": ["log.md"], "restored_pages": 2}
@@ -92,13 +109,89 @@ class Status(unittest.TestCase):
         self.assertEqual(seen(run, CALL, CALL), [("killed", 2, .5, 0)])     # the first run's call rolled out of the log
         self.assertEqual(seen(recover, CALL, held=True), [("recovered", 0, 0, 3), ("running", 1, .25, 0)])
 
+    def test_an_ingest_needs_a_look_when_its_newest_run_failed(self):
+        (self.data / UNREAD).unlink()
+        error, recover = {**CALL, "outcome": "error"}, {"kind": "recover", "restored": [], "restored_pages": 0}
+
+        def run(*calls):
+            return *calls, {"kind": "run", "ran": len(calls)}
+        for name, state, *records in (
+                ("no run yet", ""),
+                ("no call", "", *run()),
+                ("some calls failed", "", *run(*[error] * 7, *[CALL] * 102)),
+                ("every call failed", "failed", *run(error, error)),
+                ("one call, which stopped", "failed", *run(STOP)),
+                ("an error", "failed", CALL, {"kind": "run", "status": "error", "traceback": ""}),
+                ("killed", "failed", *run(CALL), CALL),
+                ("killed, and what it left was checked", "failed", CALL, recover),
+                ("an older one failed", "", *run(STOP), *run())):
+            with self.subTest(name):
+                log = self.write(*records)
+                self.assertEqual(self.state(), state)
+                with runner.locked(log.with_name("ingest.lock")):
+                    self.assertEqual(self.state(), "running")
+
+    def test_an_ingest_needs_a_look_when_a_source_used_up_its_tries(self):
+        lock = self.write(CALL, {"kind": "run", "ran": 1}).with_name("ingest.lock")
+        self.assertEqual(self.state(), "failed")
+        with runner.locked(lock):
+            self.assertEqual(self.state(), "running")
+        (self.data / UNREAD).unlink()
+        self.assertEqual(self.state(), "")
+
+    def test_the_digests_count_for_dev_brain(self):
+        (self.data / UNREAD).unlink()
+        digest, well = self.data / "jobs/digest", (CALL, {"kind": "run", "ran": 1})
+        digest.mkdir()
+        lock = self.write(*well, folder="ingest-dev").with_name("ingest.lock")
+        self.write(*well)
+        self.assertEqual(self.state("dev-brain"), "")
+        for entry, call, state in (("failed", CALL, "failed"), ("done", STOP, "failed"), ("done", CALL, "")):
+            with self.subTest(entry, outcome=call["outcome"]):
+                runner.save_state(digest, {"v": 1, "digests": {"책장-도구|2026-11": {"status": entry}}})
+                self.write({**call, "kind": "digest"}, well[1], folder="digest")
+                self.assertEqual((self.state("dev-brain"), self.state()), (state, ""))
+                with runner.locked(lock):
+                    self.assertEqual((self.state("dev-brain"), self.state()), ("running", ""))
+
+    def test_the_vaults_are_answered_whatever_the_files_are(self):
+        """No screen opens without /api/vaults. What the log says counts also beside a state.json that is cut off."""
+        log = self.write(STOP, {"kind": "run", "ran": 1})
+        state = log.with_name("state.json")
+        state.write_bytes(state.read_bytes()[:40])
+        self.assertEqual(self.row(), "failed")
+        self.write(CALL, {"kind": "run", "ran": 1})
+        self.assertEqual(self.row(), "")
+        for error in (FileNotFoundError, PermissionError):      # replaced since its size was read; held by somebody
+            with mock.patch.object(Path, "open", side_effect=error), mock.patch("time.sleep"):
+                runner.log(log.parent, {"kind": "batch"})
+                self.assertEqual(self.row(), "")
+        self.assertEqual(self.row(), "")        # and with records no runner of today writes
+        for path in (state, log):
+            path.unlink()
+        self.assertEqual(self.row(), "")
+
+    def test_the_vaults_open_a_file_only_when_it_changed(self):
+        real, opened = Path.open, []
+        (self.data / UNREAD).unlink()
+        logs = [self.write(CALL, {"kind": "run", "ran": 1}, folder=folder) for folder in ("ingest", "ingest-dev")]
+
+        def look(path, *args, **kwargs):
+            opened.append(path)
+            return real(path, *args, **kwargs)
+        with mock.patch.object(Path, "open", look):
+            for _ in range(3):
+                self.assertEqual((self.row(), self.row("dev-brain")), ("", ""))
+            self.assertCountEqual(opened, [*logs, *(log.with_name("state.json") for log in logs)])
+            opened.clear()
+            runner.log(logs[1].parent, {**STOP, "time": "2026-12-01T04:00:00"})
+            self.assertEqual((self.row(), self.row("dev-brain"), opened), ("", "failed", [logs[1]]))
+
     def test_running_and_idle(self):
-        self.assertIs(self.ask("/api/progress")["held"], False)
         last = self.runs(CALL, {**CALL, "outcome": "error", "seconds": 7}, held=True)[-1]["last"]
         self.assertEqual(last, {"time": "2026-12-01T03:01:00", "outcome": "error", "seconds": 7, "cost_usd": 0.25})
         with runner.locked(self.data / "jobs/ingest/ingest.lock"):
-            self.assertIs(self.ask("/api/progress")["held"], True)
-            self.assertIs(self.ask("/api/progress", "dev-brain")["held"], False)
+            self.assertEqual((self.state(), self.state("dev-brain")), ("running", "failed"))
 
     def test_a_killed_run_is_not_the_one_that_goes_now(self):
         """The two runners share the lock. The real ingest runner goes here, with calls that end in an error, after an
@@ -140,7 +233,7 @@ class Status(unittest.TestCase):
     def test_no_file_yet(self):
         for name in ("state.json", "run.log"):
             (self.data / "jobs/ingest" / name).unlink()
-        self.assertEqual(self.ask("/api/progress"), {"held": False, "ingest": {
+        self.assertEqual(self.ask("/api/progress"), {"state": "", "ingest": {
             "statuses": {"done": 0, "pending": 0, "oversize": 0, "failed": 0},
             "parts": {"files": 0, "total": 0, "done": 0}, "runs": []}})
 

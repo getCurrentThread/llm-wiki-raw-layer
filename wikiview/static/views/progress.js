@@ -10,12 +10,13 @@ const RUNS = 14;                                        // the server sends no m
 const [SLOT, BAR, HEIGHT, LEFT] = [22, 14, 84, 44];     // of a chart, in px
 
 function mount(root, ctx) {
-  let timer, held = false, gone = false;
+  let timer, state, gone = false;
   const look = async () => {
     let content;
     try {
       const answer = await ctx.api.get("/api/progress", {vault: ctx.vault});
-      held = answer.held;
+      if (answer.state !== state && !gone) ctx.refresh().catch(() => {});   // the shell's chip and mark say the same
+      ({state} = answer);
       content = screen(answer);
     } catch (error) {
       content = h("div", {class: "empty"}, h("p", {class: "big"}, "진행 상황을 읽지 못했습니다"), h("p", null, error.message));
@@ -23,33 +24,44 @@ function mount(root, ctx) {
     if (gone) return;
     root.replaceChildren(content);
     clearTimeout(timer);
-    if (held && !document.hidden) timer = setTimeout(look, EVERY);
+    if (state === "running" && !document.hidden) timer = setTimeout(look, EVERY);
   };
   const seen = () => document.hidden ? clearTimeout(timer) : look();
   document.addEventListener("visibilitychange", seen);
+  window.addEventListener("focus", seen);               // the shell reads its chip and mark again then
   look();
   return () => {
     gone = true;
     clearTimeout(timer);
     document.removeEventListener("visibilitychange", seen);
+    window.removeEventListener("focus", seen);
   };
 }
 
-function screen({held, ingest, digest}) {
-  const last = ingest.runs.at(-1)?.last ?? digest?.runs.at(-1)?.last;
+function screen({state, ingest, digest}) {
+  const held = state === "running", last = ingest.runs.at(-1)?.last ?? digest?.runs.at(-1)?.last;
   return h("div", {class: "progress"},
     h("p", {class: "now"}, h("span", {class: held ? "chip busy" : "chip"}, held ? "실행 중" : "실행 중이 아님"),
       held && (last ? `마지막 호출 ${clock(last.time)}, ${OUTCOMES[last.outcome]}, ${length(last.seconds)}, ${dollars(last.cost_usd ?? 0)}.`
-        : "아직 끝난 호출이 없습니다."), held && " 10초마다 다시 읽습니다."),
-    part("소스 정리", "소스", ingest), digest && part("월간 요약", "요약", digest));
+        : "아직 끝난 호출이 없습니다."), held && " 10초마다 다시 읽습니다.",
+      failure("소스 정리", ingest), digest && failure("월간 요약", digest)),
+    part("소스 정리", "소스", "파일이", ingest), digest && part("월간 요약", "요약", "작업기록이", digest));
 }
 
-function part(title, unit, {statuses, parts, runs}) {
+/** How the last run ended, when that needs a look. */
+function failure(title, {runs}) {
+  const run = runs.at(-1);
+  return run?.failed && h("span", {class: "bad"}, `${title}의 마지막 실행 ${clock(run.time)}, ${result(run)}.`);
+}
+
+function part(title, unit, origin, {statuses, parts, runs}) {
   const total = Object.values(statuses).reduce((a, b) => a + b, 0);
   return h("section", null, h("h2", null, title),
     h("div", {class: "tiles"}, Object.entries(STATUSES).map(([status, name]) =>
       h("div", {class: "card tile"}, h("span", null, h("i", {class: `key ${status}`}), name), h("strong", null, count(statuses[status]))))),
     total > 0 && whole(statuses, total),
+    statuses.failed > 0 && h("p", {class: "found"}, `실패한 ${unit} ${count(statuses.failed)}개는 정해진 횟수를 모두 시도해, ${
+      origin} 바뀔 때까지 다시 시도하지 않습니다.`),
     parts.files > 0 && h("p", {class: "found"}, `긴 ${unit} ${count(parts.files)}개를 ${count(parts.total)}조각으로 나눠 ${
       count(parts.done)}조각을 끝냈습니다.`),
     !runs.length ? h("p", {class: "found"}, "아직 실행 기록이 없습니다.") : [
@@ -81,7 +93,8 @@ function table(runs, unit) {
   return h("div", {class: "table-scroll"}, h("table", {class: "table runs"},
     h("caption", null, `최근 실행 ${runs.length}번`),
     h("thead", null, h("tr", null, Object.keys(columns).map(name => h("th", {scope: "col"}, name)))),
-    h("tbody", null, runs.toReversed().map(run => h("tr", {class: run.calls || ENDS[run.end] ? null : "idle"},
+    h("tbody", null, runs.toReversed().map((run, i) => h("tr", {
+      class: !i && run.failed ? "bad" : run.calls || ENDS[run.end] ? null : "idle"},
       Object.values(columns).map(cell => h("td", null, cell(run))))))));
 }
 

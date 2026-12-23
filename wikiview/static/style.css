@@ -61,6 +61,7 @@ button, summary, [role="link"], [role="treeitem"], [role="option"] { cursor: poi
   min-width: 17px; padding: 0 4px; border-radius: 9px; background: var(--strong); color: var(--on-strong);
   font-size: 10.5px; font-weight: 600; line-height: 17px; text-align: center;
 }
+.badge.alarm { background: var(--lost); }
 .chip {
   display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border: 0; border-radius: 6px;
   background: var(--soft); color: var(--muted); font-size: 12.5px; white-space: nowrap;

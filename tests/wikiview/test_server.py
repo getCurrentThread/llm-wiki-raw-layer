@@ -20,6 +20,8 @@ from rawlayer import cli
 from tests.wikiview import fixtures
 from wikiview import server, vault
 
+import ingest_runner as runner
+
 PAGE = "/api/page?vault=second-brain&key=" + quote("concepts/발표-준비")
 
 
@@ -174,11 +176,11 @@ class Pages(Served):
         self.httpd.site.vault("second-brain")
         status, body = self.get("/api/vaults")
         self.assertEqual((status, [list(v) for v in body["vaults"]]),
-                         (200, [["name", "ready", "ingesting"]] * 2))
-        self.assertEqual([(v["name"], v["ingesting"]) for v in body["vaults"]],
-                         [("second-brain", False), ("dev-brain", False)])
-        with server.ingest_runner.locked(self.data / "jobs/ingest/ingest.lock"):
-            self.assertTrue(self.get("/api/vaults")[1]["vaults"][0]["ingesting"])
+                         (200, [["name", "ready", "ingest"]] * 2))
+        self.assertEqual([(v["name"], v["ingest"]) for v in body["vaults"]],
+                         [("second-brain", "failed"), ("dev-brain", "failed")])     # the toy logs end in an error
+        with runner.locked(self.data / "jobs/ingest/ingest.lock"):
+            self.assertEqual([v["ingest"] for v in self.get("/api/vaults")[1]["vaults"]], ["running", "failed"])
         _status, body = self.get("/api/tree", vault="second-brain")
         self.assertEqual((list(body), len(body["pages"])),
                          (["version", "pages"], len(vault.load("second-brain", self.data).pages)))
@@ -280,7 +282,7 @@ class Site(unittest.TestCase):
             warm.start()
             reading.wait(20)
             self.assertEqual(self.site.state("second-brain"),
-                             {"name": "second-brain", "ready": False, "ingesting": False})
+                             {"name": "second-brain", "ready": False, "ingest": "failed"})
             go.set()
             warm.join(20)
         self.assertTrue(all(self.site.state(name)["ready"] for name in self.site.names()))

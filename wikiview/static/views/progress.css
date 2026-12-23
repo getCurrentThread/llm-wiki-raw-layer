@@ -1,6 +1,7 @@
 .progress { --good: #0aac23; --bad: #dc3c3d; --part: #257de0; --cost: #f47230; max-width: 980px; margin: 0 auto; padding: 24px 32px 60px; }
 :root[data-theme="dark"] .progress { --part: #338ced; --cost: #e76624; }
 .progress .now { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; color: var(--muted); font-size: 13px; }
+.progress .now .bad { color: var(--lost); }
 .progress section { margin-top: 24px; }
 .progress h2 { margin: 0 0 10px; font-size: 16px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
@@ -32,3 +33,4 @@
 .runs :is(th, td):nth-child(n + 3) { text-align: right; }
 .runs td:nth-child(2) { width: 100%; min-width: 200px; white-space: normal; }
 .runs .idle { color: var(--muted); }
+.runs .bad { background: color-mix(in srgb, var(--lost) 14%, var(--bg)); }

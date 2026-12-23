@@ -43,13 +43,13 @@ const forward = tool("앞으로", ICONS.forward, () => history.forward(), " (Alt
 const bar = h("div", {class: "leave-bar", role: "alertdialog", "aria-label": "편집 중인 글", hidden: true},
               h("span"), h("button", {class: "btn", onclick: stay}, "계속 편집"), h("button", {class: "btn", onclick: leave}));
 const toasts = h("div", {class: "toasts", role: "status"});
-const badge = h("span", {class: "badge", hidden: true});
+const badge = h("span", {class: "badge", hidden: true}), alarm = h("span", {class: "badge alarm", hidden: true}, "!");
 const rail = h("nav", {class: "rail", "aria-label": "화면"}, h("span", {class: "logo"}),
                Object.entries(VIEWS).map(([name, [label, path]]) =>
                  h("button", {class: "rail-btn", "data-view": name, "aria-label": label,
                               title: name === "search" ? `${label} (Ctrl+K)` : label,
                               onclick: () => name === "search" ? openSearch() : go(name, "")},
-                   icon(path, 20), name === "lint" && badge)),
+                   icon(path, 20), {lint: badge, progress: alarm}[name])),
                h("span", {class: "space"}), h("button", {class: "rail-btn theme", onclick: toggleTheme}));
 const vaultSelect = h("select", {class: "vault", "aria-label": "vault", onchange: () => {
   const name = vaultSelect.value;
@@ -352,7 +352,10 @@ async function ready(name, call) {
 function drawVaults(name) {
   vaultSelect.replaceChildren(...vaults.map(v => h("option", {value: v.name}, v.name)));
   vaultSelect.value = name;
-  busy.hidden = !vaults.find(v => v.name === name)?.ingesting;
+  const ingest = vaults.find(v => v.name === name)?.ingest, button = alarm.parentNode;
+  busy.hidden = ingest !== "running";
+  alarm.hidden = ingest !== "failed";
+  button.title = button.ariaLabel = VIEWS.progress[0] + (alarm.hidden ? "" : " (실패한 수집이 있습니다)");
 }
 
 function take(got) {

@@ -19,7 +19,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePath
 from urllib.parse import parse_qsl
 
-import ingest_runner
 from lint_structural import CODE, FM
 
 from rawlayer.capture.publicout import fault
@@ -66,8 +65,7 @@ class Site:
 
     def state(self, name):
         """The row of /api/vaults. It waits for no read."""
-        return {"name": name, "ready": name in self._read,
-                "ingesting": ingest_runner.held(self.data / "jobs" / vault.STATES[name] / "ingest.lock")}
+        return {"name": name, "ready": name in self._read, "ingest": status.ingest(self.data, name)}
 
     def vault(self, name):
         """The Vault as its files are now, or LookupError."""

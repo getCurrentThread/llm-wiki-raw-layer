@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
-"""What lint_structural finds in a vault, and how far its ingest is: the counts of state.json and the last runs of
-run.log, both written by ingest_runner.py and, for the monthly digests, digest_runner.py. Nothing here writes.
+"""What lint_structural finds in a vault, and how far its ingest is and whether that needs a look: the counts of
+state.json and the last runs of run.log, both written by ingest_runner.py and, for the monthly digests,
+digest_runner.py. Nothing here writes.
 
 A progress answer holds counts, times and outcomes only. A source path, a digest's key, a call's result and an error's
 message name rooms and people, so none of them is in it."""
@@ -13,7 +14,7 @@ import re
 import ingest_runner as runner
 import lint_structural
 
-from .vault import opened
+from .vault import STATES, opened
 
 RUNS = 14
 STATUSES = ("done", "pending", "oversize", "failed")
@@ -35,15 +36,39 @@ def _lint(root, version):
 
 def progress(site, query, body):
     vault = site.vault(query.get("vault", ""))
+    state = ingest(site.data, vault.name)       # first: it reads the lock
+    return 200, {"state": state, **{
+        part: _progress(folder, sources, state == "running" and _goes(folder, vault.state / "state.json"))
+        for part, (folder, sources) in _folders(site.data, vault.name).items()}}
+
+
+def ingest(data, name):
+    """What the row of the vault in /api/vaults says of its ingest: "running", "failed" (something needs a look) or "".
+    It is asked often, so it reads no page, and a file only when it changed."""
+    folders = _folders(data, name)
     # the lock first: a run that ends in between has its `run` record by the time the log is read
-    held = runner.held(vault.state / "ingest.lock")
-    state = vault.state / "state.json"
-    answer = {"held": held,
-              "ingest": _progress(vault.state, held and _goes(vault.state, state), vault.root / "raw" / "sources")}
-    digest = vault.state.parent / "digest"
-    if vault.name == "dev-brain" and digest.is_dir():       # its digests, written under the lock of its ingest
-        answer["digest"] = _progress(digest, held and _goes(digest, state))
-    return 200, answer
+    if runner.held(folders["ingest"][0] / "ingest.lock"):
+        return "running"
+    return "failed" if any(_failed(*part) for part in folders.values()) else ""
+
+
+def _folders(data, name):
+    """{"ingest": (state folder, folder of its sources)} of a vault, and for dev-brain "digest": its monthly digests,
+    written under the lock of its ingest and made from no source."""
+    jobs = data / "jobs"
+    folders = {"ingest": (jobs / STATES[name], data / name / "raw" / "sources")}
+    if name == "dev-brain" and (jobs / "digest").is_dir():
+        folders["digest"] = jobs / "digest", None
+    return folders
+
+
+def _failed(folder, sources):
+    """Whether something in a state folder needs a look: its newest run failed (_run), or an entry has that status: its
+    tries are used up, and the runner lets it lie until its file changes."""
+    with contextlib.suppress(Exception):    # a file cut off or in use: no screen opens without /api/vaults
+        runs = _kept(_runs, folder / "run.log", False)
+        return bool(runs and runs[-1]["failed"] or _entries(folder, sources, ("failed",)))
+    return False
 
 
 def _goes(folder, state):
@@ -55,37 +80,43 @@ def _goes(folder, state):
     return log.exists() and log.stat().st_mtime_ns >= saved
 
 
-def _progress(folder, goes, sources=None):
+def _progress(folder, sources, goes):
     """{"statuses": {status: entries}, "parts": {"files", "total", "done"}, "runs"} of a state folder; `parts` counts
-    the entries that go in parts, also those that are done or failed by now. An entry whose file is no longer in
-    `sources` is left out: the state keeps it for good, and no run looks at it."""
-    entries = [e for name, e in _entries(folder / "state.json").items() if not sources or (sources / name).is_file()]
+    the entries that go in parts, also those that are done or failed by now."""
+    entries = _entries(folder, sources)
     statuses = collections.Counter(e["status"] for e in entries)
     parts = [(total, e.get("parts_done", 0)) for e in entries if (total := e.get("parts_total") or e.get("parts"))]
     return {"statuses": {status: statuses[status] for status in STATUSES},
             "parts": {"files": len(parts), "total": sum(t for t, _ in parts), "done": sum(d for _, d in parts)},
-            "runs": _runs(folder / "run.log", goes)}
+            "runs": _kept(_runs, folder / "run.log", goes) or []}
 
 
-def _entries(path):
-    """{name: entry} of a state.json, empty without one."""
+def _entries(folder, sources, statuses=STATUSES):
+    """The entries of a state folder that have one of `statuses`. One whose file is no longer in `sources` is left out:
+    the state keeps it for good, and no run looks at it."""
+    return [e for name, e in (_kept(_read, folder / "state.json") or {}).items()
+            if e["status"] in statuses and (not sources or (sources / name).is_file())]
+
+
+def _kept(read, path, *args):
+    """read(path, mtime_ns, size, *args), None without the file. `read` keeps its answer while the file is the same, so
+    that a polling screen does not open it: Windows refuses the runner's os.replace while somebody has the file open."""
     try:
         st = path.stat()
-        return _read(path, st.st_mtime_ns, st.st_size)
+        return read(path, st.st_mtime_ns, st.st_size, *args)
     except FileNotFoundError:
-        return {}
+        return None
 
 
 @functools.lru_cache(maxsize=4)
 def _read(path, mtime_ns, size):
-    """Kept while the file is the same, so that a polling screen does not open it: Windows refuses the runner's
-    os.replace while somebody has the file open."""
     with opened(path) as fh:
         state = json.load(fh)
     return state.get("files") or state.get("digests") or {}
 
 
-def _runs(path, goes):
+@functools.lru_cache(maxsize=4)
+def _runs(path, mtime_ns, size, goes):
     """The last RUNS runs of run.log, the newest last. A run is the calls before its `run` record. Calls without one
     are of a run that was killed or, at the end of the log when `goes`, of the one that goes now. The log does not say
     where that one began: calls a killed run left there count as its own until its `run` record tells them apart."""
@@ -113,18 +144,24 @@ def _runs(path, goes):
 
 def _records(path):
     """The records of run.log. A line that is no JSON is one a kill cut off, or one still being written."""
-    for line in path.read_bytes().split(b"\n") if path.exists() else ():
+    with opened(path) as fh:
+        lines = fh.read().split(b"\n")
+    for line in lines:
         with contextlib.suppress(ValueError):
             yield json.loads(line)
 
 
 def _run(end, calls, last=None):
     """One run for the screen; `last` is the record that ended it. `time` is that of its last call, or of `last` when
-    there was none; `done` counts finished sources (or digests), `restored` the files put back after a damaging call."""
+    there was none; `done` counts finished sources (or digests), `restored` the files put back after a damaging call.
+    `failed`: it was cut short, or made calls and none was ok, as with a sign-in that expired. Calls that failed among
+    others are no failed run: their files are tried again."""
     records = [*calls, last] if last else calls
+    outcomes = collections.Counter(c["outcome"] for c in calls)
     raised = RAISED.findall((last or {}).get("traceback", ""))
     return {"time": (calls or records)[-1]["time"], "end": end, "error": raised[-1] if raised else "",
-            "calls": len(calls), "outcomes": collections.Counter(c["outcome"] for c in calls),
+            "failed": end != "running" and (end != "ended" or bool(calls) and not outcomes["ok"]),
+            "calls": len(calls), "outcomes": outcomes,
             "done": sum(c.get("file_done", c["done"]) for c in calls),      # a part ends its file or not
             "parts": sum(c.get("part_done", c["done"] if c["kind"] == "part" else 0) for c in calls),
             "cost_usd": round(sum(c["cost_usd"] or 0 for c in calls), 4), "seconds": sum(c["seconds"] for c in calls),
