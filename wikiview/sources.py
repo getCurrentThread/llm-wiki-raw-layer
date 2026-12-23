@@ -7,7 +7,8 @@ so it is only ever looked up among the files a walk of the folders found. A file
 to find its days; what is kept is where each day's text lies, and opening a day reads those bytes alone.
 
 A day's part begins at a heading that is a date and nothing else, as `collect` writes a chat. What stands before the
-first (frontmatter and title) is in no part. A file without such a heading is one part, named ""."""
+first is a part named "", unless it is the title alone (one line, or that of the frontmatter over several). A file
+without such a heading is that part. The frontmatter is in none."""
 import contextlib
 import os
 import re
@@ -27,6 +28,7 @@ WALK_AGE = 5.0      # seconds a walk of a folder is good for (0.06 s each); /api
 DATE = re.compile(r"\d{4}-\d\d-\d\d")
 FRONT = re.compile(rb"---\r?\n.*?\n---[^\n]*\n?", re.S)
 HEADING = re.compile(rb"^## (\d{4}-\d\d-\d\d)[ \t]*\r?$", re.M)
+TITLE = re.compile(r"(# [^\n]*)?")
 
 
 class Source(NamedTuple):
@@ -81,10 +83,11 @@ def _read(path, fh):
     if known and known.stamp == stamp:
         return known
     data = fh.read()
-    front, heads = FRONT.match(data), {}
-    for m in HEADING.finditer(data):
+    front = FRONT.match(data)
+    body = front.end() if front else 0
+    heads = {"": (body, body)}
+    for m in HEADING.finditer(data, body):
         heads.setdefault(m[1].decode(), m.span())       # a day once more is a line of the part it stands in
-    heads = heads or {"": (0, front.end() if front else 0)}
     ends, parts = [*[start for start, _ in heads.values()][1:], len(data)], {}
     for (day, (_, start)), end in zip(heads.items(), ends):
         text = data[start:end].lstrip(b"\r\n")
@@ -92,6 +95,9 @@ def _read(path, fh):
         parts[day] = start, start + len(text), text.count(b"\n") + bool(text)
     title = lint.frontmatter(front[0].decode("utf-8", "replace")).get("title") if front else None
     title = " ".join(title.split()) if isinstance(title, str) else ""
+    first = data[slice(*parts[""][:2])].decode("utf-8", "replace")
+    if len(parts) > 1 and (TITLE.fullmatch(first) or first.split() == ["#", *title.split()]):
+        del parts[""]
     _known[path] = Source(stamp, title or path.stem, parts)
     return _known[path]
 
@@ -129,7 +135,7 @@ def _list(site, query, _body):
 
 
 def _day(site, query, _body):
-    """Lines of one day, the first day when none is named, from line `from` (0) of it; "next" is the `from` of the rest,
+    """Lines of one day, the first part when none is named, from line `from` (0) of it; "next" is the `from` of the rest,
     or null. "pages" are the vault's pages that cite the source."""
     vault, name, start = site.vault(query["vault"]), query["name"], query.get("from", "0")
     if not start.isdecimal():
@@ -152,8 +158,8 @@ def _day(site, query, _body):
         return 423, {"error": "busy"}
     stop = min(start + LINES, count)
     return 200, {
-        "name": name, "title": source.title, "days": [{"day": d, "lines": n} for d, (_, _, n) in source.parts.items()],
-        "day": day, "from": start,
+        "title": source.title, "days": [{"day": d, "lines": n} for d, (_, _, n) in source.parts.items()],
+        "day": day,
         "lines": [line.decode("utf-8", "replace").removesuffix("\r") for line in text.split(b"\n", stop)[start:stop]],
         "next": stop if stop < count else None,
         "pages": [{"key": page.key, "title": page.title, "type": page.type} for page in vault.pages.values()

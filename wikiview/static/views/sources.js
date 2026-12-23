@@ -149,6 +149,7 @@ function makeTree(vault) {
 // ---------- one source
 
 const written = (day, options) => new Date(`${day}T00:00`).toLocaleDateString("ko-KR", options);
+const BEFORE = "날짜 앞의 글";           // the part "" of a source that has days too
 
 async function open(pane, ctx, name, day, here) {
   const get = more => ctx.api.get("/api/source", {vault: ctx.vault, name, ...more});
@@ -172,15 +173,15 @@ async function open(pane, ctx, name, day, here) {
     h("div", {class: "src-cited"}, h("span", null, pages.length ? "인용한 페이지" : "인용한 페이지가 없습니다."),
       pages.map(page => h("button", {class: "chip", onclick: () => ctx.go("wiki", page.key)},
                           typeIcon(page.type, 13), page.title))),
-    source.day === "" ? h("div", {class: "src-day", tabindex: "0"}, text) : h("div", {class: "src-days"},
+    days.length === 1 && !days[0].day ? h("div", {class: "src-day", tabindex: "0"}, text) : h("div", {class: "src-days"},
       h("nav", {"aria-label": "날짜"}, days.map(row => h("button", {
         class: row === days[at] ? "row active" : "row", "aria-current": row === days[at] && "date", tabindex: -1,
         onclick: () => go(ctx, "day", name, row.day),
-      }, row.day, h("small", null, written(row.day, {weekday: "short"})),
+      }, row.day || BEFORE, row.day && h("small", null, written(row.day, {weekday: "short"})),
          h("span", {class: "count"}, `${row.lines.toLocaleString()}줄`)))),
       h("div", {class: "src-day", tabindex: "0"},
         h("header", null, step("prev", days[at - 1], "이전 날짜", BACK), step("next", days[at + 1], "다음 날짜", ON),
-          h("h2", null, written(source.day, {dateStyle: "full"}))), text)));
+          h("h2", null, source.day ? written(source.day, {dateStyle: "full"}) : BEFORE)), text)));
   const list = pane.querySelector("nav"), marked = list?.querySelector(".active");
   if (list) {
     rove(list);
@@ -239,4 +240,4 @@ function refusal(ctx, name, day, error) {
            h("button", {class: "btn", onclick: () => ctx.go("sources", name)}, "첫 날짜 보기"));
 }
 
-export default {name: "sources", title: "출처", css: "views/sources.css", mount};
+export default {title: "출처", css: "views/sources.css", mount};

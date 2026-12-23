@@ -41,7 +41,8 @@ class Generated(unittest.TestCase):
         """For all files: the parts are the days in the order of their first heading, a heading that comes again a line
         like any other; the answers for a part, each begun where the one before said, hold its lines once."""
         def check(rnd, data):
-            body = rnd.choices(LINES, k=rnd.randrange(14))
+            body = rnd.choice(([], ["# 제목 하나"], ["# 이름", "하나 둘"], ["", "# 제목 하나", "", "들어가는 말"])) \
+                + rnd.choices(LINES, k=rnd.randrange(14))
             front = rnd.choice(([], ["---", 'title: "이름  하나\\n둘"', "---"], ["---", "source_app: x", "---"]))
             text = rnd.choice(("\n", "\r\n")).join(front + body) + rnd.choice(("", "\n"))
             fixtures.write(data / "dev-brain/raw/sources/app/방/2026-11.md", text)
@@ -54,16 +55,17 @@ class Generated(unittest.TestCase):
                     want[day] = []
                 else:
                     want.setdefault(day, []).append(line)
-            if set(want) - {""}:
-                want.pop("", None)
-            want = {day: trimmed(lines) for day, lines in (want or {"": []}).items()}
+            want = {day: trimmed(lines) for day, lines in ({"": []} | want).items()}
+            if len(want) > 1 and (want[""] in ([], ["# 제목 하나"]) or len(front) == 3 and want[""] == ["# 이름", "하나 둘"]
+                                  and "title" in front[1]):
+                del want[""]
             site = SimpleNamespace(vault=lambda name: vault.load(name, data))
             for day, lines in want.items():
                 got, start = [], 0
                 while start is not None:
                     status, answer = get(site, "/api/source", vault="dev-brain", name="app/방/2026-11.md", day=day,
                                          **{"from": str(start)})
-                    self.assertEqual((status, answer["day"], answer["from"]), (200, day, start))
+                    self.assertEqual((status, answer["day"]), (200, day))
                     self.assertLessEqual(len(answer["lines"]), 3)
                     got += answer["lines"]
                     start = answer["next"]
@@ -140,6 +142,23 @@ class Toy(Case):
         answer = get(site, "/api/source", vault="second-brain", name=fixtures.GUIDE)[1]
         self.assertEqual((answer["days"], answer["day"], answer["lines"][0]),
                          ([{"day": "", "lines": 7}], "", "# 모임방 이용 안내"))
+
+    def test_what_stands_before_the_first_day(self):
+        """An introduction, or the mails before one that has such a line, is the first part; a title over several lines
+        is none, since the frontmatter has it."""
+        site = self.site()
+        front = '---\ntitle: "모임 {}"\n---\n\n# 모임 회의록\n'
+        for name, text, days in (
+                ("쪽.md", "\n들어가는 말\n\n## 2026-11-03\n\n정했다.\n", ["", "2026-11-03"]),
+                ("제목.md", "\n## 2026-11-03\n\n정했다.\n", ["2026-11-03"]),
+                ("긴 제목.md", "둘째 줄\n\n## 2026-11-03\n\n정했다.\n", ["2026-11-03"])):
+            title = "회의록 둘째 줄" if name == "긴 제목.md" else "회의록"
+            fixtures.write(site.data / "second-brain/raw/sources" / name, front.format(title) + text)
+            row = next(r for r in get(site, "/api/sources", vault="second-brain")[1]["sources"] if r["name"] == name)
+            answer = get(site, "/api/source", vault="second-brain", name=name)[1]
+            self.assertEqual([row["day"] for row in answer["days"]], days, name)
+            self.assertEqual(answer["lines"], ["정했다."] if days[0] else ["# 모임 회의록", "", "들어가는 말"])
+            self.assertEqual(row["days"], 1)
 
     def test_what_is_no_source(self):
         """A name is a file the walk found, not a path: whatever else it says, from a client or from a page."""
