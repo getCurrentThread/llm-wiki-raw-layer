@@ -755,6 +755,12 @@ class HistoryTest(unittest.TestCase):
         """Leave the mark of a call that was killed."""
         (self.state_dir / "call.json").write_text(json.dumps({"batch": ["c/small/2026-01.md"], "part": part}), "utf-8")
 
+    def test_a_run_counts_what_it_recovered(self):
+        self.go()
+        (self.v.root / "wiki" / "sources" / "c-small-2026-01.md").write_bytes(b"cut")
+        self.killed()
+        self.assertEqual(self.go()[0]["done_without_page"], 0)
+
     def test_recover_follows_the_rules_of_a_finished_call(self):
         w = self.v.root / "wiki"
         own = self.entity("own", ["c/small/2026-01.md"])
