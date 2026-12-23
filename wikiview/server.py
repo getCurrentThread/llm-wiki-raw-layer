@@ -295,12 +295,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
-    """Bound to the port when made (OSError: it is taken); serve_forever() answers."""
+    """Bound to the port when made (OSError: it is taken); serve_forever() reads the vaults and answers meanwhile."""
     allow_reuse_address = False         # on Windows it would share a port another viewer listens on
 
     def __init__(self, data, port):
+        self.site, self.token = Site(data), secrets.token_urlsafe(32)       # first: a refused port calls server_close
         super().__init__(("127.0.0.1", port), Handler)
-        self.site, self.token = Site(data), secrets.token_urlsafe(32)
         self.hosts = [f"{name}:{self.server_port}" for name in ("127.0.0.1", "localhost")]
         self.url = f"http://{self.hosts[0]}/#t={self.token}"
         self.files = {"/static/" + f.relative_to(STATIC).as_posix(): f for f in STATIC.rglob("*") if f.suffix in TYPES}
@@ -310,12 +310,16 @@ class Server(ThreadingHTTPServer):
         self.routes = dict(ROUTES)
         for feature in filter(None, map(_feature, FEATURES)):
             self.routes |= feature.ROUTES
-        threading.Thread(target=self.site.warm, daemon=True).start()
+        self.reader = threading.Thread(target=self.site.warm, daemon=True)
 
     def server_bind(self):
         # HTTPServer's looks up the machine's name in DNS, which can take seconds, for a variable nothing here reads
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address
+
+    def serve_forever(self, poll_interval=0.5):
+        self.reader.start()
+        super().serve_forever(poll_interval)
 
     def server_close(self):
         super().server_close()
