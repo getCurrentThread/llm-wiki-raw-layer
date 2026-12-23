@@ -400,7 +400,7 @@ addEventListener("keydown", event => {
     openSearch();
   }
 });
-addEventListener("hashchange", arrived);
+addEventListener("popstate", arrived);                  // hashchange is silent between two places of one address
 addEventListener("beforeunload", event => dirty && event.preventDefault());
 addEventListener("resize", sizes);
 addEventListener("focus", () => version && refresh().catch(() => {}));  // a server that ended is told by the next click
