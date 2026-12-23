@@ -360,6 +360,11 @@ class Names(unittest.TestCase):
             "abcdefghijklmnopqrstuvwxyz0123456789 2": "abcdefghijklmnopqrstu… 2"}
         self.assertEqual(self.run_node("cut(data, 24)", list(titles)), list(titles.values()))
 
+    def test_cut_leaves_letters_whole(self):
+        """A pictograph has two code units; two of one block part between them."""
+        short = self.run_node("cut(data, 24)", ["a" * 30 + "\U0001f4d5", "a" * 30 + "\U0001f4d6", "b" * 22 + "\U0001f4d5" * 9])
+        self.assertEqual([name[-2:] for name in short], ["…\U0001f4d5", "…\U0001f4d6", "b…"])
+
     def test_cut_names_differ(self):
         """Rooms by month and sessions by date, the date at the end or in the middle: no two names are the same."""
         titles = [f"아주 긴 이름을 가진 단체 대화방의 기록 {year}-{month:02d}" for year in (2025, 2026) for month in range(1, 13)]

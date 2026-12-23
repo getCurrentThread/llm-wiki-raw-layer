@@ -55,13 +55,14 @@ export function cut(texts, n) {
     const [first, ...others] = group.map((i) => texts[i]), room = n - 1 - Math.ceil(n / 3)
     let same = 0
     while (others.every((text) => same < text.length && text[same] === first[same])) same++
+    if (/\p{Cs}$/u.test(first.slice(0, same))) same--        // they part inside a letter of two code units
     const head = first.slice(0, same)
     const from = [head.lastIndexOf(" ") + 1, head.search(/[\p{L}\p{N}]*$/u), same].find((at) => same - at <= room - 2)
     const ends = cut(group.map((i) => texts[i].slice(from)),
       Math.min(room, Math.max(...group.map((i) => texts[i].length - from))))
     group.forEach((i, at) => { short[i] = texts[i].slice(0, n - 1 - ends[at].length).trimEnd() + "…" + ends[at] })
   }
-  return short
+  return short.map((text) => text.replace(/\p{Cs}/gu, ""))   // no half of such a letter
 }
 
 const LINE = 16                 // the height of a name
@@ -125,7 +126,7 @@ class Picture {
       double click, a click beside all pages. */
   constructor(canvas, legend, act) {
     Object.assign(this, { canvas, legend, pen: canvas.getContext("2d"), wide: 0, high: 0, camera: null, at: null,
-      shown: [], hover: null, lit: null, selected: null, colours: new Map(), widths: new Map(),
+      shown: [], hover: null, lit: null, selected: null, place: 0, colours: new Map(), widths: new Map(),
       rest: { names: new Map() }, over: { names: new Map() } })
     let from = null, dragged = false, timer = 0
     const place = (event) => {
@@ -173,7 +174,7 @@ class Picture {
       if (step) this.move({ ...this.camera, x: this.camera.x + step[0], y: this.camera.y + step[1] })
       else if (event.key === "+" || event.key === "=") this.zoom(1.4)
       else if (event.key === "-") this.zoom(1 / 1.4)
-      else if (event.key === "0") this.fit()
+      else if (event.key === "0") this.restore()
       else return
       event.preventDefault()
     })
@@ -243,22 +244,29 @@ class Picture {
     }
     const across = right - left || 1, down = bottom - top || 1, room = this.room(across, down)
     const { offsetLeft, offsetWidth, offsetTop } = this.legend, edge = offsetLeft + offsetWidth + 20
+    if (!this.whole) Object.assign(this, { rest: { names: new Map() }, place: 0 })      // as at first sight
     const at = (k, x, y) => ({ k, x: x - (left + right) / 2 * k, y: y - (top + bottom) / 2 * k })
     const [wide, high] = [this.wide - MARGIN[0], this.high - MARGIN[1]]
     this.camera = at(Math.max(0.05, Math.min(2.2, room.k)), room.x, room.y)
     // Larger than in that room, if some place on the whole canvas has no page under the legend.
     for (let k = Math.min(2.2, wide / across, high / down), found; !found && k > this.camera.k; k *= 0.97) {
-      for (let n = 0; !found && n < 25; n++) {              // from the middle to the right, then higher
+      for (let m = -1; !found && m < 25; m++) {             // from the middle to the right, then higher
+        const n = m < 0 ? this.place : m                    // but first where it was: a panel may be getting wider
         const x = (this.wide + n % 5 / 4 * (wide - across * k)) / 2
         const y = (this.high - Math.floor(n / 5) / 4 * (high - down * k)) / 2, there = at(k, x, y)
         found = !pages.some((i) => there.x + this.at[2 * i] * k < edge &&
           there.y + this.at[2 * i + 1] * k > offsetTop - 20)
-        if (found) this.camera = there
+        if (found) Object.assign(this, { camera: there, place: n })
       }
     }
-    if (!this.whole) this.rest = { names: new Map() }           // the names as at first sight
     this.whole = pages === this.shown
     this.redraw()
+  }
+
+  /** As at first sight: also the names, which else stay where a page that was switched off left them. */
+  restore() {
+    this.whole = false
+    this.fit()
   }
 
   move(camera) {
@@ -381,10 +389,10 @@ class Picture {
     }
     let { names } = this.rest
     const first = [hover, selected].filter((i) => shown.includes(i))
-    if (first.length || bright) {
-      const key = [hover, selected, ...bright ?? []].join()
+    if (bright) {                                               // as whenever a page is hovered or selected
+      const key = [hover, selected, ...bright].join()
       if (this.over.key !== key || this.over.rest !== names) {
-        const lit = bright ? shown.filter((i) => bright.has(i)) : shown
+        const lit = shown.filter((i) => bright.has(i) || first.includes(i))
         this.over = { key, rest: names, names: this.names(lit, first, names, this.over.names, x, y, r) }
       }
       names = this.over.names
@@ -394,7 +402,8 @@ class Picture {
     pen.lineWidth = 3
     pen.strokeStyle = this.css("--ground")
     for (const [i, { text, font, strong, width, left, top }] of names) {
-      const from = i === hover ? Math.max(4, Math.min(wide - 4 - width, x[i] + left)) : x[i] + left
+      const whole = i === hover && x[i] > -r[i] && x[i] < wide + r[i]           // moved into view, if its disc is
+      const from = whole ? Math.max(4, Math.min(wide - 4 - width, x[i] + left)) : x[i] + left
       const line = y[i] + top + LINE / 2
       if (from > wide || from + width < 0 || line < -LINE || line > high + LINE) continue
       pen.font = font
@@ -492,7 +501,7 @@ function mount(root, ctx) {
     h("label", { class: "search-box" }, icon(ICONS.find), finder), offer)
   const field = h("div", { class: "graph-field" }, canvas, note, legend, h("div", { class: "graph-zoom" },
     small("in", "확대", () => picture.zoom(1.4)), small("out", "축소", () => picture.zoom(1 / 1.4)),
-    small("fit", "화면에 맞추기", () => picture.fit())))
+    small("fit", "화면에 맞추기", () => picture.restore())))
   const frame = h("div", { class: "graph" },
     h("header", { class: "graph-head" }, icon(ICONS.graph), h("h2", {}, "지식 그래프"), pages, links, search, tools),
     h("div", { class: "graph-work" }, field, insights))
@@ -502,6 +511,8 @@ function mount(root, ctx) {
     { open: select, go: (i) => ctx.go("wiki", graph.nodes[i].key), clear: () => light(null) })
   const watch = new ResizeObserver(([{ contentRect: box }]) => picture.resize(box.width, box.height))
   watch.observe(field)
+  const grown = new ResizeObserver(() => { if (picture.whole) picture.fit() })          // no page under the legend
+  grown.observe(legend)
   addEventListener("themechange", picture.recolour)
   frame.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !event.isComposing && graph) light(null)
@@ -577,7 +588,7 @@ function mount(root, ctx) {
     choose(0)
   }
 
-  /** The row that Enter takes; its page is lit up as if under the pointer. */
+  /** The row that Enter takes; its page is lit up as if under the pointer, unless it is switched off. */
   function choose(n) {
     hits.children[chosen]?.removeAttribute("aria-selected")
     chosen = n
@@ -585,7 +596,7 @@ function mount(root, ctx) {
     row?.setAttribute("aria-selected", "true")
     row?.scrollIntoView({ block: "nearest" })
     row ? finder.setAttribute("aria-activedescendant", row.id) : finder.removeAttribute("aria-activedescendant")
-    picture.point(offered[n] ?? null)
+    picture.point(picture.shown.includes(offered[n]) ? offered[n] : null)
   }
 
   function close() {
@@ -757,6 +768,7 @@ function mount(root, ctx) {
     state.camera = picture.whole ? null : picture.camera      // the canvas may have another size by then
     worker.terminate()
     watch.disconnect()
+    grown.disconnect()
     removeEventListener("themechange", picture.recolour)
     ctx.setPanel(null)
   }
