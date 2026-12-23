@@ -211,6 +211,8 @@ def lint(project):
 
 
 def main():
+    if sys.stdout and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--project", default=DEFAULT_PROJECT)
     ap.add_argument("--json", action="store_true")

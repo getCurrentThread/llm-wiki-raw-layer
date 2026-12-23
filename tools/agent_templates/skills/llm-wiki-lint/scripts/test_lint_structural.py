@@ -1,5 +1,7 @@
 import json
+import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -118,6 +120,13 @@ class LintStructuralTest(unittest.TestCase):
                          [("concepts/alpha", "info", "2 lines of index.md list it: Concepts, Entities")])
         self.assertEqual([(f["page"], f["severity"], f["suggestedTarget"]) for f in found["index-path"]],
                          [("concepts/beta", "warning", "concepts/beta")])
+
+    def test_json_through_a_pipe(self):
+        """A pipe on Korean Windows takes cp949, which has no \u203a."""
+        write(self.root, "concepts/a.md", "[[gone \u203a page]]")
+        out = subprocess.run([sys.executable, "-s", "-B", L.__file__, "--project", str(self.root), "--json"],
+                             env={**os.environ, "PYTHONIOENCODING": "cp949"}, stdout=subprocess.PIPE, check=True).stdout
+        self.assertTrue(any("\u203a" in f["detail"] for f in json.loads(out)["findings"]))
 
 
 if __name__ == "__main__":
