@@ -940,5 +940,5 @@ foreach ($t in $tasks) {
 Gate: `Get-ScheduledTask -TaskPath '\llm-wiki\' -TaskName hub-sync,morning-brief,schedule-refresh,wiki-ingest` lists four
 tasks, and after its first time each has `LastTaskResult` 0 in `Get-ScheduledTaskInfo` (75 from `wiki-ingest`: another run held
 the lock, or a usage limit). The task `wiki-ingest-dev`, the ingest of dev-brain, is optional and off by the owner's
-choice: do not register it. Without it `project_vaults.py apply` and `mirror` run only by hand (the `llm-wiki-ingest` skill,
-"Project vaults").
+choice: do not register it. Without it `project_vaults.py apply` and `mirror` run only after a dev-brain ingest started by
+hand, or by hand themselves (the `llm-wiki-ingest` skill, "Project vaults").
