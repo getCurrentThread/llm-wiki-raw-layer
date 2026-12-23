@@ -334,6 +334,8 @@ def put_back(vault, p, old, reject_dir):
         dst.write_bytes(p.read_bytes())
     p.parent.mkdir(parents=True, exist_ok=True)
     write(p, old)
+    before = time.time() - 2        # named() must not take it for a page the next call wrote
+    os.utime(p, (before, before))
 
 
 def guard_logs(vault):
@@ -415,10 +417,6 @@ def recover(vault, state_dir):
                                () if killed["part"] else killed["batch"])
     log(state_dir, {"time": datetime.datetime.now().isoformat(timespec="seconds"), "kind": "recover", "restored": logs,
                     "restored_pages": len(pages_back)})
-    before = mark.stat().st_mtime - 2       # a file put back is not one the next call wrote (named)
-    for p, text in old.items():
-        if p.exists() and p.read_bytes() == text:
-            os.utime(p, (before, before))
     mark.unlink()
     return len(logs) + len(pages_back)
 

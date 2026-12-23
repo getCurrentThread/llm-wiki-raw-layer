@@ -761,8 +761,26 @@ class HistoryTest(unittest.TestCase):
         self.killed()
         self.assertEqual(self.go()[0]["done_without_page"], 0)
 
-    def test_a_page_recover_puts_back_is_no_work_of_the_next_call(self):
+    def test_a_page_put_back_is_no_work_of_the_next_call(self):
         """Its source has changed since: when the next call stops on a limit, it still waits for one."""
+        def cuts(vault, batch, *a):
+            calls.append(batch)
+            if len(calls) == 2:
+                return {"rc": 1, "json": {}, "stderr": "usage limit", "timeout": False}
+            page.write_bytes(b"cut")
+            return Fake()(vault, batch, *a)
+        calls, page = [], self.v.root / "wiki" / "sources" / "d-small-2026-01.md"
+        self.v.src("d/small/2026-01.md", "tiny")
+        self.go(limit=2)
+        for name in "cd":
+            self.v.src(f"{name}/small/2026-01.md", "more text")
+        self.go(cuts, limit=2)
+        self.assertEqual(calls, [["c/small/2026-01.md"], ["d/small/2026-01.md"]])
+        self.assertNotEqual(page.read_bytes(), b"cut")
+        self.assertEqual(R.load_state(self.state_dir)["files"]["d/small/2026-01.md"]["status"], "pending")
+
+    def test_a_page_recover_puts_back_is_no_work_of_the_next_call(self):
+        """The same after a call that was killed."""
         self.go()
         self.v.src("c/small/2026-01.md", "more text")
         (self.v.root / "wiki" / "sources" / "c-small-2026-01.md").write_bytes(b"cut")
