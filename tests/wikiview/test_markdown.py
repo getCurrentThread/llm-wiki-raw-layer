@@ -154,6 +154,9 @@ class Parse(unittest.TestCase):
             "| a | b\\|c |\n|:-:|--:|\n| [[x|y]] |\n끝": [
                 {"type": "table", "align": ["center", "right"], "head": [[t("a")], [t("b|c")]],
                  "rows": [[[{"type": "wiki", "target": "x", "heading": "", "text": "y"}], []]]}, p(t("끝"))],
+            "| a | b |\n|-|-|\n| [[x|[공지]]] | 끝 |": [
+                {"type": "table", "align": [None, None], "head": [[t("a")], [t("b")]],
+                 "rows": [[[{"type": "wiki", "target": "x", "heading": "", "text": "[공지"}, t("]")], [t("끝")]]]}],
             "a | b\n글": [p(t("a | b"), {"type": "break"}, t("글"))]}
         for (text, want), got in zip(texts.items(), parse(*texts), strict=True):
             with self.subTest(text):

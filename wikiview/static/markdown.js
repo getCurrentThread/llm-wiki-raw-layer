@@ -11,6 +11,7 @@ const FENCE = /^[ \t]*(`{3,}|~{3,})[ \t]*([^`]*)$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+|$)/;
 const QUOTE = /^ {0,3}> ?/;
 const WIKI = /\[\[([^[\]|#]+)(?:#([^[\]|]*))?(?:\|((?:(?!\[\[)[^\]])*))?\]\]/y;       // lint_structural.LINK
+const CELL = new RegExp(String.raw`(?:\\[^]|${WIKI.source}|[^|])*(?:\||$)`, "g");
 const LABEL = /(?:[^[\]\\]|\\[^]|\[[^[\]]*\])*/.source;
 const PLACE = /<[^<>\n]*>|(?:[^\s()\\]|\\[^\s]|\([^\s()]*\))*/.source;
 const LINK = new RegExp(String.raw`\[(${LABEL})\]\(\s*(?!\s)(${PLACE})(?:\s+"[^"]*")?\s*\)`, "y");
@@ -136,7 +137,7 @@ function list(lines, i, out, depth) {
 /** The cells of a table's line. A | in [[page|name]] parts no cells, so a page that forgot its \ keeps its link. */
 function cells(line) {
   const row = line.trim().replace(/^\|/, "");
-  const out = Array.from(row.matchAll(/(?:\\[^]|\[\[[^[\]]*\]\]|[^|])*(?:\||$)/g), ([cell]) => cell);
+  const out = Array.from(row.matchAll(CELL), ([cell]) => cell);
   if (!out.at(-1).trim()) out.pop();                    // what follows the last |
   return out.map(cell => cell.replace(/\|$/, "").replaceAll("\\|", "|").trim());
 }
@@ -182,6 +183,7 @@ function destination(typed) {
 function inline(s) {
   const out = [], runs = {"*": 0, "_": 0};              // the runs of * and _ in `out` that wait for their end
   const failed = new Set();                             // lengths of ` runs that nothing further on closes
+  const lastWikiEnd = s.lastIndexOf("]]");              // no repeated scan from each [[ to a distant ]]
   const text = t => {
     if (out.at(-1)?.type === "text") out.at(-1).text += t;
     else out.push({type: "text", text: t});
@@ -209,8 +211,7 @@ function inline(s) {
         out.push({type: "code", text: /^ .* $/.test(code) && code.trim() ? code.slice(1, -1) : code});
         i = end;                                        // and the length of the run, below
       }
-    } else if (c === "[" && s[i + 1] === "[" && (failed.has("]]") || s.indexOf("]]", i) < 0)) {
-      failed.add("]]");
+    } else if (c === "[" && s[i + 1] === "[" && i > lastWikiEnd) {
       m = ["[["];
       text(m[0]);
     } else if (c === "[" && (m = match(WIKI, i))) {
