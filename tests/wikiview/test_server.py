@@ -314,6 +314,15 @@ class View(unittest.TestCase):
         self.assertEqual((rc, out, err.count("\n")), (75, "", 1))
         self.assertIn(f"port {port} is taken", err)
 
+    def test_a_port_that_is_none(self):
+        data = str(fixtures.make(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-port-"))))
+        for port in ("65536", "-1"):
+            with self.subTest(port), self.assertRaises(SystemExit) as e, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                cli.main(["view", "--no-open", "--port", port, "--data", data])
+            self.assertEqual(e.exception.code, 2)
+            self.assertIn("--port must be 0 to 65535", err.getvalue())
+
     def test_no_vault(self):
         with tempfile.TemporaryDirectory() as empty, self.assertRaises(SystemExit) as e, \
                 contextlib.redirect_stderr(io.StringIO()) as err:

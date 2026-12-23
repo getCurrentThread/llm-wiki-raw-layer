@@ -101,11 +101,13 @@ def view(argv):
     p.add_argument("--no-open", action="store_true", help="only print the address")
     _data_option(p)
     a = p.parse_args(argv)
+    if not 0 <= a.port <= 65535:
+        p.error("--port must be 0 to 65535")
     if not server.Site(a.data).names():
         p.error("no wiki vault in the data folder")
     try:
         httpd = server.Server(a.data, a.port)
-    except (OSError, OverflowError):
+    except OSError:
         print(f"view: port {a.port} is taken (a viewer that still runs?); give another with --port", file=sys.stderr)
         return s.EXIT_BUSY
     with httpd, contextlib.suppress(KeyboardInterrupt):
