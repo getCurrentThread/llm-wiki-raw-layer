@@ -6,7 +6,6 @@
   --graph-edge: #7f95b2;
   display: flex; flex-direction: column; height: 100%; min-width: 0;
 }
-.graph svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .graph-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 48px; padding: 6px 16px; border-bottom: 1px solid var(--line); }
 .graph-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
 .graph-tools { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
@@ -59,4 +58,3 @@
 .graph-preview { padding: 10px 16px 32px; }
 .graph-preview > header { display: flex; align-items: center; gap: 6px; margin-bottom: 14px; }
 .graph-preview > header strong { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-weight: 400; }
-.graph-preview svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; }

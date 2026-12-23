@@ -1,11 +1,9 @@
 // The graph of a vault (GET /api/graph) on a canvas, with its legend and its insights. A page that is switched off
 // keeps its place; 다시 배치 lays out what is shown. The legend's lists of pages are the way in without a mouse.
-import { h } from "../dom.js"
+import { h, icon, TYPES } from "../dom.js"
 import { parse, toDom } from "../markdown.js"
 import { hash } from "./graph-layout.js"
 
-const TYPES = { overview: "개요", entity: "엔티티", concept: "개념", source: "출처", synthesis: "종합", comparison: "비교",
-  query: "질의", schedule: "일정", worklog: "작업기록", digest: "월간요약", other: "기타" }
 const ICONS = {
   graph: "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4",
   type: "M3 4v7.5l9.5 9.5 8.5-8.5L11.5 3H4a1 1 0 0 0-1 1M7.5 7.5h.01",
@@ -19,6 +17,7 @@ const ICONS = {
   gaps: "M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0M12 9v4M12 17h.01",
   more: "m9 18 6-6-6-6", close: "M18 6 6 18M6 6l12 12",
 }
+const VAULTS = ["second-brain", "dev-brain"]
 const COLOURS = 12              // of the communities, --graph-1 to --graph-12; the next twelve are drawn as rings
 const ALONE = -1                // the legend's one group for all communities of a single page
 const LEGEND = 240              // pixels it takes at the left of the canvas
@@ -26,16 +25,8 @@ const CLASSES = 6               // of edges by weight, each drawn as one path
 const DISMISSED = "wiki.graph.dismissed"        // in localStorage: the ids of the insights this browser hides
 const kept = new Map()          // vault -> its state (see mount), so that Back finds the picture as it was
 
-const icon = (name) => {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
-  svg.setAttribute("viewBox", "0 0 24 24")
-  svg.setAttribute("aria-hidden", "true")
-  svg.append(document.createElementNS(svg.namespaceURI, "path"))
-  svg.firstChild.setAttribute("d", ICONS[name])
-  return svg
-}
 const number = (n) => n.toLocaleString("ko")
-const kind = (node) => TYPES[node.type] ? node.type : "other"
+const kind = (node) => Object.hasOwn(TYPES, node.type) ? node.type : "other"
 const cut = (text, n) => text.length > n ? text.slice(0, n - 1).trimEnd() + "…" : text
 
 /** The canvas: its camera, what is under the pointer, and the drawing. A page is its place in graph.nodes; `at` are the
@@ -188,8 +179,12 @@ class Picture {
 
   redraw() { this.queued ??= requestAnimationFrame(() => this.draw()) }
 
+  /** A colour of the style sheets as the canvas takes it: the text of a variable may be light-dark(...). */
   css(name) {
-    if (!this.colours.has(name)) this.colours.set(name, getComputedStyle(this.canvas).getPropertyValue(name).trim())
+    if (!this.colours.has(name)) {
+      this.canvas.style.color = `var(${name})`
+      this.colours.set(name, getComputedStyle(this.canvas).color)
+    }
     return this.colours.get(name)
   }
 
@@ -288,7 +283,7 @@ function refill(box, ...children) {
 /** What the card of an insight says: [title, reason, advice]. */
 function words({ nodes, communities }, card) {
   const [i, j] = card.pages, many = number(card.pages.length)
-  const title = (page) => nodes[page].title, type = (page) => TYPES[kind(nodes[page])]
+  const title = (page) => nodes[page].title, type = (page) => TYPES[kind(nodes[page])][0]
   return {
     surprising: () => [`${title(i)} ↔ ${title(j)}`, card.reasons.map((reason) => ({
       community: "서로 다른 묶음을 잇습니다.", types: `유형이 다릅니다(${type(i)}, ${type(j)}).`,
@@ -319,9 +314,9 @@ function mount(root, ctx) {
   const legend = h("section", { class: "graph-legend card", "aria-label": "범례" })
   const insights = h("aside", { class: "graph-insights", "aria-label": "인사이트" })
   const button = (name, text, onclick, ...more) =>
-    h("button", { class: "btn", type: "button", onclick }, icon(name), text, ...more)
+    h("button", { class: "btn", type: "button", onclick }, icon(ICONS[name]), text, ...more)
   const small = (name, text, onclick) =>
-    h("button", { class: "icon-btn", type: "button", title: text, "aria-label": text, onclick }, icon(name))
+    h("button", { class: "icon-btn", type: "button", title: text, "aria-label": text, onclick }, icon(ICONS[name]))
   const by = Object.entries({ type: "유형", community: "묶음" }).map(([name, text]) =>
     [name, button(name, text, () => { state.by = name; show() })])
   const lamp = button("insights", "인사이트", () => { state.insights = !state.insights; show() }, found)
@@ -330,17 +325,18 @@ function mount(root, ctx) {
   const field = h("div", { class: "graph-field" }, canvas, note, legend, h("div", { class: "graph-zoom" },
     small("in", "확대", () => picture.zoom(1.4)), small("out", "축소", () => picture.zoom(1 / 1.4)),
     small("fit", "화면에 맞추기", () => picture.fit())))
-  const frame = h("div", { class: "graph" }, h("header", { class: "graph-head" }, icon("graph"), h("h2", {}, "지식 그래프"),
-    pages, links, tools), h("div", { class: "graph-work" }, field, insights))
+  const frame = h("div", { class: "graph" },
+    h("header", { class: "graph-head" }, icon(ICONS.graph), h("h2", {}, "지식 그래프"), pages, links, tools),
+    h("div", { class: "graph-work" }, field, insights))
   root.append(frame)
 
   const picture = new Picture(canvas,
     { open: select, go: (i) => ctx.go("wiki", graph.nodes[i].key), clear: () => light(null) })
   const watch = new ResizeObserver(([{ contentRect: box }]) => picture.resize(box.width, box.height))
   watch.observe(field)
-  const colours = new MutationObserver(picture.recolour), dark = matchMedia("(prefers-color-scheme: dark)")
-  colours.observe(document.documentElement, { attributes: true })      // the shell's button sets the theme there
-  dark.addEventListener("change", picture.recolour)
+  const theme = new MutationObserver(picture.recolour), system = matchMedia("(prefers-color-scheme: dark)")
+  theme.observe(document.documentElement, { attributeFilter: ["data-theme"] })
+  system.addEventListener("change", picture.recolour)
   frame.addEventListener("keydown", (event) => { if (event.key === "Escape" && graph) light(null) })
 
   // ---- what is shown
@@ -417,14 +413,14 @@ function mount(root, ctx) {
       const key = group(node)
       if (switched(node)) members.has(key) ? members.get(key).push(i) : members.set(key, [i])
     })
-    const names = state.by === "type" ? Object.entries(TYPES).filter(([type]) => type !== "query")
+    const names = state.by === "type" ? Object.entries(TYPES).map(([type, [name]]) => [type, name])
       : [...communities.map((c) => [c.id, c.label]), [ALONE, "이어지지 않은 페이지"]]
     const all = (test) => nodes.flatMap((node, i) => test(node) ? [i] : [])
     const switches = [["query", "질의", all((node) => node.type === "query"), state.by === "type" && "--type-query"],
       ["hub", "허브", all((node) => node.hub)]]
     refill(legend, h("h3", {}, state.by === "type" ? "유형" : "묶음"),
-      h("ul", {}, ...names.filter(([key]) => members.has(key)).map(([key, name]) => row(key, name, members.get(key),
-        !off.has(key), () => off.delete(key) || off.add(key), colour(key), ring(key)))),
+      h("ul", {}, ...names.filter(([key]) => key !== "query" && members.has(key)).map(([key, name]) =>
+        row(key, name, members.get(key), !off.has(key), () => off.delete(key) || off.add(key), colour(key), ring(key)))),
       h("ul", { class: "graph-switches" }, ...switches.filter(([, , list]) => list.length).map(
         ([key, name, list, paint]) => row(key, name, list, state[key], () => { state[key] = !state[key] }, paint))))
   }
@@ -439,7 +435,7 @@ function mount(root, ctx) {
       h("span", { class: "graph-count" }, number(list.length))),
       h("button", { type: "button", class: "graph-more", "aria-expanded": String(open), "aria-label": `${name} 페이지 목록`,
         "data-row": `list ${key}`,
-        onclick: () => { state.open.delete(key) || state.open.add(key); drawLegend() } }, icon("more"))),
+        onclick: () => { state.open.delete(key) || state.open.add(key); drawLegend() } }, icon(ICONS.more))),
     open ? h("ul", { class: "graph-pages" }, ...titled(list)) : "")
   }
 
@@ -466,7 +462,7 @@ function mount(root, ctx) {
     if (!state.insights) return
     const part = (name, text) => {
       const list = left.filter((one) => graph.insights[name].includes(one))
-      return list.length ? [h("h3", { class: `graph-${name}` }, icon(name), text), ...list.map((one) => {
+      return list.length ? [h("h3", { class: `graph-${name}` }, icon(ICONS[name]), text), ...list.map((one) => {
         const [title, reason, advice] = words(graph, one)
         return h("article", { class: "card" },
           h("button", { type: "button", "data-row": `card ${id(one)}`, "aria-pressed": String(one === card),
@@ -485,14 +481,16 @@ function mount(root, ctx) {
   // ---- the panel
 
   function preview(page) {
-    const openPage = (key, heading, vault = ctx.vault) => {
+    const openPage = (key, ...where) => {               // where: a heading, and the name of another vault
+      const vault = where.find((name) => VAULTS.includes(name)) ?? ctx.vault
       const i = vault === ctx.vault ? graph.nodes.findIndex((node) => node.key === key) : -1
       i < 0 ? ctx.go("wiki", key, vault) : select(i)
     }
-    return h("article", { class: "graph-preview" }, h("header", {}, h("strong", {}, page.title),
-      h("button", { class: "btn", type: "button", onclick: () => ctx.go("wiki", page.key) }, "페이지로 이동"),
-      small("close", "닫기", () => { ctx.setPanel(null); picture.selected = null; show() })),
-    h("div", { class: "prose" }, toDom(parse(page.text), { targets: page.targets, days: {}, openPage })))
+    return h("article", { class: "graph-preview", "aria-label": page.title },
+      h("header", {}, h("strong", {}, page.title),
+        h("button", { class: "btn", type: "button", onclick: () => ctx.go("wiki", page.key) }, "페이지로 이동"),
+        small("close", "닫기", () => { ctx.setPanel(null); picture.selected = null; show() })),
+      h("div", { class: "prose" }, toDom(parse(page.text), { targets: page.targets, days: {}, openPage })))
   }
 
   ctx.api.get("/api/graph", { vault: ctx.vault }).then((answer) => {
@@ -514,8 +512,8 @@ function mount(root, ctx) {
     state.camera = picture.camera
     worker.terminate()
     watch.disconnect()
-    colours.disconnect()
-    dark.removeEventListener("change", picture.recolour)
+    theme.disconnect()
+    system.removeEventListener("change", picture.recolour)
     ctx.setPanel(null)
   }
 }
