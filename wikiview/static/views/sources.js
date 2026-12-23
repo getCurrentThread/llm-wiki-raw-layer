@@ -15,7 +15,7 @@ function mount(root, ctx) {
   const here = {gone: false, control: pressed}, pane = h("section", {class: "src-pane", "aria-label": "출처의 글"});
   pressed = "";
   if (tree?.vault !== ctx.vault) tree = makeTree(ctx.vault);
-  root.append(h("div", {class: "src"}, tree.node, pane));
+  root.append(h("div", {class: "src"}, h("div", {class: "src-columns"}, tree.node, pane)));
   tree.show(ctx, name, here.control === "file");
   if (name) open(pane, ctx, name, day, here);
   else pane.append(h("p", {class: "empty"}, "왼쪽에서 출처를 고르면 날짜별로 글을 보여 줍니다."));
