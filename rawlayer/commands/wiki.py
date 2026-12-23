@@ -46,7 +46,7 @@ def _arguments(argv):
     p = s.parser("manage.py search wiki", description=__doc__.partition("\n\n")[2])
     p.add_argument("query", metavar="QUERY", help='words AND-ed, "exact phrase", a OR b, -exclude, prefix*')
     p.add_argument("--vault", choices=[*vault.STATES, "all"], default="all")
-    p.add_argument("--type", help="only pages of this type: " + ", ".join([*vault.TYPES.values(), "overview"]))
+    p.add_argument("--type", choices=[*vault.TYPES.values(), "overview", "other"], help="only pages of this type")
     p.add_argument("--limit", type=int, default=20, help="rows (default 20)")
     p.add_argument("--literal", action="store_true",
                    help="match the terms as typed: no Korean particle or ending stripping, no relaxing")

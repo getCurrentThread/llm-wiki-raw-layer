@@ -139,7 +139,7 @@ class Command(unittest.TestCase):
 
     def test_refusals(self):
         for argv, why in ((["-회의록 규칙"], "cannot start with an excluded"), ([], "required: QUERY"),
-                          (["a", "--limit", "0"], "--limit"),
+                          (["a", "--limit", "0"], "--limit"), (["a", "--type", "concepts"], "invalid choice"),
                           (["회의록", "--data", str(self.data / "jobs")], "no vault 'second-brain'"),
                           (["a", "--vault", "other"], "invalid choice")):
             with self.subTest(argv):

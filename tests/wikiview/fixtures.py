@@ -2,8 +2,8 @@
 """A toy data folder: two invented vaults with their raw sources and ingest state, no word of a real page. For a trial
 by hand: python -s -B -m tests.wikiview.fixtures <folder>, then manage.py view --data <folder>.
 
-What is where: broken, path, alias, heading and self links in concepts/발표-준비; Markdown constructs in
-concepts/회의록-작성-규칙 and comparisons/노트앱-비교 (a table); a hostile page, concepts/위험한-글; a CRLF file, broken
+What is where: broken, path, alias and self links in concepts/발표-준비; a heading link and Markdown constructs in
+concepts/회의록-작성-규칙, a table in comparisons/노트앱-비교; a hostile page, concepts/위험한-글; a CRLF file, broken
 frontmatter and 300 paragraphs in concepts/ too; a page without frontmatter in notes/; stubs with both kinds of
 obsidian:// link in dev-brain's entities/; NOTICE has day headings, GUIDE none, CHAT a day over 2,000 lines, and
 SESSION, which second-brain's sources/도구-대화 cites, is in dev-brain only. state.json is what the ingest runner makes

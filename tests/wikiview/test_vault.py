@@ -2,6 +2,7 @@
 """The model of a vault: on generated vaults its links are those lint_structural.lint sees and a reload equals a fresh
 load; on the toy vaults, what a page's fields hold. The toy folder itself: refused over a real one, and the ingest
 runner agrees with its state.json."""
+import hashlib
 import os
 import random
 import re
@@ -142,7 +143,9 @@ class Toy(unittest.TestCase):
         """CRLF, broken and missing frontmatter, a title with escapes, a name in capitals, a skipped folder."""
         pages = self.second.pages
         crlf = pages["concepts/창문-줄바꿈"]
-        self.assertTrue(b"\r\n" in crlf.path.read_bytes() and "\r" not in crlf.text)
+        data = crlf.path.read_bytes()
+        self.assertTrue(b"\r\n" in data and "\r" not in crlf.text)
+        self.assertEqual(crlf.sha256, hashlib.sha256(data).hexdigest())
         self.assertEqual((crlf.title, crlf.links), ("창문 줄바꿈", ("concepts/간격-반복", "entities/모임방")))
         self.assertEqual(pages["concepts/깨진-머리말"].updated, "2026-11-19")
         self.assertEqual(pages["concepts/간격-반복"].title, 'Spaced repetition: 간격 "반복"')
