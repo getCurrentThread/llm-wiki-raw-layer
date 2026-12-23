@@ -98,6 +98,11 @@ def test(app, argv):
     return test.main(argv)
 
 
+def view(app, argv):
+    from .commands import wiki  # noqa: PLC0415
+    return wiki.view(argv)
+
+
 COMMANDS = {
     "capture": Command(capture, "the capture+index pipeline: the scheduled task's body and a manual run (logged in "
                        "task.log)", "[--origins a,b] [--rebuild-index] [--config CFG]", "required", True),
@@ -124,6 +129,8 @@ COMMANDS = {
                      "[--restart-client]", "required"),
     "test": Command(test, "run the core's tests and each app's in parallel, a process per app and per core test file (an "
                     "app's tests select that app)", "[core|<app> ...] [-k PATTERN] [-v] [-f]"),
+    "view": Command(view, "read and edit the wiki vaults in the browser, served on 127.0.0.1 only, until Ctrl+C",
+                    "[--port N] [--no-open] [--data DIR]"),
 }
 
 
