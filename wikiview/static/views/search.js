@@ -26,7 +26,7 @@ function mount(root, ctx) {
   function draw(found, title) {
     rows = found.map((row, i) => h("div", {class: "result", role: "option", id: `result-${i}`, onclick: () => open(i)},
       h("div", {class: "result-top"}, typeIcon(row.type), h("strong", null, title(row.title)), h("time", null, row.updated)),
-      row.snippet && h("p", null, marked(row.snippet.replace(/\[\[|\]\]|\*\*|(?<!\S)#{1,6} /g, ""))), h("small", null, `${typeName(row.type)} · ${row.path}`)));
+      row.snippet && h("p", null, marked(bare(row.snippet))), h("small", null, `${typeName(row.type)} · ${row.path}`)));
     rows.forEach((row, i) => row.dataset.key = found[i].key);
     list.replaceChildren(...rows);
     choose(rows.length ? 0 : -1);
@@ -89,6 +89,9 @@ function mount(root, ctx) {
     clearTimeout(timer);
   };
 }
+
+/** The text without the marks a reader need not see: [[ ]] and the page in [[page|name]], **, ` and #. */
+const bare = text => text.replace(/\[\[(?:[^\]|]*\|)?|\]\]|\*\*|`|(?<!\S)#{1,6} /g, "");
 
 const marked = snippet => snippet.split(START).flatMap((part, i) => {
   if (!i) return part;

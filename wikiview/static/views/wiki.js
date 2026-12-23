@@ -30,7 +30,7 @@ function mount(root, ctx) {
       targets: page.targets, days: page.days, openPage: open, openDay: (day, from) => openDay(ctx, page.days[day], day, from),
       missing: create}));
     const actions = h("div", {class: "actions"});
-    const article = h("article", {class: "page"},
+    const article = h("article", {class: "sheet"},
       h("header", null, h("h1", null, page.title), actions,
         h("div", {class: "facts"}, h("span", {class: "chip"}, typeIcon(page.type, 13), typeName(page.type)),
           page.updated && h("span", null, `${page.updated} 수정`), page.tags.map(tag => h("span", {class: "tag"}, `#${tag}`)))),

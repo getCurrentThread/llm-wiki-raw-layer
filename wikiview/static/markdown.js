@@ -102,8 +102,10 @@ function dedent(line, columns) {
 function list(lines, i, out, depth) {
   const [, , first] = ITEM.exec(lines[i]), base = width(lines[i]), ordered = !/[-*+]/.test(first);
   const node = {type: "list", ordered, start: ordered ? parseInt(first) : 1, loose: false, items: []};
+  let gap = false;                                      // an empty line before the item
   for (let m; i < lines.length && (m = ITEM.exec(lines[i])) && width(lines[i]) < base + 2
               && ordered !== /[-*+]/.test(m[2]) && !isRule(lines[i]);) {
+    node.loose ||= gap;
     const inner = width(lines[i]) + m[2].length + 1;
     const own = [lines[i].slice(m[0].length)];
     for (i++; i < lines.length;) {
@@ -114,7 +116,7 @@ function list(lines, i, out, depth) {
         while (i < next) own.push(lines[i++]);
         own.push(dedent(lines[i++], inner));
       } else if (next > i || next === lines.length) {
-        if (next < lines.length && ITEM.test(lines[next])) node.loose = true;
+        gap = true;
         i = next;
         break;
       } else if (ITEM.test(lines[i]) || !own.at(-1).trim() || interrupts(lines, i)) break;
