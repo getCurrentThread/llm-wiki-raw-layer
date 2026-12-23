@@ -76,9 +76,10 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [
     gets its old text back, and the sources it names count as not done; an `index.md` or `log.md` that lost a line
     too, and then no source of the call is done. A page made only from the sources the call ingests again may be
     written anew: a new title, and down to half its body.
-  - A call that was killed with its run (the time limit, a reboot) is checked by the same rules when the next run starts,
-    against the last commit; `run.log` gets a `"kind": "recover"` line with the counts. A page someone cut or retitled
-    after the kill is put back too (its text is in `rejected\`).
+  - A call that has no commit after it (killed with its run by the time limit or a reboot, or the commit failed) is
+    checked by the same rules when the next run starts, against the last commit; `run.log` gets a `"kind": "recover"`
+    line with the counts. An edit someone made since is put back too when it breaks a rule: a page cut or retitled, or
+    a changed line in `index.md` or `log.md`, and then the whole file, new lines included (its text is in `rejected\`).
 - Task Scheduler (pythonw, hidden, 5 h time limit; neither runs `collect`):
   - `\llm-wiki\wiki-ingest`: second-brain, daily 03:00, `--limit 150`. 150 calls (about $50 of usage) leave room in
     the 5-hour usage window for the 06:57 morning brief.
