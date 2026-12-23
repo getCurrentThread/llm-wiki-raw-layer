@@ -105,7 +105,8 @@ class Communities(unittest.TestCase):
             for c in range(len(sizes)):
                 left = {i for i in range(n) if found[i] == c}
                 reached = {min(left)}
-                while more := {k for i, j, _ in edges for k in (i, j) if {i, j} <= left and {i, j} & reached} - reached:
+                while more := {k for i, j, _ in edges for k in (i, j)
+                               if {i, j} <= left and {i, j} & reached} - reached:
                     reached |= more
                 self.assertEqual(reached, left, seed)
 

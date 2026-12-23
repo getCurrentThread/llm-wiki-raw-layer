@@ -321,7 +321,7 @@ function mount(root, ctx) {
     [name, button(name, text, () => { state.by = name; show() })])
   const lamp = button("insights", "인사이트", () => { state.insights = !state.insights; show() }, found)
   const again = button("layout", "다시 배치", () => arrange())
-  const tools = h("div", { class: "graph-tools" }, ...by.map(([, tool]) => tool), lamp, again)
+  const tools = h("div", { class: "graph-tools", inert: true }, ...by.map(([, tool]) => tool), lamp, again)
   const field = h("div", { class: "graph-field" }, canvas, note, legend, h("div", { class: "graph-zoom" },
     small("in", "확대", () => picture.zoom(1.4)), small("out", "축소", () => picture.zoom(1 / 1.4)),
     small("fit", "화면에 맞추기", () => picture.fit())))
@@ -420,7 +420,8 @@ function mount(root, ctx) {
       ["hub", "허브", all((node) => node.hub)]]
     refill(legend, h("h3", {}, state.by === "type" ? "유형" : "묶음"),
       h("ul", {}, ...names.filter(([key]) => key !== "query" && members.has(key)).map(([key, name]) =>
-        row(key, name, members.get(key), !off.has(key), () => off.delete(key) || off.add(key), colour(key), ring(key)))),
+        row(key, name, members.get(key), !off.has(key), () => off.delete(key) || off.add(key),
+          colour(key), ring(key)))),
       h("ul", { class: "graph-switches" }, ...switches.filter(([, , list]) => list.length).map(
         ([key, name, list, paint]) => row(key, name, list, state[key], () => { state[key] = !state[key] }, paint))))
   }
@@ -472,7 +473,7 @@ function mount(root, ctx) {
       })] : []
     }
     refill(insights, ...part("surprising", "뜻밖의 연결"), ...part("gaps", "지식의 빈틈"),
-      left.length ? "" : h("p", { class: "graph-none" }, "새로 볼 인사이트가 없습니다"),
+      left.length ? "" : h("p", {}, "새로 볼 인사이트가 없습니다"),
       left.length === all.length ? "" : h("button", { class: "btn", type: "button",
         onclick: () => { all.forEach((one) => dismissed.delete(id(one))); keep() } },
       `숨긴 카드 ${number(all.length - left.length)}개 다시 보기`))
@@ -496,12 +497,14 @@ function mount(root, ctx) {
   ctx.api.get("/api/graph", { vault: ctx.vault }).then((answer) => {
     if (gone) return
     graph = answer
+    tools.inert = false
     order = graph.nodes.map((_, i) => i).sort((i, j) => graph.nodes[j].degree - graph.nodes[i].degree)
     picture.set(graph)
     const nodes = JSON.stringify(graph.nodes)
     if (state.nodes !== nodes) {                // the vault has changed: other places, other numbers of communities
       Object.assign(state, { nodes, at: null, camera: null })
       state.off.community.clear()
+      state.open.clear()
     }
     show()
     state.at ? place(state.camera) : arrange()

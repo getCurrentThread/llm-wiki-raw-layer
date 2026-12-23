@@ -41,10 +41,9 @@
 .graph-legend .graph-switches { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 .graph-switches [role="switch"]::after { content: ""; box-sizing: border-box; width: 24px; height: 14px; flex: none; border: 2px solid var(--muted); border-radius: 7px; background: radial-gradient(circle at 5px 50%, var(--bg) 4px, transparent 4.5px) var(--muted); }
 .graph-switches [aria-checked="true"]::after { border-color: var(--accent); background: radial-gradient(circle at 15px 50%, var(--bg) 4px, transparent 4.5px) var(--accent); }
-.graph-switches .graph-name { text-decoration: none !important; }
+.graph-switches .graph-name { text-decoration: none; }
 
 .graph-insights { width: 300px; flex: none; overflow: auto; padding: 12px; border-left: 1px solid var(--line); background: var(--bg); }
-.graph-insights[hidden] { display: none; }
 .graph-insights h3 { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; font-size: 13px; font-weight: 600; }
 .graph-surprising svg { color: var(--type-entity); }
 .graph-gaps svg { color: var(--type-source); }
