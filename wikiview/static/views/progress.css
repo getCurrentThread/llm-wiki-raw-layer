@@ -1,5 +1,5 @@
-.progress { --good: #0aac23; --bad: #dc3c3d; --cost: #f47230; max-width: 980px; margin: 0 auto; padding: 24px 32px 60px; }
-:root[data-theme="dark"] .progress { --cost: #e76624; }
+.progress { --good: #0aac23; --bad: #dc3c3d; --part: #257de0; --cost: #f47230; max-width: 980px; margin: 0 auto; padding: 24px 32px 60px; }
+:root[data-theme="dark"] .progress { --part: #338ced; --cost: #e76624; }
 .progress .now { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; color: var(--muted); font-size: 13px; }
 .progress section { margin-top: 24px; }
 .progress h2 { margin: 0 0 10px; font-size: 16px; }
@@ -10,7 +10,7 @@
 .progress .key { width: 9px; height: 9px; border-radius: 3px; background: var(--ink); }
 .progress :is(.done, .oversize, .pending, .failed) { fill: var(--ink); }
 .progress .done { --ink: var(--good); }
-.progress .oversize { --ink: var(--accent); }
+.progress .oversize { --ink: var(--part); }
 .progress .pending { --ink: color-mix(in srgb, var(--muted) 45%, var(--bg)); }
 .progress .failed { --ink: var(--bad); }
 .whole { display: block; width: 100%; height: 8px; margin: 14px 0 10px; border-radius: 4px; }
@@ -24,11 +24,11 @@
 .charts g:hover .hit { fill: var(--soft); }
 .charts .grid, .charts .axis { fill: none; stroke: var(--line); }
 .charts .axis { stroke: color-mix(in srgb, var(--muted) 60%, var(--bg)); }
-.charts .calls { fill: var(--accent); }
+.charts .calls { fill: var(--part); }
 .charts .cost { fill: var(--cost); }
 .runs { width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
 .runs caption { padding: 0 0 6px; color: var(--muted); text-align: left; }
 .runs :is(th, td) { white-space: nowrap; }
 .runs :is(th, td):nth-child(n + 3) { text-align: right; }
-.runs td:nth-child(2) { width: 100%; white-space: normal; }
+.runs td:nth-child(2) { width: 100%; min-width: 200px; white-space: normal; }
 .runs .idle { color: var(--muted); }

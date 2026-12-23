@@ -37,8 +37,8 @@ function mount(root, ctx) {
 function screen({held, ingest, digest}) {
   const last = ingest.runs.at(-1)?.last ?? digest?.runs.at(-1)?.last;
   return h("div", {class: "progress"},
-    h("p", {class: "now", role: "status"}, h("span", {class: held ? "chip busy" : "chip"}, held ? "실행 중" : "실행 중이 아님"),
-      held && (last ? `마지막 호출 ${clock(last.time)}, ${OUTCOMES[last.outcome]}, ${length(last.seconds)}, ${dollars(last.cost_usd ?? 0)}`
+    h("p", {class: "now"}, h("span", {class: held ? "chip busy" : "chip"}, held ? "실행 중" : "실행 중이 아님"),
+      held && (last ? `마지막 호출 ${clock(last.time)}, ${OUTCOMES[last.outcome]}, ${length(last.seconds)}, ${dollars(last.cost_usd ?? 0)}.`
         : "아직 끝난 호출이 없습니다."), held && " 10초마다 다시 읽습니다."),
     part("소스 정리", "소스", ingest), digest && part("월간 요약", "요약", digest));
 }

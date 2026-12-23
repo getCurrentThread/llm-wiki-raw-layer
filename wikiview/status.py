@@ -113,8 +113,8 @@ def _run(end, calls, last=None):
     there was none; `done` counts finished sources (or digests), `restored` the files put back after a damaging call."""
     records = [*calls, last] if last else calls
     raised = RAISED.findall((last or {}).get("traceback", ""))
-    return {"time": (calls or records)[-1]["time"], "end": end, "error": raised[-1] if raised else "", "calls": len(calls),
-            "outcomes": collections.Counter(c["outcome"] for c in calls),
+    return {"time": (calls or records)[-1]["time"], "end": end, "error": raised[-1] if raised else "",
+            "calls": len(calls), "outcomes": collections.Counter(c["outcome"] for c in calls),
             "done": sum(c.get("file_done", c["done"]) for c in calls),      # a part ends its file or not
             "parts": sum(c.get("part_done", c["done"] if c["kind"] == "part" else 0) for c in calls),
             "cost_usd": round(sum(c["cost_usd"] or 0 for c in calls), 4), "seconds": sum(c["seconds"] for c in calls),
