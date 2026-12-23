@@ -450,6 +450,17 @@ class BatchTest(unittest.TestCase):
                 self.assertNotIn("가나", json.dumps(rec, ensure_ascii=False))         # a count, no page name
         self.assertEqual(self.kept()[1], len(cases))
 
+    def test_a_page_another_program_reads_is_put_back_too(self):
+        """Windows does not replace a file that is open: a short read is waited for, a long one written under."""
+        for closes in (True, False):
+            p, = self.pages("entities/가나.md")
+            with self.subTest(closes=closes), open(p, "rb") as reader, \
+                    mock.patch.object(R.time, "sleep", side_effect=lambda s: closes and reader.close()) as sleep:
+                rec = self.go(self.fake(write=self.batch, change={p: b"cut"}))
+                self.assertEqual((rec["restored_pages"], p.read_bytes()), (1, self.OLD.encode()))
+                self.assertEqual(sleep.call_count == 1, closes)
+                self.assertEqual(list(p.parent.iterdir()), [p])                       # no .tmp file in the wiki
+
     def test_a_page_made_only_from_the_batch_may_be_written_anew(self):
         p, = self.pages("entities/가나.md")
         for lines, title, keep in ((60, "다른 제목", True), (40, "가나: 다", False)):
