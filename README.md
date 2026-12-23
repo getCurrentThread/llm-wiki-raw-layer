@@ -61,6 +61,16 @@ python -s -B manage.py search kakaotalk --in "방 이름" --sort newest --format
 python -s -B manage.py search --help
 ```
 
+## 위키 보기
+
+```powershell
+python -s -B manage.py view
+```
+
+데이터 폴더에 있는 위키(`second-brain`, `dev-brain`)를 브라우저에서 읽고, 검색하고, 고칩니다. 페이지 사이의 연결은 그래프로, 위키
+정리의 진행 상황은 표로 보여 줍니다. 이 PC에서만 열리며 Ctrl+C로 끝냅니다. 출력되는 주소에는 키가 들어 있으니 공유하지 마세요.
+위키 폴더가 아직 없으면 실행되지 않습니다.
+
 ## Mattermost 쓰기
 
 보낼 글을 UTF-8 파일로 저장하고, `--dry-run`으로 확인한 다음 보냅니다. 채널 id는
@@ -93,10 +103,11 @@ python -s -B -m kakaotalk.admin send --template <TPL> --room "방 이름" --mess
 
 | 위치 | 내용 |
 |---|---|
-| `manage.py` | 모든 명령의 시작점: `setup`, `capture`, `search`, `check`, `schedule`, `collect`, `test` |
+| `manage.py` | 모든 명령의 시작점: `setup`, `capture`, `search`, `check`, `schedule`, `collect`, `images`, `view`, `test` |
 | `rawlayer/` | 앱 공통 코어: 원장, 색인, 검색 |
 | `appkit/` | 앱들이 함께 쓰는 보조 코드 |
 | `mattermost/`, `kakaotalk/` 등 | 앱별 수집(`origins.py`), 검색(`search.py`), 전송(`admin.py`) |
+| `wikiview/` | 위키를 브라우저에서 읽고 고치는 뷰어(`manage.py view`) |
 | `tools/` | 점검 도구 `bootstrap.py`와 Claude Code 스킬 템플릿 |
 | `llm.md` | AI 에이전트에게 설치를 맡길 때 읽히는 운영 안내서(영문) |
 
