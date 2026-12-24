@@ -32,6 +32,7 @@ from rawlayer import cli, registry, schedule
 from rawlayer.capture import fsio, paths
 from rawlayer.capture.config import ConfigError
 from rawlayer.capture.publicout import fault
+from rawlayer.commands.setup import placeholders
 from rawlayer.core import search as core
 from tools import bootstrap
 
@@ -236,26 +237,25 @@ def secret_file(job):
 
 def save_password(job):
     file = secret_file(job)
-    new = "".join(job.ask["password"].split()).encode("ascii")
-    if job.replace:
-        fsio.atomic_write(file, new)
-    else:
-        with open(file, "xb") as fh:
-            fh.write(new)
+    fsio.atomic_write(file, "".join(job.ask["password"].split()).encode("ascii"))
     set_config(job, {"gm_imap_user": job.ask["address"]})
 
 
 def set_config(job, values):
     """Values that nobody else should read, a room or an address: they go in by stdin."""
     job.keep(held(job.app))
-    job.done(BOOT, "config", "set", job.app, "-", given=json.dumps(values))
+    job.done(BOOT, "config", "set", job.app, "-", given=json.dumps(values), ok=(0, 3))      # 3: more is to fill in
 
 
 def log_in(job):
-    """The server keeps no password here, only the session it gives for one."""
+    """The server keeps no password here, only the session it gives for one. Every channel is read, unless the owner
+    named some to skip (llm.md 6.4)."""
     secret_file(job)
-    if server := job.ask["server"].rstrip("/"):
-        set_config(job, {"mm_url": server})
+    values = {"mm_url": server} if (server := job.ask["server"].rstrip("/")) else {}
+    if "mm_exclude_patterns" in placeholders(setup.config(job.app)):
+        values["mm_exclude_patterns"] = []
+    if values:
+        set_config(job, values)
     said_by_fetch(job, job.app, "--login", given="\n".join(
         [job.ask["login"], job.ask["password"], "".join(job.ask["code"].split()), ""]))
 
@@ -619,10 +619,14 @@ def recount(job):
 
 
 def send(job):
-    """The settings are kept after it: that they are there is what says that the app was sent."""
+    """The settings are kept after it: that they are there is what says that the app was sent. Those of an earlier one
+    stay, unless the owner replaces them (setup._may_send)."""
     collect(job)
+    before = setup.config(job.app).get(wiki_key(job.app, "project"))
+    if before and not job.replace:
+        return
     values = {"include": [f"={room}" for room in job.ask["rooms"] or []], "since": job.ask["since"] or ""}
-    if not setup.config(job.app).get(wiki_key(job.app, "project")):
+    if not before:
         values["project"] = str(data() / APPS[job.app].vault)
     set_config(job, {wiki_key(job.app, name): value for name, value in values.items()})
 

@@ -16,7 +16,7 @@ from unittest import mock
 from config.apps import APPS
 from rawlayer import conf, registry, schedule
 from rawlayer.capture import paths
-from rawlayer.commands.setup import config_for
+from rawlayer.commands.setup import config_for, placeholders
 from rawlayer.registry import Option, boolean, text
 from tools import bootstrap as B
 
@@ -287,7 +287,7 @@ class Home(unittest.TestCase):
     def made(self, app):
         """The config `setup` writes in this home."""
         paths.data_root(app).mkdir(parents=True, exist_ok=True)
-        cfg = config_for(app, {})
+        cfg = config_for(app, json.loads((B.PROJECT / app / "config.example.json").read_text(encoding="utf-8")))
         APPS[app].setup_defaults(cfg, lambda msg: None)
         return cfg
 
@@ -316,7 +316,7 @@ class Moved(Home):
                 self.assertTrue(self.probe(app)["config"]["moved"])
                 self.assertEqual(B.next_step(app, self.probe(app), {"state": "not_configured"})[0], "5.3")
                 rc, out, err = self.command("config", "moved", app)
-                self.assertEqual((rc, err, self.config(app)), (0, "", here))
+                self.assertEqual((rc, err, self.config(app)), (3 if placeholders(here) else 0, "", here))
                 self.assertNotRegex(out, "(?i)some ?one|Users")             # no path, the old user name least of all
                 self.assertEqual((paths.data_root(app) / "config.json.prev").read_bytes(), before)
                 self.assertFalse(self.probe(app)["config"]["moved"])

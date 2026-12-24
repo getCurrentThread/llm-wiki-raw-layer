@@ -467,9 +467,10 @@ def need(app, entry):
     at, held = place(app, entry), entry.get("config") or {}
     if at == PATH.index("key"):
         return "library" if entry.get("library") is False else "key"
-    if at != PATH.index("yours") or entry["next"]["step"] == "5.3":
+    if at != PATH.index("yours"):
         return ""
-    return next(what for option, what in APPS[app].needs if option not in held.get("values_set", ()))
+    option, what = next((o, w) for o, w in APPS[app].needs if o not in held.get("values_set", ()))
+    return what if option or entry["next"]["step"] != "5.3" else ""
 
 
 def _other_task(facts, app):
@@ -650,7 +651,8 @@ def _engine(site, ask):
 def _new_secret(_site, ask):
     """Before a job that writes the app's credential: the one that is there is replaced only when asked for."""
     app = ask.get("app") or ask["do"]
-    if app == "mattermost" and not (ask["server"] or config(app).get("mm_url")):
+    if app == "mattermost" and not ask["server"] and bootstrap.path_state(config(app).get("mm_url")) in (
+            "unset", "placeholder"):
         return 400, {"error": "request"}
     return _refuse(HELD[app], "replace") if has_secret(app) and not ask.get("replace") else None
 
@@ -666,13 +668,22 @@ def _same_skills(_site, ask):
     return None
 
 
-def _known_rooms(_site, ask):
-    """A room must be one of those that are listed now. The private talks of kakaotalk go one by one, never all."""
-    if ask["rooms"] is None:
-        return (400, {"error": "request"}) if ask["app"] == "kakaotalk" else None
-    if (listed := _rooms(ask["app"])) is None:
+def _may_send(_site, ask):
+    """A room must be one of those that are listed now. The private talks of kakaotalk go one by one, never all. What an
+    earlier `send` kept of the rooms and the month is replaced only when asked for."""
+    app, rooms, held, prefix = ask["app"], ask["rooms"], config(ask["app"]), row(ask["app"]).wiki[0]
+    listed = [] if rooms is None else _rooms(app)
+    if listed is None:
         return _refuse(UNREAD)
-    return None if set(ask["rooms"]) <= set(listed) else (400, {"error": "request"})
+    wrong = app == "kakaotalk" if rooms is None else not set(rooms) <= set(listed)
+    if wrong:
+        return 400, {"error": "request"}
+    if ask["do"] == "count" or ask.get("replace") or not held.get(f"{prefix}_wiki_project"):
+        return None
+    kept = held.get(f"{prefix}_wiki_include") or []
+    same = not kept if rooms is None else {name for name in listed if collect.named(name, kept)} == set(rooms)
+    return None if same and (held.get(f"{prefix}_wiki_since") or "") == (ask["since"] or "") else _refuse(
+        "전에 고른 범위와 달라 보내지 않았습니다. 앞으로도 이번에 고른 범위로 보내려면 한 번 더 확인합니다.", "replace")
 
 
 _CARD = {"card": _one_of([name for name, card in CARDS.items() if card.skip]),
@@ -706,9 +717,9 @@ ASKS = {
     "vault": Ask({}, key="pc"),
     "signin": Ask({"engine": _one_of([name for name, e in engines.ENGINES.items() if not e.billed])}, key="pc"),
     "tasks": Ask({}, key="pc"),
-    "count": Ask(_SEND, key="app", now=_known_rooms),
-    "send": Ask({**_SEND, "files": lambda site, value: _number(site, value) and value > 0}, key="app",
-                now=_known_rooms),
+    "count": Ask(_SEND, key="app", now=_may_send),
+    "send": Ask({**_SEND, "files": lambda site, value: _number(site, value) and value > 0}, {"replace": _yes}, "app",
+                _may_send),
 }
 
 

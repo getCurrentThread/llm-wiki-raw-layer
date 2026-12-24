@@ -575,6 +575,13 @@ class SignIn(World):
         self.ends_with("auth_required", "앱 비밀번호", **GMAIL)
         self.assertEqual((setup.has_secret("gmail"), self.at()), (False, ("yours", "gmail")))
 
+    def test_an_empty_password_file_is_none(self):
+        """llm.md 7.4 makes one for the owner to fill."""
+        self.set_up("gmail", to="yours")
+        setup.secret_file("gmail").write_bytes(b"")
+        self.done(**GMAIL)
+        self.assertEqual(setup.secret_file("gmail").read_bytes(), "".join(PASSWORD.split()).encode())
+
     def test_mattermost(self):
         self.set_up("mattermost", to="yours")
         self.assertEqual(self.press(**{**MATTERMOST, "server": ""}), (400, {"error": "request"}))   # none is stored yet
@@ -587,7 +594,15 @@ class SignIn(World):
         self.ends_with("redirect", "서버 주소", **MATTERMOST)
         self.done(**MATTERMOST)
         self.done(**{**MATTERMOST, "server": "", "replace": True})
-        self.assertEqual(self.config("mattermost")["mm_url"], SERVER)
+        held = self.config("mattermost")
+        self.assertEqual((held["mm_url"], held["mm_exclude_patterns"]), (SERVER, []))
+
+    def test_channels_the_owner_skips_stay_skipped(self):
+        self.set_up("mattermost", to="yours")
+        self.write("mattermost", {**self.config("mattermost"), "mm_exclude_patterns": ["one"]})
+        self.assertEqual(self.look()["apps"]["mattermost"]["need"], "mattermost-server")
+        self.done(**MATTERMOST)
+        self.assertEqual(self.config("mattermost")["mm_exclude_patterns"], ["one"])
 
     def test_what_is_there_is_replaced_only_when_told(self):
         """Refused with the request, and again in the job right before it would write: it may have come meanwhile."""
@@ -779,11 +794,11 @@ class Wiki(World):
         self.assertEqual(counts, {"files": 2, "held": 1, "there": 0})
         self.assertFalse(self.look()["apps"]["discord"]["sent"])
         self.ends_with("changed", "바뀐 수", do="send", files=3, **some)
-        self.assertNotIn("dc_wiki_project", self.config("discord"))
+        self.assertEqual(self.config("discord")["dc_wiki_project"], "")
         self.done(do="send", files=2, **some)
         self.assertEqual({k: v for k, v in self.config("discord").items() if "_wiki_" in k},
                          {"dc_wiki_project": str(self.data / "second-brain"), "dc_wiki_since": "2026-11",
-                          "dc_wiki_include": ["=" + ROOMS[0]]})
+                          "dc_wiki_include": ["=" + ROOMS[0]], "dc_wiki_exclude": []})
         listed = setup.rooms(self.site, {"app": "discord"}, None)
         self.assertEqual(listed, (200, {"rooms": ROOMS, "chosen": ROOMS[:1], "since": "2026-11"}))
         written = b"".join(p.read_bytes() for p in setup.folder(self.data).rglob("*") if p.is_file()).decode()
@@ -794,6 +809,31 @@ class Wiki(World):
         self.done(do="count", app="discord", since=None, rooms=None)        # all of it, whatever was kept
         self.assertEqual(json.loads(self.calls[-1][1]),
                          ["collect", "discord", "--since", "", "--include", "", "--dry-run"])
+
+    def test_what_was_chosen_before_is_replaced_only_when_told(self):
+        """The rooms by a part of their name, as an agent set them: those that come later are among them."""
+        self.set_up("discord", to="send")
+        self.done(do="send", files=2, app="discord", since="2026-11", rooms=ROOMS[:1])
+        del self.files["discord"]                   # there is something new to send
+        path = setup_run.held("discord")
+        path.write_text(json.dumps({**self.config("discord"), "dc_wiki_include": ["공지"]}), encoding="utf-8")
+        held = path.read_bytes()
+        send = {"do": "send", "files": 2, "app": "discord", "since": "2026-11", "rooms": ROOMS[:1]}
+        self.done(**send)
+        self.assertEqual(path.read_bytes(), held)
+        for other in ({"rooms": ROOMS}, {"rooms": None}, {"since": None}, {"since": "2026-10"}):
+            calls = len([argv for argv, _g in self.calls if "manage" in argv])
+            code, answer = self.press(**{**send, **other})
+            self.assertEqual((code, answer["error"]), (409, "replace"), other)
+            self.assertRegex(answer["message"], "한 번 더 확인")
+            self.assertEqual(calls, len([argv for argv, _g in self.calls if "manage" in argv]))
+            self.done(**{"do": "count", "app": "discord", "since": send["since"], "rooms": send["rooms"], **other})
+            self.assertEqual(path.read_bytes(), held)
+        del self.files["discord"]
+        self.done(**{**send, "since": None, "rooms": None}, replace=True)
+        self.assertEqual({k: v for k, v in self.config("discord").items() if "_wiki_" in k},
+                         {"dc_wiki_project": str(self.data / "second-brain"), "dc_wiki_since": "",
+                          "dc_wiki_include": [], "dc_wiki_exclude": []})
 
     def test_what_a_new_archive_has_to_send(self):
         self.set_up("discord", to="send")

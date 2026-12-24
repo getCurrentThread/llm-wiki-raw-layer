@@ -475,7 +475,8 @@ def probe(app):
         files["sources.keystore"] = "empty"             # what a scan that found no key leaves
     c["files"] = files
     c["values_set"] = sorted(k for k, default in defaults.items()
-                             if isinstance(raw.get(k, default), str) and raw.get(k, default) != "")
+                             if isinstance(raw.get(k, default), str) and raw.get(k, default) != ""
+                             and not is_placeholder(raw.get(k, default)))
     data_root = raw.get("data_root")
     try:
         cfg = Config(path)
