@@ -6,8 +6,9 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-DOCS = [p for p in sorted(REPO.rglob("*.md")) if not any(x.startswith(".") for x in p.relative_to(REPO).parts)]
-TOP = {p.name for p in REPO.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))}
+NOT_OURS = (".", "_", "runtime")        # runtime: the Python that tools/build_exe.py puts there
+TOP = {p.name for p in REPO.iterdir() if p.is_dir() and not p.name.startswith(NOT_OURS)}
+DOCS = sorted([*REPO.glob("*.md"), *(p for name in TOP for p in (REPO / name).rglob("*.md"))])
 NAMED = re.compile(r"`((?:[\w.-]+/)+[\w.-]*)`")       # `folder/...`: no placeholder, option or wildcard in it
 BUDGET = {"AGENTS.md": 1700, "CLAUDE.md": 100}   # what the 2026-12 ablation left
 

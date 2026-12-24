@@ -18,3 +18,7 @@ config.json
 # agent session state
 .orchestration/
 .claude/
+# made by tools/build_exe.py
+/llm-wiki.exe
+/llm-wiki.lnk
+/runtime*/
