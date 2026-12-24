@@ -20,23 +20,23 @@ repeating them.
   not improvise a workaround; report the step, the command, its exit code and the aggregate output (section 10).
 - **[human]** marks a step only the owner can do: use the handshake in 7.1 and wait.
 - **[elevated]** marks a step that needs an Administrator process (7.2). Every elevated call shows the owner a UAC
-  prompt, so it is also [human]; batch elevated commands (5.8) to keep the clicks few.
+  prompt, so it is also [human]; name every app in one command to keep the clicks few.
 - Use PowerShell 7.3 or newer (`pwsh`) as the shell that runs your commands. Windows PowerShell 5.1 and pwsh
   7.0–7.2 strip the double quotes inside native-command arguments, so a JSON list given to `config set` (5.3)
   arrives broken.
-- Agent shells usually keep no variables between tool calls. Send every `$name = ...` definition (the 7.2 values,
-  for example) in the same command that uses it.
+- Agent shells usually keep no variables between tool calls. Send every `$name = ...` definition (the `$k` of
+  the section 3 reader, for example) in the same command that uses it.
 - Run every command from `<PROJECT>`. Pass `--config <CFG>` to every command that accepts it (`--help` lists them);
   `setup` writes `<CFG>` itself.
-- Placeholders appear bare in some commands and already inside quotes in others (for example 5.3,
-  7.2 and 7.4). Substitute every one before running a command:
+- Placeholders appear bare in some commands and already inside quotes in others (for example 5.3
+  and 7.4). Substitute every one before running a command:
   - Wrap a bare path in single quotes.
-  - Where a placeholder is already quoted, replace only the placeholder and keep its quotes: 7.2's `'<CFG>'`
-    becomes `'C:\...\config.json'`.
+  - Where a placeholder is already quoted, replace only the placeholder and keep its quotes: 7.4's `'<FILE>'`
+    becomes `'C:\...\app_password.txt'`.
   - Double every `'` inside a path: `'C:\Users\O''Brien\...'`.
   - A leftover `<` outside quotes is a redirection error. Inside quotes it silently becomes a literal path, so
     check before running.
-  - Exception: `'<HOME>'` and `'<user>'` as the replacement text of `-replace` (the section 3 reader, 7.2) are
+  - Exception: `'<HOME>'` and `'<user>'` as the replacement text of `-replace` (the section 3 reader) are
     output, not placeholders. Keep them exactly as written: substituted, the mask would print the real profile
     path.
 - In reports and messages, write placeholders instead of real paths: a profile path contains the Windows user
@@ -72,7 +72,7 @@ repeating them.
    through the owner's client): no step of this runbook runs them; run one only when the owner asks for that write.
 3. **Report aggregates only.** Never write any of these into a message, a report (section 10) or a file in
    `<PROJECT>`, and never show them in quoted command output. Configs, credentials and archives under
-   `<DATA_PARENT>`, and the temporary files that 7.2 deletes, are the only files that may hold them:
+   `<DATA_PARENT>` are the only files that may hold them:
    - message text, subjects, names, addresses or phone numbers;
    - message, thread, label, channel or page ids, and exclusion patterns;
    - account emails, tokens or app passwords;
@@ -81,8 +81,8 @@ repeating them.
    The fetch steps' JSON lines, capture's
    lines, the index count lines and the `timeline`/`count` search modes are aggregate-only by design; other
    search modes print private plaintext. An index failure line or a traceback in task.log can hold profile paths,
-   so read task.log only through the section 3 reader, or the 5.9 poll, which prints step lines only. The 7.2
-   script masks its output the same way.
+   so read task.log only through the section 3 reader, or the 5.9 poll, which prints step lines only.
+   `tools/bootstrap.py` masks its output the same way.
 4. Data, archives, configs and tokens live only under `<DATA_PARENT>`. The exceptions are sources read in place
    and never copied: the discord and notion desktop sources (`dc_desktop_path`, `nt_desktop_path`). Never copy any of them into the repository and never commit them
    (`config.json`, `raw/`, `index/`, `*.sqlite`, `*.jsonl` and `reports/` are gitignored).
@@ -107,7 +107,7 @@ repeating them.
 | `capture` | 0 ok · 3 suspect · 75 busy or skipped · 2 refused · 1 error (the header of `rawlayer/core/capture.py`); 75 is also returned below the disk floor (nothing committed) |
 | `-m <app>.fetch` | 0 ok · 75 `errors` above 0, busy, a network or API failure, or another non-auth category · 2 `auth_required`, `auth_failed`, `account_changed` (the last only from a sync run, never from `--auth-check`) · 1 config or unexpected error · with `--capture`, a non-zero code of its `capture` step (the row above) is returned as is |
 | `check` | 0 · 1 errors (including `differing_rows>0`) · 2 config refused. It does not test the ACL or Windows Search. |
-| `tools/bootstrap.py` | 0 ok · 3 needs attention (`doctor`: an item under `need attention`; `config`: placeholders left or the config refused; `agents status`: an item not current; `agents uninstall`: an item kept) · 2 refused, nothing written (usage, a key or value the app refuses, an edit that would make an accepted config refused, `config moved` on a config of this PC) · 1 error |
+| `tools/bootstrap.py` | 0 ok · 3 needs attention (`doctor`: an item under `need attention`; `config`: placeholders left or the config refused; `agents status`: an item not current; `agents uninstall`: an item kept; `elevated`: UAC declined, a code of an app that is not 0, or a task left alone; `protect`: the ACL is still refused; `tasks`: a task not current) · 2 refused, nothing written (usage, a key or value the app refuses, an edit that would make an accepted config refused, `config moved` on a config of this PC) · 1 error |
 
 The exit codes of `search`, `setup`, `images`, `schedule` and `mattermost.fetch --login` are in the docstrings of
 `rawlayer/core/search.py`, `rawlayer/commands/setup.py`, `rawlayer/commands/images.py`, `rawlayer/schedule.py` and
@@ -298,19 +298,20 @@ interpreter, data-root precheck (ACL, Windows Search, git work tree) or the app'
 
 **5.8 [elevated] Install, check and start** (one UAC prompt).
 1. Print the start time and keep it as `<T0>`: `[DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")`.
-2. Run one 7.2 batch, which by default holds these three commands in this order:
-   - `install <app> --config <CFG> --python <PY>`
-   - `status <app> --config <CFG>`
-   - `run <app>`
+2. `& '<PY>' -s -B tools/bootstrap.py elevated install <app>` (7.2): the `install`, `status` and `run` of
+   `manage.py schedule`, in this order. The task will run on the Python that runs this command.
 
-Gates, each on that command's own `rc=` line:
-- install: `rc=0`, with `schedule: registered \llm-wiki\<app>-capture: ... as SYSTEM` and
-  `definition read back: as registered`. If install's rc is not 0, the other two results do not count: fix it
-  (section 9) and repeat 5.8. Installing again replaces the task.
-- status: `rc=0`, with `schedule: \llm-wiki\<app>-capture registered (enabled)`, `definition: current (...)` and
+Gates, each on a field of the app in the JSON answer:
+- `"install": 0`, with `schedule: registered \llm-wiki\<app>-capture: ... as SYSTEM` and
+  `definition read back: as registered` in its `lines`. On another code nothing else ran for the app: fix it
+  (section 9) and repeat 5.8. `null` means that a task was there, and `was` says which: `current` is as good as
+  installed; one that `differs` or is `disabled` was left alone. Replace it with the same command and
+  `--replace <app>`, a disabled one only after asking the owner, who paused it.
+- `"status": 0`, with `schedule: \llm-wiki\<app>-capture registered (enabled)`, `definition: current (...)` and
   `last result:` `has not run yet` or `0 (ok)`.
-- run: `rc=0`, with `schedule: started \llm-wiki\<app>-capture once`. This SYSTEM smoke run proves that SYSTEM can
-  read the config, credentials and archive.
+- `"run": 0`, with `schedule: started \llm-wiki\<app>-capture once`. This SYSTEM smoke run proves that SYSTEM can
+  read the config, credentials and archive. `null` beside `"was": "current"`: the task had run before, so
+  skip 5.9; 5.10 shows how that run ended.
 
 From a non-elevated prompt, status can exit 3 with `not registered, or not readable from this prompt`. That is
 not evidence that the task is missing.
@@ -330,8 +331,8 @@ Stop when it prints a `step=index` line. If it has printed nothing after 2 minut
 Gate: the new lines read `step=capture rc=0` and `step=index rc=0`. With sync on, the fetch step runs inside the
 capture step; there is no separate line for it.
 
-**5.10 [elevated] Final status.** One 7.2 batch with `status <app> --config <CFG>` only.
-Gate: `rc=0` and `last result:` `0 (ok)`. Status also lists the newest run's step lines, which must all show
+**5.10 [elevated] Final status.** `python -s -B tools/bootstrap.py elevated status <app>`.
+Gate: `"status": 0` and `last result:` `0 (ok)`. Status also lists the newest run's step lines, which must all show
 `rc=0`. On `running now`, the run is still going: wait and repeat 5.10 later.
 After `0 (ok)`, run `python -s -B manage.py check <app> --config <CFG>` and the 5.5 timeline command once more.
 Their `head_seq` and `total`, with `next run:` from this status, form the report's `baseline:` line (section 10).
@@ -340,14 +341,12 @@ Record the pass, which lets a non-elevated doctor report the app as live:
 
 **Several apps, or the fewest UAC prompts.**
 1. Run each card through 5.7.
-2. Print `<T0>` (5.8 step 1), then send one 7.2 batch (prompt 1) in 7.2's several-apps form: `install` for every
-   app, then `status` for every app, then `run` for every app. Gate each command by 5.8's gates on its own `rc=`
-   line.
+2. Print `<T0>` (5.8 step 1), then run `elevated install` with every app's name (prompt 1). It does every install,
+   then every status, then every run. Gate each app by 5.8.
 3. Poll each app (5.9) with that `<T0>`.
-4. Send one batch with `status` for every app (prompt 2), and finish 5.10 per app.
+4. Run `elevated status` with every app's name (prompt 2), and finish 5.10 per app.
 
-If one app's install rc is not 0, gate the other apps normally. After the fix, re-register the failed app alone
-(section 9).
+If one app's `install` is not 0, gate the other apps normally. After the fix, repeat 5.8 for the failed app alone.
 
 ## 6. App cards
 
@@ -449,7 +448,8 @@ failed run.
    - **Anything else** (exit 75 with another `status`, exit 1): stop and report `status`, `errors`,
      `limited` and `messages_written`.
 5. After any fix, prove it under SYSTEM. After a disk-floor skip, check both numbers of the section 9 disk row
-   first. Print `<T0>` (5.8 step 1), then run one 7.2 batch with `run gmail`, then 5.9 and 5.10.
+   first. Print `<T0>` (5.8 step 1), then `python -s -B tools/bootstrap.py elevated run gmail`, then 5.9
+   and 5.10.
 
 ### 6.2 discord
 
@@ -635,7 +635,7 @@ Gate: `Start-ScheduledTask -TaskPath '\llm-wiki\' -TaskName images`, then its `L
 
 **7.1 Asking.**
 - Send one short message in the owner's language: what to do, where, and any time limit. Then wait for the reply.
-  Wait for it before launching 7.2, whose UAC prompt appears at once.
+  Wait for it before an elevated command (7.2), whose UAC prompt appears at once.
 - For steps without a deadline, prefer polling an observable result (e.g. `Test-Path`) over asking again.
 - Never ask for secrets. Name folders as `%USERPROFILE%\...`, never with the user name.
 - Human-only steps:
@@ -645,62 +645,26 @@ Gate: `Start-ScheduledTask -TaskPath '\llm-wiki\' -TaskName images`, then its `L
   - every UAC **Yes**
   - installing or connecting browser extensions
 
-**7.2 Elevation.** Typing `! <command>` into an agent chat is not elevated. Launch one Administrator PowerShell
-per batch of `schedule` subcommands. It writes each command's output, followed by an `rc=N` line, to a temp file,
-and the script prints that file with profile paths masked.
+**7.2 Elevation.** Typing `! <command>` into an agent chat is not elevated.
+`python -s -B tools/bootstrap.py elevated install|status|run|remove <app>...` runs that `manage.py schedule` command
+for each app in one administrator's process, behind one UAC prompt, and prints one JSON answer with the codes and the
+masked output of each app (`elevated --help`: the fields, `--replace`). It uses each app's `<CFG>`.
 
-```powershell
-$py = '<PY>'; $project = '<PROJECT>'; $cfg = '<CFG>'
-$q = { "'" + ([string]$args[0]).Replace("'", "''") + "'" }
-$sched = @("install <app> --config $(& $q $cfg) --python $(& $q $py)", "status <app> --config $(& $q $cfg)", "run <app>")
-$out = Join-Path $env:TEMP ('llm-wiki-elevated-' + [guid]::NewGuid() + '.txt')
-$body = ($sched | ForEach-Object { "`$LASTEXITCODE = 1; & $(& $q $py) -s -B manage.py schedule $_ *>> $(& $q $out); `$c = `$LASTEXITCODE; ('rc=' + `$c) >> $(& $q $out); if (`$c -and -not `$rc) { `$rc = `$c }" }) -join '; '
-$cmd = "`$rc = 0; Set-Location -LiteralPath $(& $q $project) -ErrorAction Stop; $body; exit `$rc"
-$enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
-$p = $null
-try { $p = Start-Process pwsh -Verb RunAs -Wait -PassThru -ErrorAction Stop -ArgumentList '-NoProfile', '-EncodedCommand', $enc } catch { 'exit=not-started (UAC declined, or pwsh not found)' }
-if ($p) { "exit=$($p.ExitCode)" }
-if (Test-Path -LiteralPath $out) {
-  Get-Content -LiteralPath $out | Where-Object { $_ -notmatch '^\s+(runs|in):' } |
-    ForEach-Object { $_ -replace [regex]::Escape($HOME.Replace('\', '\\')), '<HOME>' -replace [regex]::Escape($HOME), '<HOME>' -replace "(?<=[\\/])$([regex]::Escape((Split-Path $HOME -Leaf)))(?![\w.-])", '<user>' }
-  Remove-Item -LiteralPath $out
-} elseif ($p) { 'nothing ran: check the project folder' }
-```
-
-- `$sched` lists the batch's `schedule` subcommands in order. The default is 5.8's install, status and run.
-  Build any other entry the same way, quoting each path with `& $q`, e.g. `"status <app> --config $(& $q $cfg)"`
-  or `"run <app>"`.
-- For several apps, give each app its own config path: replace the `$sched` line with the two lines below,
-  keeping only the subcommands the step names (e.g. only the `status` part for 5.10 or section 8).
-
-  ```powershell
-  $cfgs = @{ gmail = '<DATA_PARENT>\raw\gmail\config.json'; notion = '<DATA_PARENT>\raw\notion\config.json' }; $apps = 'gmail', 'notion'
-  $sched = @($apps | ForEach-Object { "install $_ --config $(& $q $cfgs[$_]) --python $(& $q $py)" }) + @($apps | ForEach-Object { "status $_ --config $(& $q $cfgs[$_])" }) + @($apps | ForEach-Object { "run $_" })
-  ```
-
-- Gate each command on its own `rc=` line. `exit=` is the first non-zero code, or 0 only when every command
-  returned 0.
-- `exit=not-started`: UAC was declined (or `pwsh` is missing) and nothing ran. Ask once more through 7.1, then
-  stop and report. `nothing ran`: `<PROJECT>` is wrong.
-- The script blocks until the owner answers UAC and the batch ends. Run it as one command with a timeout of at
-  least 300 s, or in the background and wait for it. If it is killed anyway, the batch may still run after a late
-  Yes: wait a minute, delete `$env:TEMP\llm-wiki-elevated-*.txt` without reading it (it holds unmasked paths),
-  then learn the state with a 7.2 batch holding only `status <app> --config <CFG>`.
-- The `runs:` and `in:` lines are dropped. The profile folder is shown as `<HOME>`, and any other path segment
-  equal to the profile folder's name as `<user>`, because a profile reached through a junction prints its
-  resolved path.
-- `-EncodedCommand` keeps paths with apostrophes or double spaces intact. Passed as plain arguments, they would
-  break, because `Start-Process` joins its arguments with single spaces.
-- Only `schedule install`, `run`, `status` and `remove`, each with an app, may run elevated. `remove` needs the
-  owner's explicit approval (rule 10), and a request to pause or stop an app's schedule is not that approval by
-  itself. Tell the owner that there is no disable command, and that `remove` unregisters only that app's task
+- Gate each app on its own codes. The command's exit code is 0 only when every app passed.
+- `"elevated": "declined"`: the owner said no, and nothing ran. Ask once more through 7.1, then stop and report.
+- `"elevated": "failed"`: the administrator's process did not start, or ended without an answer. Learn the state with
+  `elevated status` before anything else.
+- The command blocks until the owner answers UAC and the batch ends. Run it with a timeout of at least 300 s, or in
+  the background and wait for it. If it is killed anyway, the batch may still run after a late Yes: wait a minute, then
+  learn the state with `elevated status`.
+- Nothing else may run elevated but `protect` (section 9, the ACL). `remove` needs the owner's explicit approval
+  (rule 10), and a request to pause or stop an app's schedule is not that approval by itself. Tell the owner that there is no disable command, and that `remove` unregisters only that app's task
   while its config, archive and data stay. Then wait for a yes.
-  - It takes no `--config`: `$sched = @("remove <app>")`.
-  - Gate: `rc=0` and `schedule: removed \llm-wiki\<app>-capture`. An elevated `status <app>` afterwards exits 3
-    with `is not registered, or not readable from this prompt`.
+  - Gate: `"remove": 0` and `schedule: removed \llm-wiki\<app>-capture`. An `elevated status <app>` afterwards says
+    `"was": "absent"`.
   - Then, without elevation, `python -s -B tools/bootstrap.py checkpoint clear <app> 5.10`: a doctor without
     elevation takes a recorded 5.10 as proof that the task is there, and would report the app as live (`8`).
-    Clear it the same way when an elevated `status` shows a task deleted outside this file.
+    Clear it the same way when an `elevated status` shows a task deleted outside this file.
   - To bring the task back, run 5.7–5.10; 5.10 records the checkpoint again.
 
 **7.3 Browser automation.**
@@ -746,8 +710,8 @@ Run this per app after a scheduled run or when asked.
    for genesis, which 5.5 finishes before 5.8.
 1. Baseline: read the newest `<PROJECT>\reports\<app>-*.md` and take its `baseline:` line. If there is none, say
    so and treat this run as the baseline.
-2. **[elevated]** One 7.2 batch with `status <app> --config <CFG>` for every app to check (7.2's several-apps
-   form). Gate per app: `rc=0`, `registered (enabled)`, `definition: current`, and `last result:` `0 (ok)`. On
+2. **[elevated]** `python -s -B tools/bootstrap.py elevated status` with the name of every app to check (7.2).
+   Gate per app: `"status": 0`, `registered (enabled)`, `definition: current`, and `last result:` `0 (ok)`. On
    `running now`, wait for the run to end (at most the limit), then start again at step 2. Note `next run:`.
 
    If the owner cannot answer a UAC prompt now (for example, they asked from another device), skip step 2 and run
@@ -770,15 +734,14 @@ Report per app (section 10): exit codes, `head_seq`, `total`, the last result an
 ## 9. Troubleshooting
 
 **Re-register** is the recovery sequence the rows below name: for each app it covers, run 5.7 (with a new `<PY>`
-when that is the fix); print `<T0>` (5.8 step 1); send one 7.2 batch with `install` for every one of them, then
-`status` for every one, then `run` for every one, gating each command by 5.8's gates on its own `rc=` line; then
-run 5.9 per app and one 5.10 batch.
+when that is the fix); print `<T0>` (5.8 step 1); run 5.8's command on that `<PY>` once with every one of them, each
+also as `--replace <app>`, and gate them by 5.8; then run 5.9 per app and one 5.10 for all of them.
 
 | symptom | cause | fix |
 |---|---|---|
 | `setup` exit 2, config already there | existing config | keep it; `--force` only on the owner's request |
 | `setup` line `data parent: not excluded from Windows Search`; `schedule install` (also `--dry-run`) exit 2 `config refused (data root not excluded from Windows Search)`. A fetch step exit 1 with `"error_type": "ConfigError"` (discord, notion) or `{"app": "gmail", "status": "error"}` (gmail) can mean this or any other config or precheck problem; run 5.7's dry run to see which. A capture refusal names no reason (capture 2 row) | the indexer would index private data | **[human]** 0.5, then the 5.1 probe (not `setup`, which is refused once the config exists) |
-| `setup` line `data parent:` about the ACL (`without (OI)(CI)`, `not protected`, `ACL unreadable`); `schedule install` (also `--dry-run`) exit 2 `config refused (data root ACL ...)` | `<DATA_PARENT>` was not created by `setup`, or its ACL was changed | stop and report. Never delete, move, rename or re-create `<DATA_PARENT>`: it holds every app's data, kakaotalk's included. Never hand-edit ACLs. **[human]** the owner decides |
+| `setup` line `data parent:` about the ACL (`without (OI)(CI)`, `not protected`, `ACL unreadable`); `schedule install` (also `--dry-run`) exit 2 `config refused (data root ACL ...)` | `<DATA_PARENT>` was not created by `setup`, or its ACL was changed | stop and report. Never delete, move, rename or re-create `<DATA_PARENT>`: it holds every app's data, kakaotalk's included. Never hand-edit ACLs. **[human]** the owner decides whether `python -s -B tools/bootstrap.py protect` may give the folder the ACL that `setup` gives a new one (SYSTEM, Administrators and the owner; every other entry goes). It asks for UAC only when this account may not change it. Gate: exit 0, and the 5.1 probe |
 | `check` exit 2, `config unreadable` | invalid JSON after a text edit (backslashes); the message names the line and column | stop and report: `tools/bootstrap.py config set` cannot read invalid JSON. **[human]** the owner repairs the file, or approves (rule 10) putting back the `config.json.prev` that the last `config set` kept, or `setup --force` |
 | `check` refuses a path | a source folder that is missing or not absolute, or a data root outside `<DATA_PARENT>` | create it, use absolute paths |
 | `check` prints `ledger busy`, no replay line | a capture is running | not verified yet; check again after it finishes |
@@ -793,12 +756,12 @@ run 5.9 per app and one 5.10 batch.
 | capture 75 with task.log line `capture busy`, or `step=index rc=75` with `<app>: busy reason=another index update holds the lock` | another process held the ledger lock (`capture`, a fetch step's `--capture` step, `check`, or the scheduled task) or the index lock (another run's index step) | wait and retry later; the lock dies with its process, so a repeat means some process still holds it. If the next scheduled run also shows it, report it. Never list process command lines to find the holder: they hold profile paths |
 | `schedule install` exit 2, elevation | not an Administrator process | 7.2 |
 | `schedule install` exit 2, task check (e.g. `app gmail: gm_sync requires gm_imap_user`) | the sync option without what it needs | fix the config, rerun 5.7 |
-| Store-alias refusal, or `last result:` `the interpreter or a file the action names was not found` | `WindowsApps` alias, or a moved or removed interpreter (e.g. after a Python upgrade). The run never started, so task.log has no block for it | choose a real `<PY>` (0.2). Every app's task names the interpreter it was installed with, usually the same one. Find the in-scope apps with a task from the bring-up reports in `<PROJECT>\reports\`, or with one 7.2 batch of `status <app> --config <CFG>` for each in-scope app whose `<CFG>` exists (`registered` means it has a task). Re-register them with the new `<PY>` |
+| Store-alias refusal, or `last result:` `the interpreter or a file the action names was not found` | `WindowsApps` alias, or a moved or removed interpreter (e.g. after a Python upgrade). The run never started, so task.log has no block for it | choose a real `<PY>` (0.2). Every app's task names the interpreter it was installed with, usually the same one. Find the in-scope apps with a task from the bring-up reports in `<PROJECT>\reports\`, or with one `elevated status` (7.2) of the in-scope apps whose `<CFG>` exists (a `was` other than `absent` means it has a task). Re-register them with the new `<PY>` |
 | elevated status: `definition: its action is not this project's ...` | the checkout was moved, or the task was registered from another checkout | if `<PROJECT>` is no longer under `<HOME>`, stop and ask (0.1). Otherwise re-register, from this checkout, each in-scope app with a task |
 | `last result:` `1 (capture error)` and no task.log block written after the run started | the run died before `capture` began: the checkout is outside a user profile (0.1), or an import failed | run 0.3's second command without elevation. `False`: the checkout is outside the profile; stop and tell the owner that every SYSTEM run fails there and that the checkout must sit under `%USERPROFILE%` (0.1); never move it yourself. `True`: stop and report (rule 7) |
 | `last result:` `stopped (time limit, or by hand)`, or a block without `step=index` | the one-hour limit was hit | finish genesis manually with bounded fetch runs (5.5); a mattermost run whose capture alone (6.4 step 3) passes the limit: stop and report it |
 | `running now` longer than the limit | a hung run | wait for the limit to stop it, then read the section 3 reader |
-| non-elevated status exit 3, `not registered, or not readable from this prompt` | SYSTEM task not readable without elevation | elevated status (7.2) |
+| non-elevated status exit 3, `not registered, or not readable from this prompt` | SYSTEM task not readable without elevation | `elevated status` (7.2) |
 | gmail not-ok last result; `--auth-check` exit 2 | `auth_required` (app password revoked, or its file missing) | 6.1.7 |
 
 
@@ -870,9 +833,11 @@ skill's `SKILL.md` are the manual). Gate: `python -s -B '<HOME>\.claude\skills\l
 exits 0. Look only at its counts (`pending_files`, `pending_by_app`, `batches`, `done`): the plan also lists source
 paths, which carry channel, room and session labels.
 
-**13.2 Vault (owner).** The vault is `<DATA_PARENT>\second-brain`. Its `purpose.md` says what the wiki is for, the
-output language and how people are to be named; its `schema.md` holds the page types (every page cites its
-`sources`; no long quotes); `wiki\index.md` and `wiki\log.md` are the catalog and the log that ingest appends to.
+**13.2 Vault (owner).** The vault is `<DATA_PARENT>\second-brain`; dev-brain, beside it, holds the Claude Code work.
+`python -s -B tools/bootstrap.py vault second-brain` (or `dev-brain`) makes one that is not there yet, with these files.
+Its `purpose.md` says what the wiki is for, the output language and how people are to be named: the owner makes it theirs
+before the first ingest. Its `schema.md` holds the page types (every page cites its `sources`; no long quotes);
+`wiki\index.md` and `wiki\log.md` are the catalog and the log that ingest appends to.
 Open the folder as an Obsidian vault. Gate: `Test-Path '<DATA_PARENT>\second-brain\schema.md'` and
 `Test-Path '<DATA_PARENT>\second-brain\wiki'` are both `True`.
 
@@ -928,39 +893,18 @@ missing source, until someone cleans them up by hand. Run it only on the owner's
 owner deletes the files by hand.
 
 **13.10 The owner's tasks.** Five tasks under `\llm-wiki\` run as the owner, only while the owner is signed in, with no
-elevation: `images` (daily, `manage.py images`), which 6.7 registers, and the four of the wiki layer, registered here.
-`hub-sync` and `wiki-ingest` start a skill's script; `morning-brief` and
-`schedule-refresh` start `<DATA_PARENT>\jobs\<task>\run.cmd`, the owner's file, which runs `morning_brief.py` or
+elevation: `images` (daily, `manage.py images`), which 6.7 registers, and the four of the wiki layer.
+`python -s -B tools/bootstrap.py tasks` lists the four, and `tasks install <name>...` registers them, from the owner's
+own prompt; `tasks --help` says when each runs and what it does. They run on the Python that runs the command, so run it
+as `& '<PY>' -s -B`. `hub-sync` and `wiki-ingest` start a skill's script; `morning-brief` and `schedule-refresh` start `<DATA_PARENT>\jobs\<task>\run.cmd`, the owner's file, which runs `morning_brief.py` or
 `schedule_refresh.py` of the installed skill (`<PY> -s -B <script>`), appends the output to `run.log` beside it and ends
 with the script's exit code (`set rc=%errorlevel%` right after it, `exit /b %rc%` last): without that a refusal shows as
-0. Install the skills and put the private files in place first (section 11). `-Force` replaces a task of the same name.
-```powershell
-$s = '<HOME>\.claude\skills\llm-wiki-ingest\scripts'; $jobs = '<DATA_PARENT>\jobs'
-$pyw = Join-Path (Split-Path '<PY>') 'pythonw.exe'
-$me = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
-$tasks = @(
-  @{ Name = 'hub-sync'; Hours = 1; Trigger = New-ScheduledTaskTrigger -Once -At 06:00 -RepetitionInterval (New-TimeSpan -Minutes 15)
-     Action = New-ScheduledTaskAction -Execute $pyw -Argument "-s -B `"$s\hub_sync.py`"" -WorkingDirectory $s }
-  @{ Name = 'morning-brief'; Hours = 1
-     Trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 06:57
-     Action = New-ScheduledTaskAction -Execute "$jobs\morning-brief\run.cmd" -WorkingDirectory "$jobs\morning-brief" }
-  @{ Name = 'schedule-refresh'; Hours = 2; Trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 21:00
-     Action = New-ScheduledTaskAction -Execute "$jobs\schedule-refresh\run.cmd" -WorkingDirectory "$jobs\schedule-refresh" }
-  @{ Name = 'wiki-ingest'; Hours = 5; Trigger = New-ScheduledTaskTrigger -Daily -At 03:00
-     Action = New-ScheduledTaskAction -Execute $pyw -Argument "-s -B `"$s\ingest_runner.py`" --limit 150" -WorkingDirectory $s }
-)
-foreach ($t in $tasks) {
-  $set = New-ScheduledTaskSettingsSet -StartWhenAvailable -Hidden -MultipleInstances IgnoreNew -AllowStartIfOnBatteries `
-    -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours $t.Hours)
-  Register-ScheduledTask -TaskPath '\llm-wiki\' -TaskName $t.Name -Action $t.Action -Trigger $t.Trigger -Principal $me `
-    -Settings $set -Force
-}
-```
-Gate: `Get-ScheduledTask -TaskPath '\llm-wiki\' -TaskName hub-sync,morning-brief,schedule-refresh,wiki-ingest` lists four
-tasks, and after its first time each has `LastTaskResult` 0 in `Get-ScheduledTaskInfo` (75 from `wiki-ingest`: another run held
-the lock, or a limit; 2: its engine may not be used, 13.12). The task `wiki-ingest-dev`, the ingest of dev-brain, is
-optional and off by the owner's choice: do not register it. Without it `project_vaults.py apply` and `mirror` run only
-after a dev-brain ingest started by hand, or by hand themselves (the `llm-wiki-ingest` skill, "Project vaults").
+0. Install the skills and put the private files in place first (section 11). A task that differs is replaced only with
+`--replace`. Gate: `tasks` calls each one that was installed `current`, and after its first time doctor's `wiki` block shows its last
+result as `0 (ok)` (75 from `wiki-ingest`: another run held the lock, or a limit; 2: its engine may not be used, 13.12).
+The task `wiki-ingest-dev`, the ingest of dev-brain, is optional and off by the owner's choice: do not register it.
+Without it `project_vaults.py apply` and `mirror` run only after a dev-brain ingest started by hand, or by hand
+themselves (the `llm-wiki-ingest` skill, "Project vaults").
 
 **13.11 The viewer.** `python -s -B manage.py view` opens the vaults in the browser until Ctrl+C. The address it prints
 holds a key made at each start: whoever has it can read the vaults and search the messages, so leave it out of reports.
