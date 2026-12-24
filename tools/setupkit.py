@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""python -s -B <PROJECT>/tools/bootstrap.py elevated | protect ... -- the steps of llm.md that need an
-administrator, as commands. Paths are printed masked.
+"""python -s -B <PROJECT>/tools/bootstrap.py elevated | protect | vault ... -- the steps of llm.md that need an
+administrator, and a new vault, as commands. Paths are printed masked.
 
   elevated install <app>... [--replace <app>]...   llm.md 5.8 for these apps behind one UAC prompt: every install, then
           every status, then every run. A task that is there and current is only started, when it never ran; one that
@@ -13,11 +13,14 @@ administrator, as commands. Paths are printed masked.
   protect   the ACL `manage.py setup` gives a new data folder, on one whose ACL capture refuses; it asks for the
           administrator's rights only when this account may not. Prints {"elevated": null | as above, "acl": "ok" |
           what is still wrong}; refused when the ACL is fine
+  vault <second-brain | dev-brain>   a new, empty vault in the data folder (llm.md 13.2); refused when its folder is
+          there. The text is tools/vault_templates/
 
 Exit codes: 0 ok | 3 needs attention: declined, failed, a code in the answer that is not 0, a task left alone | 2
 refused or usage, nothing done | 1 error."""
 import argparse
 import contextlib
+import datetime
 import json
 import re
 import subprocess
@@ -27,6 +30,10 @@ from pathlib import Path
 from tools import bootstrap as B
 from tools import elevate
 
+TEMPLATES = Path(__file__).resolve().parent / "vault_templates"
+# each vault: the folders of its wiki/, one per page type (wikiview/vault.py TYPES)
+VAULTS = {"second-brain": ("sources", "entities", "concepts", "synthesis", "comparisons", "queries", "schedules"),
+          "dev-brain": ("sources", "worklogs", "entities", "concepts", "digests", "comparisons", "queries")}
 STEPS = ("install", "status", "run", "remove")
 
 
@@ -165,6 +172,25 @@ def protect(_a):
     return 3 if left else 0
 
 
+# ---------------------------------------------------------------------------------------------------- vault
+
+def vault(a):
+    """The folder is made beside its place and renamed: it is there whole, or not at all."""
+    data = _data_folder()
+    if (data / a.name).exists():
+        raise B.Refused(f"{a.name} is there already")
+    part, today = data / f".{a.name}.part", datetime.date.today().isoformat()
+    rules = (TEMPLATES / "rules.md").read_text(encoding="utf-8").rstrip("\n")
+    for folder in ("raw/sources", *(f"wiki/{name}" for name in VAULTS[a.name])):
+        (part / folder).mkdir(parents=True, exist_ok=True)
+    for f in (TEMPLATES / a.name).rglob("*.md"):
+        text = f.read_text(encoding="utf-8").replace("{{RULES}}", rules).replace("{{TODAY}}", today)
+        (part / f.relative_to(TEMPLATES / a.name)).write_text(text, encoding="utf-8", newline="\n")
+    part.rename(data / a.name)
+    B._out(f"vault: made {data / a.name}")
+    return 0
+
+
 # ---------------------------------------------------------------------------------------------------- main
 
 def parser():
@@ -181,9 +207,12 @@ def parser():
     p.add_argument("--replace", action="append", default=[])
     p.add_argument("--answer", required=True)
     sub.add_parser("protect", **told)
+    p = sub.add_parser("vault", **told)
+    p.add_argument("name", choices=VAULTS)
     return ap
 
 
 def main(argv):
     a = parser().parse_args(argv)
-    return B.guarded(lambda: {"elevated": elevated, "_elevated": _elevated, "protect": protect}[a.command](a))
+    return B.guarded(lambda: {"elevated": elevated, "_elevated": _elevated, "protect": protect, "vault": vault}[
+        a.command](a))

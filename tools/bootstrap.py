@@ -3,10 +3,10 @@
 that brings this project's apps into live operation. Standard library only; it runs from any folder.
 
   doctor | config get|set|defaults|moved <app> | checkpoint show|mark|clear <app> | agents status|install|uninstall
-  elevated install|status|run|remove <app>... | protect
+  elevated install|status|run|remove <app>... | protect | vault <name>
 
 `--help` says what each command does and takes; llm.md says when to run it (doctor: section 4; config and checkpoint:
-5.0 and 5.3; elevated: 7.2; protect: 9; agents: 11). Every path printed is masked
+5.0 and 5.3; elevated: 7.2; protect: 9; agents: 11; vault: 13.2). Every path printed is masked
 (<DATA_PARENT>, <PROJECT>, <HOME>, <user>), and no config value, token or archive content is printed.
 
 Exit codes: 0 ok / ready | 3 needs attention | 2 refused or usage | 1 error."""
@@ -77,7 +77,7 @@ WIKI_OPTIONAL = ("wiki-ingest-dev",)        # shown when registered, never misse
 WIKI_RESULTS = {"1": "error", "2": "refused", "75": "stopped on a limit or a lock"}
 SETUPKIT = {"elevated": "install, check, start or remove the apps' tasks as administrator, behind one prompt",
             "protect": "repair the data folder's ACL",
-            }       # tools/setupkit.py
+            "vault": "make a new wiki vault"}       # tools/setupkit.py
 _INT = re.compile(r"-?(0|[1-9][0-9]*)")
 _KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}(\.[A-Za-z_][A-Za-z0-9_]{0,39})?$")
 # where an argparse message starts to repeat what was typed: at its first quote (%r) or after one of these prefixes

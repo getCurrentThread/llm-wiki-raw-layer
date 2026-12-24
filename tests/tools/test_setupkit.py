@@ -1,26 +1,34 @@
 # -*- coding: utf-8 -*-
-"""bootstrap.py elevated and protect (tools/setupkit.py, tools/elevate.py) in a made-up data folder. No UAC
+"""bootstrap.py elevated, protect and vault (tools/setupkit.py, tools/elevate.py) in a made-up data folder. No UAC
 prompt: the administrator's process is started for real without the verb runas, or its command runs in this process. No
 task store: `manage.py schedule` is a stand-in or an answer of schtasks is made up. icacls works on temp folders."""
 import contextlib
 import ctypes
+import datetime
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from rawlayer import conf, schedule
+from rawlayer import collect, conf, schedule
 from rawlayer.capture import paths, precheck
 from rawlayer.commands import setup
 from rawlayer.registry import default_config
 from tests.tools.test_bootstrap import run
 from tools import bootstrap as B
 from tools import elevate, setupkit
+from wikiview import vault as V
+
+import hub_sync
+import ingest_runner
+import lint_structural
+from engine_types import Result
 
 ASK = elevate.ask
 # bootstrap.py of a checkout in a folder of another name: the real commands, with that folder's data and manage.py, and
@@ -248,3 +256,88 @@ class Protect(Folder):
         with mock.patch.object(paths, "DATA_PARENT", self.data / "none"):
             self.assertEqual(self.go()[0], 2)
         self.assertFalse((self.data / "none").exists())
+
+
+class Vaults(Folder):
+    TODAY = datetime.date.today().isoformat()
+
+    def make(self, name):
+        rc, out, err = run("vault", name)
+        self.assertEqual((rc, out, err), (0, f"vault: made <DATA_PARENT>{os.sep}{name}\n", ""))
+        return self.data / name
+
+    def test_what_reads_a_vault_takes_a_new_one(self):
+        """lint, collect, the viewer, hub_sync: and the schema has a row for each type of page, the index a section."""
+        for name in setupkit.VAULTS:
+            with self.subTest(name):
+                root = self.make(name)
+                self.assertEqual(lint_structural.lint(root), {"pages": 3, "findings": []})
+                self.assertEqual(collect.target(str(root), self.data), root)
+                pages = V.load(name, self.data).pages
+                self.assertEqual({k: p.broken for k, p in pages.items()}, {"index": (), "log": (), "overview": ()})
+                self.assertEqual((pages["overview"].type, pages["overview"].updated), ("overview", self.TODAY))
+                self.assertEqual([f for f in root.rglob("*.md") if "{{" in f.read_text(encoding="utf-8")], [])
+                schema = (root / "schema.md").read_text(encoding="utf-8")
+                rows = dict(re.findall(r"^\| `(\w+)` \| `wiki/(\w+)/` \|", schema, re.M))
+                folders = {p.name for p in (root / "wiki").iterdir() if p.is_dir()}
+                self.assertEqual(rows, {V.TYPES[f]: f for f in folders})
+                self.assertEqual(re.findall(r"^## (.+)$", pages["index"].text, re.M),
+                                 [f.capitalize() for f in rows.values()])
+        with mock.patch.object(hub_sync, "held", return_value=False):
+            self.assertEqual(hub_sync.run(self.data / "second-brain", self.data / "hub", False, True)["status"], "ok")
+
+    def test_the_sections_the_skills_send_a_call_to(self):
+        for name, sections in (("second-brain", ("Timelines", "Contradiction Handling")),
+                               ("dev-brain", ("Worklogs", "Digests", "Stubs", "Contradiction Handling"))):
+            schema = (self.make(name) / "schema.md").read_text(encoding="utf-8")
+            for section in sections:
+                self.assertIn(f"\n## {section}\n", schema)
+
+    def test_the_first_ingest(self):
+        """a run of the runner whose engine is a stand-in that writes what the schema asks for."""
+        source = "mattermost/개발 › 공지 (1a2b3c4d)/2026-01.md"
+        slug = "mattermost-개발-공지-1a2b3c4d-2026-01"
+        root, state = self.make("second-brain"), self.data / "jobs" / "ingest"
+        self.assertIn(f"`wiki/sources/{slug}.md`", (root / "schema.md").read_text(encoding="utf-8"))
+        (root / "raw" / "sources" / source).parent.mkdir(parents=True)
+        (root / "raw" / "sources" / source).write_text("# 공지\n", encoding="utf-8")
+        state.mkdir(parents=True)
+
+        def page(type, title, sources):
+            return (f"---\ntype: {type}\ntitle: {title}\ncreated: {self.TODAY}\nupdated: {self.TODAY}\ntags: []\n"
+                    f"related: []\nsources: {json.dumps(sources, ensure_ascii=False)}\n---\n# {title}\n\n")
+
+        class Session:
+            engine, model = "claude-code", "toy"
+
+            def __call__(self, vault, text, scope):
+                time.sleep(0.02)            # a write in the same tick of the clock as the run's start is not seen
+                wiki = vault / "wiki"
+                for path, text in ((f"sources/{slug}.md", page("source", "개발 공지", [source]) + "[[개발-팀]]\n"),
+                                   ("entities/개발-팀.md", page("entity", "개발 팀", [source]) + f"[[{slug}]]\n")):
+                    (wiki / path).write_text(text, encoding="utf-8")
+                index = (wiki / "index.md").read_text(encoding="utf-8")
+                for section, line in (("Sources", f"[[sources/{slug}|개발 공지]]"), ("Entities", "[[entities/개발-팀|개발 팀]]")):
+                    index = index.replace(f"## {section}\n", f"## {section}\n\n- {line}\n")
+                (wiki / "index.md").write_text(index, encoding="utf-8")
+                with (wiki / "log.md").open("a", encoding="utf-8") as fh:
+                    fh.write(f"\n## [2026-01-31] ingest | 개발 공지\n\n- [[{slug}]]\n")
+                return Result("ok", "ok", self.engine, self.model, 0.1)
+        report, rc = ingest_runner.run(root, state, (), 5, ingest_runner.OVERSIZE, False, Session())
+        self.assertEqual((rc, report["ran"], report["files_done"], report["outcomes"]), (0, 1, 1, {"ok": 1}))
+        self.assertEqual(lint_structural.lint(root)["findings"], [])
+        self.assertEqual(len(V.load("second-brain", self.data).pages), 5)
+
+    def test_a_vault_that_is_there_is_left_alone(self):
+        root = self.make("dev-brain")
+        (root / "schema.md").write_text("mine", encoding="utf-8")
+        before = {p: p.stat().st_mtime_ns for p in root.rglob("*")}
+        self.assertEqual(run("vault", "dev-brain")[0], 2)
+        self.assertEqual({p: p.stat().st_mtime_ns for p in root.rglob("*")}, before)
+
+    def test_a_stop_half_way_leaves_no_vault_and_the_next_one_finishes(self):
+        with mock.patch.object(Path, "rename", side_effect=PermissionError), contextlib.suppress(AssertionError):
+            self.make("second-brain")
+        self.assertFalse((self.data / "second-brain").exists())
+        self.assertEqual(lint_structural.lint(self.make("second-brain"))["findings"], [])
+        self.assertEqual([p.name for p in self.data.iterdir()], ["second-brain"])
