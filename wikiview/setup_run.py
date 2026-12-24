@@ -132,7 +132,7 @@ def back(file, was):
     if file.name == "config.json":
         bootstrap.write_config(file, setup.undone(fsio.read_json(file), json.loads(was)))
     elif not was:
-        file.unlink(missing_ok=True)
+        fsio.unlink_retry(file)
     elif not file.is_file() or file.read_bytes() != was:
         fsio.atomic_write(file, was)
 
@@ -145,10 +145,12 @@ def put_back(job):
 
 
 def accept(job):
-    """What passed the gate is no longer in question."""
+    """What passed the gate is no longer in question. When another program holds what is laid aside, the app's next job
+    takes it away."""
     files, job.was = job.was, {}
     for file in files:
-        setup.kept(file).unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            fsio.unlink_retry(setup.kept(file))
 
 
 def in_question(app):
@@ -157,7 +159,7 @@ def in_question(app):
     found = setup.aside(app) if app else []
     for file, same in found:
         if same:
-            setup.kept(file).unlink(missing_ok=True)
+            fsio.unlink_retry(setup.kept(file))
     return [file for file, same in found if not same]
 
 
@@ -184,7 +186,7 @@ def settle(job):
             back(file, old.read_bytes())
         elif not setup.fetches(job.app):
             also(job.app, entries(old))
-        old.unlink(missing_ok=True)
+        fsio.unlink_retry(old)
     if job.what in APPS:
         job.replace = True                      # the server let it through while that was in question
 

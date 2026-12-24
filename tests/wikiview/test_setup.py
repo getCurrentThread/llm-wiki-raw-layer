@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -895,6 +896,35 @@ class SignIn(World):
         self.says["mattermost"] = no[:]
         self.done(**MATTERMOST, replace=True)
         self.assertEqual((self.config("mattermost")["mm_url"], self.at()), (SERVER, ("register", None)))
+
+    def test_a_file_that_another_program_holds_undoes_no_job(self):
+        """What was laid aside is held open just when the job has gone well: for a moment, or for longer than it waits.
+        The next job takes it away then."""
+        for app, ask in (("gmail", GMAIL), ("kakaotalk", KAKAO)):
+            for long in (False, True):
+                with self.subTest(app=app, long=long):
+                    pc = World()
+                    pc.setUp()
+                    self.addCleanup(pc.doCleanups)
+                    pc.set_up(app, to="key" if app == "kakaotalk" else "yours")
+                    pc.key, pc.opening = json.dumps({"new": {"key_hex": "0b" * 32}}).encode(), {"0b" * 32}
+                    file, accept, held = setup.secret_file(app), setup_run.accept, []
+
+                    def hold(job, file=file, accept=accept, held=held, long=long):
+                        if setup.kept(file).is_file() and not held:
+                            held.append(setup.kept(file).open("rb"))
+                            if not long:
+                                threading.Timer(0.3, held[0].close).start()
+                        accept(job)
+                    waits = contextlib.nullcontext() if not long else mock.patch.object(fsio.time, "sleep")
+                    with mock.patch.object(setup_run, "accept", hold), waits:
+                        pc.press(**ask)
+                    self.assertEqual(len(held), 1)
+                    job, there = pc.look()["jobs"][app], file.read_bytes()
+                    self.assertEqual((job["state"], job["reason"], len(pc.aside())), ("done", "", int(long)))
+                    held[0].close()
+                    pc.go(do="library" if app == "kakaotalk" else "look", app=app)
+                    self.assertEqual((file.read_bytes(), pc.at()), (there, ("first", app)))
 
     def test_the_first_one_that_fails_leaves_no_password(self):
         self.set_up("gmail", to="yours")

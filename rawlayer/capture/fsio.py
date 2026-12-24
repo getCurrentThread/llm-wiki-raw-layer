@@ -144,10 +144,18 @@ def atomic_write(path, data: bytes):
 
 
 def replace_retry(src, dst, attempts=10):
+    _retry(lambda: Path(src).replace(dst), attempts)
+
+
+def unlink_retry(path, attempts=10):
+    """Remove a file, if it is there, that another program may hold open for a moment."""
+    _retry(lambda: Path(path).unlink(missing_ok=True), attempts)
+
+
+def _retry(do, attempts):
     for i in range(attempts):
         try:
-            Path(src).replace(dst)
-            return
+            return do()
         except PermissionError:
             if i + 1 == attempts:
                 raise
