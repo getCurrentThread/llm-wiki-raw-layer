@@ -257,8 +257,16 @@ def _wal_head(p):
 RETRY_SLEEP = 0.5
 
 
+def attempts():
+    """The tries at a file that the client may be writing, with a pause before each but the first."""
+    for n in range(ATTEMPTS):
+        if n:
+            time.sleep(RETRY_SLEEP)
+        yield n
+
+
 def stable_read(main_p, wal_p):
-    for attempt in range(ATTEMPTS):
+    for _ in attempts():
         before = (fsio.snap(main_p), fsio.snap(wal_p), _wal_head(wal_p))
         main = fsio.read_shared(main_p)
         try:
@@ -271,8 +279,6 @@ def stable_read(main_p, wal_p):
                                                      and len(wal) == before[1][0]))
         if before == after and sizes_ok:
             return main, wal, before
-        if attempt + 1 < ATTEMPTS:
-            time.sleep(RETRY_SLEEP)
     raise Failed("unstable", "unstable")
 
 
@@ -280,10 +286,14 @@ def stable_read(main_p, wal_p):
 
 def edb_containers(ctx):
     d = Path(ctx.inputs.edb_dir)
-    key_of = functools.partial(file_key, read_keystore(ctx.inputs.keystore), unwrapper(ctx.cfg.data_root, d.parent))
+    kept = read_keystore(ctx.inputs.keystore)
 
     def read(path, rel, what):
-        key = key_of(rel, first_page(path))
+        for _ in attempts():        # each reads the store anew; a room gets one, as there can be many that no key opens
+            page = first_page(path)
+            key = file_key(kept, unwrapper(ctx.cfg.data_root, d.parent), rel, page)
+            if not page or key is not None and opens(key, page):
+                break
         return _read_db(path, fsio.suffixed(path, "-wal"), key, ctx.work_dir, what) if key is not None else {}
     # best-effort: the chat list only titles the rooms and the user database (nickName; the owner's own alias only
     # where the account has none) only names senders, so a missing key or an unreadable file is never an error
@@ -293,6 +303,7 @@ def edb_containers(ctx):
     if names := read(d.parent / USERS_FILE, USERS_FILE, roomlist.user_names):
         notes["named"] = len(names)
     out = []
+    key_of = functools.partial(file_key, kept, unwrapper(ctx.cfg.data_root, d.parent))
     rooms = dict(ctx.state.execute("SELECT key, src FROM heads WHERE origin='edb' AND kind='room' AND op='put'"))
     present = set()
     for name in sorted(p.name for p in d.iterdir()):  # no chat_data directory is a broken input (origin error)
