@@ -9,6 +9,7 @@ server that starts later knows of it what the lock says: that a run goes."""
 import functools
 import json
 import os
+import shutil
 import statistics
 import subprocess
 import sys
@@ -20,6 +21,8 @@ import engines
 from engine_api import PRICES
 from engine_types import ENDS
 
+from rawlayer import schedule
+
 from . import status
 from .vault import STATES
 
@@ -29,6 +32,8 @@ RECENT = 20             # calls whose median the next one is expected to be like
 # (USD at API prices, seconds) of one real call each on 2026-12-24, three short invented sources in one batch.
 TRIAL = {"claude-code": (0.19, 47), "codex": (0.09, 100)}
 INSTALL = "프로젝트 폴더에서 python -s -B tools/bootstrap.py agents install을 실행하세요."
+ELEVATED = "관리자 권한으로 연 뷰어에서는 위키 정리를 시작하지 않습니다. 관리자 권한 없이 다시 여세요."
+NO_GIT = "Git을 찾지 못해 위키 정리를 시작할 수 없습니다. '이 PC' 화면의 안내대로 설치한 뒤 llm-wiki를 종료했다가 다시 실행하세요."
 
 
 class Started(NamedTuple):
@@ -55,7 +60,8 @@ def look(site, query, _body):
 
 
 def start(site, _query, body):
-    """POST /api/ingest {"vault", "engine", "model", "calls"}, as the owner confirmed them. 202: the run is started.
+    """POST /api/ingest {"vault", "engine", "model", "calls", "cap_usd" of a billed engine}, as the owner confirmed them.
+    202: the run is started.
     409: it is not, for another one goes ("busy"), the runner would refuse it ("refused"), there is "nothing" to do, or
     the plan is no longer the confirmed one ("changed")."""
     name, engine, model, calls = (body.get(field) for field in ("vault", "engine", "model", "calls"))
@@ -71,9 +77,10 @@ def start(site, _query, body):
             return 409, {"error": "refused", "message": no.text}
         if not plan["calls"]:
             return 409, {"error": "nothing", "message": "정리할 소스가 남아 있지 않습니다."}
-        if (engine, model) != (plan["engine"], plan["model"]) or not 1 <= calls <= plan["calls"]:
-            return 409, {"error": "changed", "message": "그사이 엔진이나 남은 소스가 바뀌어 시작하지 않았습니다. 바뀐 내용을 "
-                                                        "확인하고 다시 시작하세요."}
+        if (engine, model, body.get("cap_usd")) != (plan["engine"], plan["model"], plan.get("cap_usd")) \
+                or not 1 <= calls <= plan["calls"]:
+            return 409, {"error": "changed", "message": "그사이 엔진이나 비용 한도, 남은 소스가 바뀌어 시작하지 않았습니다. "
+                                                        "바뀐 내용을 확인하고 다시 시작하세요."}
         now = datetime.now().isoformat(timespec="seconds")
         child = _detached([_python("pythonw.exe"), *_runner(site, name, calls), "--engine", plan["engine"],
                            "--model", plan["model"]], site.data)
@@ -137,6 +144,10 @@ def _runner(site, name, limit):
 def _plan(site, name):
     """What a run would do in the vault now, or engines.Refused. `calls` is what all of it takes: one for each batch of
     the `files` that wait, and one for each of the `parts` that are left of the long sources."""
+    if schedule.elevated():
+        raise engines.Refused("elevated", ELEVATED)
+    if not shutil.which("git"):     # a dry run does not need it, a run saves the vault with it before the first call
+        raise engines.Refused("git", NO_GIT)
     try:
         p = subprocess.run([_python("python.exe"), *_runner(site, name, ALL), "--dry-run"], cwd=site.data,
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=PLAN_TIMEOUT,

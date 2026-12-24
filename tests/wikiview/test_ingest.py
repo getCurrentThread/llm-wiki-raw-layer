@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from rawlayer import schedule
 from tests.wikiview import fixtures
 from wikiview import ingest, server, status
 
@@ -181,6 +182,11 @@ class Ingest(unittest.TestCase):
                 said = self.answer(ingest.start, {}, {**ASK, "calls": 1})
                 self.assertEqual(said, (409, {"error": "refused", "message": got["refused"]["text"]}))
                 path.unlink(missing_ok=True) if before is None else path.write_bytes(before)
+        for code, broken in (("git", mock.patch.dict(os.environ, PATH="")),
+                             ("elevated", mock.patch.object(schedule, "elevated", return_value=True))):
+            with self.subTest(code), broken:
+                self.assertEqual(self.look()["refused"]["code"], code)
+                self.assertEqual(self.start(1), (409, "refused"))
         self.assertEqual(self.site.started, {})
         self.assertEqual((self.state / "run.log").read_bytes(), log)                # a look that fails is no run
 
@@ -216,6 +222,12 @@ class Ingest(unittest.TestCase):
         self.assertEqual(self.start(model="opus"), (202, ""))
         self.ended()
         self.assertEqual(self.made(), ["opus"])
+        fixtures.write(self.data / "keys/claude-api.txt", "toy")
+        self.choose("claude-api")
+        engines.set_cap(self.data, 100)                                             # it was 2.5 on the screen
+        for cap in ({"cap_usd": 2.5}, {}):
+            self.assertEqual(self.start(1, engine="claude-api", model=engines.ENGINES["claude-api"].model, **cap),
+                             (409, "changed"))
 
     def test_nothing_to_do(self):
         shutil.rmtree(self.data / "second-brain/raw/sources")

@@ -78,11 +78,11 @@ export function makePanel(ctx, begun) {
       asking ? confirm(plan, chosen(), cost.textContent, time.textContent) : go];
   }
 
-  function confirm({engine, model, label, company, country}, calls, cost, time) {
+  function confirm({engine, model, label, company, country, cap_usd}, calls, cost, time) {
     const yes = h("button", {class: "btn btn-primary", onclick: async () => {
       yes.disabled = no.disabled = true;
       try {
-        await ctx.api.post("/api/ingest", {vault: ctx.vault, engine, model, calls});
+        await ctx.api.post("/api/ingest", {vault: ctx.vault, engine, model, calls, cap_usd});
         typed = null;
       } catch (error) {
         note = error.message;
