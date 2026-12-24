@@ -38,7 +38,7 @@ def main(data):
         desktop.say(ELEVATED)
         return TOLD
     folder = state(data)
-    log = folder / "app.log"
+    log, failed = folder / "app.log", None
     # the server ends last, when a new start may already be the first: ending takes it half a second
     with contextlib.ExitStack() as last, desktop.only(f"llm-wiki-{folder.name}") as event:
         if not event:
@@ -57,10 +57,11 @@ def main(data):
                         window.ask(asked)
                     window.look()
         except Exception as e:  # noqa: BLE001 -- nobody sees a traceback: there is no terminal
-            note(log, f"error {fault(e)}")
-            desktop.say(FAILED.format(fault=fault(e), log=log))
-            return TOLD
-        note(log, "end")
+            failed = fault(e)
+        note(log, f"error {failed}" if failed else "end")
+    if failed:              # said once a new start is the first again: the box may stay open for long
+        desktop.say(FAILED.format(fault=failed, log=log))
+        return TOLD
     return 0
 
 
@@ -115,6 +116,8 @@ class Window:
             new = [hwnd for hwnd in desktop.windows(self.profile) if hwnd not in self.before]
             if not (new or late):
                 return
+            if not new:
+                self._without_edge()
             for hwnd in new[:1]:
                 desktop.mark(hwnd, self.number)
                 desktop.front(hwnd, self.maximized)
@@ -136,9 +139,18 @@ class Window:
             webbrowser.open(url)
             return
         self.before = desktop.windows(self.profile)
-        subprocess.Popen([self.edge, f"--app={url}", f"--user-data-dir={self.profile}", "--no-first-run",
-                          "--no-default-browser-check", "--disable-sync", *self._place()])
-        self._wait("opening")
+        try:
+            subprocess.Popen([self.edge, f"--app={url}", f"--user-data-dir={self.profile}", "--no-first-run",
+                              "--no-default-browser-check", "--disable-sync", *self._place()])
+        except OSError:
+            self._without_edge()
+        else:
+            self._wait("opening")
+
+    def _without_edge(self):
+        """There is an Edge, but it does not start or shows nothing."""
+        self.edge = None
+        self._open()
 
     def _place(self):
         """Edge's options for the place the window had. Edge writes it down by address, but does not find it again when

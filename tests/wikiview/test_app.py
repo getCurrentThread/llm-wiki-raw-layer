@@ -167,11 +167,20 @@ class Window(unittest.TestCase):
         self.later()
         self.assertEqual(self.window.state, "")
 
-    def test_an_edge_that_shows_nothing_can_be_asked_again(self):
-        self.window.ask("open")
-        self.later()
-        self.open()
-        self.assertEqual((self.window.state, len(self.edge.started), len(self.edge.fronted)), ("", 2, 1))
+    def test_an_edge_that_does_not_open_gives_way_to_the_default_browser(self):
+        def refuse(*_args, **_more):
+            raise PermissionError
+        for fails in ("shows nothing", "does not start"):
+            with self.subTest(fails), mock.patch("webbrowser.open") as opened:
+                self.window.edge = "msedge.exe"
+                with mock.patch.object(subprocess, "Popen", refuse if fails == "does not start" else self.edge.start):
+                    self.window.ask("open")
+                if self.window.state:
+                    opened.assert_not_called()
+                    self.later()
+                opened.assert_called_once()
+                self.window.ask("open")         # and it is not asked again
+                self.assertEqual((self.window.state, opened.call_count, len(self.edge.started)), ("", 2, 1))
 
     def test_the_window_of_a_killed_app_goes_once_the_new_one_is_there(self):
         self.edge.there.update({7: self.window.number + 1, 8: None})        # 8: a link opened from a page
@@ -267,12 +276,14 @@ class Run(unittest.TestCase):
     def test_an_error_is_told_and_logged_without_its_text(self):
         def wait(*_args):
             raise ValueError("a private word")
+        again = []      # while the message is on the screen
+        self.said.side_effect = lambda _text: again.append((self.run_app(lambda *_args: ["quit"]), self.opened.call_count))
         self.assertEqual(self.run_app(wait), app.TOLD)
+        self.assertEqual(again, [(0, 2)])
         [log] = self.tmp.rglob("app.log")
         text = log.read_text(encoding="utf-8") + self.said.call_args.args[0]
         self.assertIn(" error ValueError at test_app.py:", text)
         self.assertNotIn("private", text)
-        self.assertEqual(self.run_app(lambda *_args: ["quit"]), 0)      # it is not in the way of a new start
 
     def test_an_elevated_start_is_refused(self):
         self.elevated.return_value = True
