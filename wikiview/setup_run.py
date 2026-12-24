@@ -13,8 +13,9 @@ module knows (WHY), and a secret goes from the request to a child's stdin or int
 replaces a credential, a keystore or a config, the old one lies beside it (Job.keep): a job that fails puts it back, and
 after one that was stopped the app's next job does.
 
-Two more words, for what must not stand on a command line or needs an app selected in its process:
+Three more words, for what must not stand on a command line or needs an app or a library in its process:
   rooms <app>      {name of a room: how many rooms `collect` takes it for} as JSON, the one with the newest text first
+  opens <app>      true when a key of KakaoTalk's keystore opens its room, else false
   manage           a command of manage.py whose arguments are a JSON list on stdin: a room's name can be among them"""
 import collections
 import contextlib
@@ -195,7 +196,7 @@ def run_problem(job, app):
     that ends with 2 took nothing up (llm.md 3); any other bad code is of a run that did run."""
     text = newest_block(app)
     if reason := why(text):
-        return reason
+        return "shut" if reason == "suspect" and not setup.fetches(app) and not opens(app) else reason
     if "status=error" in text and setup.fetches(app):
         try:
             said_by_fetch(job, app, "--auth-check")
@@ -317,14 +318,9 @@ def find_key(job):
     if rc not in (0, 3) or not file or fsio.snap(file) == was or not setup.holds(file):
         raise Failed(why(out + err) or "no_key")
     from kakaotalk import provision  # noqa: PLC0415 -- of this app alone
-    folder, now = Path(setup.config(job.app)["sources"]["kakao_user_dir"]), entries(file)
-
-    def opens(rel, entry):
-        with contextlib.suppress(KeyError, TypeError, ValueError):          # an entry that holds no key
-            return provision.keychain.verify_dek(bytes.fromhex(entry["key_hex"]), str(folder / rel))
-        return False
+    folder, now = client(job.app), entries(file)
     stay = {rel: {**entry, "header_ok": True} for rel, entry in old.items()
-            if not opened(now, rel) and opens(rel, entry)}
+            if not opened(now, rel) and fits(folder, rel, entry)}
     if stay:
         now |= stay
         provision.write_keystore(str(file), now)
@@ -334,6 +330,23 @@ def find_key(job):
         raise Failed("no_key")
     job.count(keys=keys, rooms=len(rooms))
     job.seen[job.app]["checkpoints"].pop("6.5.2", None)     # a new key, a new mark
+
+
+def client(app):
+    return Path(setup.config(app)["sources"]["kakao_user_dir"])
+
+
+def fits(folder, rel, entry):
+    """Whether the key of a keystore's entry opens its room."""
+    from kakaotalk import provision  # noqa: PLC0415 -- of this app alone
+    with contextlib.suppress(KeyError, TypeError, ValueError):          # an entry that holds no key
+        return provision.keychain.verify_dek(bytes.fromhex(entry["key_hex"]), str(folder / rel))
+    return False
+
+
+def opens(app):
+    file = setup.secret_file(app)
+    return bool(file) and any(fits(client(app), rel, entry) for rel, entry in entries(file).items())
 
 
 def entries(keystore):
@@ -870,8 +883,11 @@ TEXTS = {
     "busy": "다른 수집이 실행 중이라 멈췄습니다. 몇 분 뒤 다시 누릅니다.",
     "suspect": "전에 모은 글의 일부가 {name}에서 한꺼번에 사라져서, 기록을 지키려고 저장하지 않았습니다. 모은 글은 그대로 있습니다. 계정을 "
                "바꿨다면 처음 계정으로 다시 로그인하고, 아니라면 " + HELP,
-    ("suspect", "kakaotalk"): "저장된 열쇠로 대화를 열지 못했거나 전에 모은 대화가 한꺼번에 사라져서, 기록을 지키려고 저장하지 않았습니다. "
-                              "모은 글은 그대로 있습니다. ‘카카오톡 열쇠’ 단계에서 열쇠를 다시 찾습니다.",
+    ("suspect", "kakaotalk"): "전에 모은 대화가 카카오톡에서 한꺼번에 많이 사라져 수집이 경고로 끝났습니다. 카카오톡을 다시 설치했거나 "
+                              "대화방을 정리하면 이렇게 될 수 있습니다. 새 대화는 저장했고 전에 모은 대화도 그대로 있습니다. 이 확인은 "
+                              "‘나중에’로 넘겨도 수집은 계속됩니다. 이유를 더 알아보려면 " + HELP,
+    "shut": "저장된 열쇠로 열리는 대화방이 없어 새 대화를 저장하지 못했습니다. 모은 글은 그대로 있습니다. ‘카카오톡 열쇠’ 단계에서 "
+            "열쇠를 다시 찾습니다.",
     "ledger": "모은 기록에 맞지 않는 곳이 있어 멈췄습니다. 모은 글은 바뀌지 않았습니다. " + HELP,
     "config": "{name}의 설정 파일을 읽지 못했거나 맞지 않는 값이 있습니다. 바꾼 것은 없습니다. " + HELP,
     "slow": "모은 글이 많아 한 번 수집하는 데 45분이 넘게 걸립니다. 예약 실행은 그 전에 끊길 수 있어 여기서 멈췄습니다. " + HELP,
@@ -947,6 +963,8 @@ def rooms(app):
 def main(argv):
     if argv[0] == "rooms":
         return rooms(argv[1])
+    if argv[0] == "opens":
+        return print(json.dumps(opens(argv[1])))
     ask = json.load(sys.stdin)
     if argv[0] == "manage":
         return cli.main(ask)

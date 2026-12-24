@@ -170,6 +170,8 @@ class World(Home):
             return 0, "", ""
         if words[0] == "rooms":
             return 0, json.dumps(self.rooms), ""
+        if words[0] == "opens":
+            return 0, json.dumps(setup_run.opens(words[1])) + "\n", ""
         if words[0] == "manage":
             return self.manage(["", "", "", "", *json.loads(given)])
         return self.fetch(module.partition(".")[0], words)
@@ -511,6 +513,35 @@ class TheWay(World):
                 self.assertEqual((look["started"], look["apps"]["discord"]["chosen"]), (False, True))
         self.press(do="choose", apps=["discord"])
         self.assertEqual((self.look()["started"], self.at()), (True, ("send", "discord")))
+
+    def test_a_capture_that_holds_back_with_a_key_that_opens_a_room(self):
+        """It ends with 3 also when many old talks are gone from the client (the guard of rawlayer/core/capture.py): what
+        is new is committed, and another key would change nothing."""
+        self.held_back(True, "suspect", "새 대화는 저장했고", "register")
+
+    def test_a_capture_that_holds_back_with_a_key_that_opens_none(self):
+        self.held_back(False, "shut", "열쇠를 다시 찾", "key")
+
+    def held_back(self, opens, reason, says, card):
+        self.set_up("kakaotalk", to="register")
+        self.key_of_a_room()
+        self.ends["kakaotalk"] = ("capture done suspect=1\n  edb status=suspect put=3 absent=0", 3)
+        with mock.patch.object(provision.keychain, "verify_dek", lambda *_a: opens):
+            self.ends_with(reason, says, do="register", replace=[])
+            self.assertEqual(self.at()[0], card)
+
+    def test_a_key_of_another_pc_that_opens_a_room_stays(self):
+        """The data came with the client's own folder."""
+        self.set_up("kakaotalk", to="register")
+        self.key_of_a_room()
+        self.pc = "another"
+        for opens, card in ((True, "register"), (False, "key")):
+            with self.subTest(opens=opens), mock.patch.object(provision.keychain, "verify_dek", lambda *_a, o=opens: o):
+                self.assertEqual(self.at()[0], card)
+
+    def key_of_a_room(self):
+        setup.secret_file("kakaotalk").write_text(json.dumps({"chat_data\\chatLogs_1.edb": {"key_hex": "0a" * 32}}),
+                                                  encoding="utf-8")
 
     def test_a_key_that_opened_nothing_is_looked_for_again(self):
         self.set_up("kakaotalk", to="first")

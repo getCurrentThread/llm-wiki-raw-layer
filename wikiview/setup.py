@@ -136,7 +136,8 @@ def child(python, argv, given="", timeout=LIMIT):
 def doctor(python, *apps):
     """The report of doctor, of these apps alone when any is named; ValueError when it gave none. The marks that hold on
     one Windows only, of the task and of KakaoTalk's key, are left out when another one made them, and `came` says that
-    some mark of the app is of another one. `cut`: a job that was to replace its credential has not ended well."""
+    some mark of the app is of another one. `cut`: a job that was to replace its credential has not ended well.
+    `shut`: KakaoTalk's key that is there opens no room."""
     report = json.loads(child(python, ["tools/bootstrap.py", "doctor", "--json",
                                        *(x for app in apps for x in ("--app", app))])[1])
     for app, entry in report["apps"].items():
@@ -145,7 +146,19 @@ def doctor(python, *apps):
         entry["came"], entry["cut"] = bool(others), bool((file := secret_file(app)) and kept(file).is_file())
         entry["checkpoints"] = {gate: mark for gate, mark in marks.items()
                                 if not (gate in others and gate in (*bootstrap.ON_THIS_PC, "6.5.2"))}
+        entry["shut"] = not fetches(app) and _in_doubt(entry) and \
+            child(python, ["-m", "wikiview.setup_run", "opens", app])[1].strip() != "true"
     return report
+
+
+def _in_doubt(entry):
+    """Whether there is reason to try KakaoTalk's key: it was found on another PC, or the newest run read no talk or ended
+    with 3, and no other was found since. It ends so too when many old talks are gone from the client."""
+    found, index = entry["checkpoints"].get("6.5.2", {}).get("at", ""), entry.get("index") or {}
+    runs = (entry.get("log") or {}).get("steps") or []
+    nothing = index.get("state") in ("ok", "stale") and not index.get("total") or \
+        any(run["step"] == "capture" and run["rc"] == 3 for run in runs)
+    return entry["came"] and not found or nothing and found <= (runs[-1]["at"] if runs else "")
 
 
 # ---------- the evidence
@@ -165,7 +178,7 @@ def place(app, entry):
         card = "moved"
     elif entry["cut"]:
         card = "yours" if fetches(app) else "key"
-    elif step == "6.5.2" or general not in ("5.1", "5.3") and not fetches(app) and _old_key(entry):
+    elif step == "6.5.2" or general not in ("5.1", "5.3") and entry["shut"]:
         card = "key"
     elif step == "8":
         return len(PATH)
@@ -180,16 +193,6 @@ def place(app, entry):
     if card == "register" and all(gate in entry["checkpoints"] for gate in ("5.8", "5.9")):
         card = "verify"
     return PATH.index(card)
-
-
-def _old_key(entry):
-    """Whether KakaoTalk's key that is there opens nothing: it was found on another PC, or the newest run read no talk
-    with it, and no other was found since."""
-    found, index = entry["checkpoints"].get("6.5.2", {}).get("at", ""), entry.get("index") or {}
-    runs = (entry.get("log") or {}).get("steps") or []
-    nothing = index.get("state") in ("ok", "stale") and not index.get("total") or \
-        any(run["step"] == "capture" and run["rc"] == 3 for run in runs)
-    return entry["came"] and not found or nothing and found <= (runs[-1]["at"] if runs else "")
 
 
 def folder_problem(report):
