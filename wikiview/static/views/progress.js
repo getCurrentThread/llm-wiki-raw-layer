@@ -1,29 +1,29 @@
-// How far the ingest of a vault is, and its last runs: counts, times and costs of the state folder. Nothing here starts,
-// stops or changes a run.
+// How far the ingest of a vault is, and its last runs: counts, times and costs of the state folder. The panel on top
+// (ingest.js) starts a run.
 import {h} from "../dom.js";
+import {makePanel} from "./ingest.js";
+import {clock, count, ENDS, length, OUTCOMES, result, spent} from "./runs.js";
 
 const STATUSES = {done: "완료", oversize: "나눠 처리 중", pending: "대기", failed: "실패"};
-const OUTCOMES = {                                      // of a call: engine_types.ENDS
-  ok: "성공", error: "실패", timeout: "시간 초과", limit: "사용 한도에 걸려 멈춤",
-  setup: "프로그램이나 모델을 쓸 수 없어 멈춤", signin: "로그인이 풀려 멈춤", key: "API 키가 거부되어 멈춤",
-  billing: "크레딧이 없거나 결제 한도에 걸려 멈춤", overload: "서비스가 붐비거나 오류가 나 멈춤",
-  network: "서비스에 연결하지 못해 멈춤", cap: "정해 둔 비용 한도에 닿아 멈춤", costly: "비용 한도 안에 끝내지 못함",
-  unsafe: "프로그램이 허용된 도구를 벗어나 멈춤",
-  stop: "한도나 로그인 때문에 멈춤"};                       // before a record said which
-const ENDS = {running: "실행 중", error: "오류로 끝남", killed: "중단됨", recovered: "중단됨 (마지막 호출은 되돌림)",
-              refused: "시작하지 않음"};
-const REFUSALS = {                                      // the codes of engines.Refused, else an end of OUTCOMES
-  settings: "엔진 설정 파일을 읽지 못함", unknown: "모르는 엔진", locked: "아직 고를 수 없는 엔진",
-  "not-allowed": "이 위키에 허용하지 않은 엔진", "not-confirmed": "글을 받을 회사를 확인하지 않은 엔진",
-  "no-key": "API 키 파일이 없거나 잘못됨", "no-price": "가격을 모르는 모델",
-  setup: "프로그램이 설치되어 있지 않음", signin: "요금제 계정으로 로그인되어 있지 않음"};
 const EVERY = 10_000;                                   // ms between two looks at a run that goes
+const [SOON, FIRST] = [1000, 20_000];                   // the same in the FIRST ms of a start: some end within seconds
 const RUNS = 14;                                        // the server sends no more (status.RUNS)
 const [SLOT, BAR, HEIGHT, LEFT] = [22, 14, 84, 44];     // of a chart, in px
 
 function mount(root, ctx) {
-  let timer, state, shown, gone = false;
+  let timer, state, shown, begun = -FIRST, gone = false;
+  const panel = makePanel(ctx, () => {
+    begun = performance.now();
+    look();
+  }), box = h("div");
+  root.replaceChildren(h("div", {class: "progress"}, panel.node, box));
   const look = async () => {
+    const [goes] = await Promise.all([panel.look(), numbers()]);
+    clearTimeout(timer);
+    if (!gone && !document.hidden && (goes || state === "running"))
+      timer = setTimeout(look, performance.now() - begun < FIRST ? SOON : EVERY);
+  };
+  const numbers = async () => {
     let content, now;
     try {
       const answer = await ctx.api.get("/api/progress", {vault: ctx.vault});
@@ -35,12 +35,10 @@ function mount(root, ctx) {
     }
     if (gone) return;
     if (!now || now !== shown) {                        // else what is scrolled or marked stays so
-      root.replaceChildren(content);
+      box.replaceChildren(content);
       if (now) ctx.refresh().catch(() => {});           // the shell's chip and mark say the same
     }
     shown = now;
-    clearTimeout(timer);
-    if (state === "running" && !document.hidden) timer = setTimeout(look, EVERY);
   };
   const seen = () => document.hidden ? clearTimeout(timer) : look();
   document.addEventListener("visibilitychange", seen);
@@ -56,7 +54,7 @@ function mount(root, ctx) {
 
 function screen({state, failed, ingest, digest}, vault) {
   const held = state === "running", last = ingest.runs.at(-1)?.last ?? digest?.runs.at(-1)?.last;
-  return h("div", {class: "progress"},
+  return h("div", null,
     h("p", {class: "now"}, h("span", {class: held ? "chip busy" : "chip"}, held ? "실행 중" : "실행 중이 아님"),
       held && (last ? `마지막 호출 ${clock(last.time)}, ${OUTCOMES[last.outcome]}, ${length(last.seconds)}, ${
         spent(last.cost_usd ?? 0, last.cost_usd == null)}.`
@@ -90,22 +88,7 @@ function part(title, unit, origin, {statuses, parts, runs}) {
       bill(runs), table(runs, unit)]);
 }
 
-// ---------- numbers and times
-
-const count = n => n.toLocaleString();
-const dollars = n => `$${n.toFixed(2)}`;
-/** The cost of calls, `unpriced` of which no engine told the cost of. */
-const spent = (usd, unpriced) => !unpriced ? dollars(usd) : usd ? `${dollars(usd)} 이상` : "비용 모름";
-const clock = time => time.slice(5, 16).replace("T", " ");              // 2026-11-20T03:04:09 -> 11-20 03:04
-const length = seconds => seconds < 60 ? `${seconds}초` : seconds < 3600 ? `${Math.floor(seconds / 60)}분 ${seconds % 60}초`
-  : `${Math.floor(seconds / 3600)}시간 ${Math.floor(seconds % 3600 / 60)}분`;
-
-function result(run) {
-  const outcomes = Object.entries(run.outcomes).map(([outcome, n]) => `${OUTCOMES[outcome]} ${count(n)}`);
-  const why = run.end === "refused" && (REFUSALS[run.error] ?? OUTCOMES[run.error]);
-  const end = ENDS[run.end] && ENDS[run.end] + (why ? `: ${why}` : "") + (run.error && ` (${run.error})`);
-  return [end, ...outcomes].filter(Boolean).join(", ") || "호출 없음";
-}
+// ---------- the table of runs
 
 /** What the cost of an engine is that runs on a plan. */
 function bill(runs) {

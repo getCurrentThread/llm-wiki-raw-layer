@@ -159,11 +159,11 @@ class Status(unittest.TestCase):
         self.assertNotIn(self.data.name, json.dumps(self.ask("/api/progress")))  # the text of a refusal names the file
 
     def test_the_screen_has_words_for_every_end_and_every_refusal(self):
-        """A new one of engine_types.ENDS or engines.Refused fails here until progress.js says it in Korean."""
-        js = (Path(status.__file__).parent / "static/views/progress.js").read_text(encoding="utf-8")
+        """A new one of engine_types.ENDS or engines.Refused fails here until runs.js says it in Korean."""
+        js = (Path(status.__file__).parent / "static/views/runs.js").read_text(encoding="utf-8")
 
         def words(table):
-            body = re.search(rf"^const {table} = \{{(.*?)\}};", js, re.S | re.M)[1]
+            body = re.search(rf"^(?:export )?const {table} = \{{(.*?)\}};", js, re.S | re.M)[1]
             return {a or b for a, b, _ in re.findall(r'(?:"([\w-]+)"|(\w+)): "([^"]*[가-힣][^"]*)"', body)}
         self.assertEqual(set(ENDS) - words("OUTCOMES"), set())
         codes = set(re.findall(r'Refused\(\s*"([\w-]+)"', inspect.getsource(engines)))

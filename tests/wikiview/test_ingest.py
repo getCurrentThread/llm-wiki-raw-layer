@@ -131,8 +131,11 @@ class Ingest(unittest.TestCase):
         self.assertRaises(LookupError, self.look, "none")
 
     def test_what_a_call_is_expected_to_cost(self):
+        seen = set()
+
         def expected(**plan):
             got = self.look()
+            seen.add(got["per_call"]["basis"])
             self.assertEqual({k: got["plan"].get(k) for k in plan}, plan)
             return tuple(got["per_call"][k] for k in ("usd", "seconds", "basis", "calls"))
         sonnet = {"engine": "claude-code", "model": "claude-sonnet-5-6"}
@@ -157,6 +160,8 @@ class Ingest(unittest.TestCase):
         self.choose("claude-api", "claude-opus-5-6")                                # twice the price of gpt-6.2-sol
         engines.set_cap(self.data, 2.5)
         self.assertEqual(expected(billed=True, cap_usd=2.5), (0.18, 100, "codex", 0))
+        js = (PROJECT / "wikiview/static/views/ingest.js").read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r"^  (\w+): (?:n|\(\)) =>", js, re.M)), seen)       # each has its words there
 
     def test_a_refusal(self):
         """What the runner refuses, or that there is none that can be asked; and then nothing starts."""

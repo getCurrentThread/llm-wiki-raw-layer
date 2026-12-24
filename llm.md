@@ -950,7 +950,9 @@ after a dev-brain ingest started by hand, or by hand themselves (the `llm-wiki-i
 holds a key made at each start: whoever has it can read the vaults and search the messages, so leave it out of reports.
 Obsidian may stay open beside it: a page changed there is shown anew when the viewer's window gets the focus. Gate: the
 browser shows the overview page, and the menu above the page list names every vault the machine has. Exit 75: the port
-is taken, by another viewer as a rule; `--port N` takes another one.
+is taken, by another viewer as a rule; `--port N` takes another one. Its 진행 screen starts an ingest with the installed
+`ingest_runner.py`: only the owner presses that button, since it sends sources to the company the screen names and uses
+the plan or money. The run goes on when the browser and the viewer are closed.
 
 **13.12 The engine (optional, the owner's choice).** `engines.py` beside the runner says which engine may ingest a vault:
 Claude Code and Codex use the sign-in of their CLI, the Claude and OpenAI APIs a key and money, up to a cap per run. Its

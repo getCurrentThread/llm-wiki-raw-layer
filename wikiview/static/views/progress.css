@@ -1,8 +1,18 @@
 .progress { --good: #0aac23; --bad: #dc3c3d; --part: #257de0; --cost: #f47230; max-width: 980px; margin: 0 auto; padding: 24px 32px 60px; }
 :root[data-theme="dark"] .progress { --part: #338ced; --cost: #e76624; }
-.progress .now { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; color: var(--muted); font-size: 13px; }
+.start dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(150px, 28%), 1fr)); gap: 12px 20px; margin: 0; }
+.start dt { color: var(--muted); font-size: 13px; }
+.start dd { min-height: 27px; margin: 1px 0 0; font-weight: 500; }
+.start input { width: 72px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.start p { margin: 12px 0; color: var(--muted); font-size: 13px; }
+.start .bad { color: var(--lost); }
+.start .well { color: var(--good); }
+.start .confirm { padding: 12px 14px; border: 1px solid var(--strong); border-radius: 8px; }
+.start .confirm p { margin-top: 0; color: var(--fg); font-size: 14px; }
+.start .confirm .btn { margin-right: 8px; }
+.progress .now { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 22px 0 0; color: var(--muted); font-size: 13px; }
 .progress .now .bad { color: var(--lost); }
-.progress section { margin-top: 24px; }
+.progress div > section { margin-top: 24px; }
 .progress h2 { margin: 0 0 10px; font-size: 16px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
 .tile { display: grid; gap: 2px; padding: 11px 14px; }
