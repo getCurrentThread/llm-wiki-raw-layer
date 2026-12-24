@@ -5,7 +5,8 @@ from pathlib import Path
 import sys
 import time
 import uuid
-from appkit.archive import FetchError, atomic, bind, inside, load, locked, now, partition_stamp, read_token
+from appkit.archive import (FetchError, atomic, bind, inside, load, locked, now, partition_stamp, read_token,
+                            same_account)
 from config.apps import GMAIL_EXCLUDED as EXCLUDED
 from .imap import ImapClient
 from .origins import MAX_BYTES, gm_id
@@ -205,8 +206,8 @@ def sync_config(cfg, auth_only=False, full=False, max_items=0):
     client = ImapClient(cfg.gm_imap_user, password)
     try:
         if auth_only:
-            client.address()
-            return {"status": "authenticated", "errors": 0}
+            same = same_account(cfg.sources["gm_archive"], client.address().lower())
+            return {"status": "authenticated", "errors": 0, "same_account": same}
         return sync(cfg.sources["gm_archive"], client, cfg.gm_exclude_labels, cfg.gm_volatile_labels,
                     cfg.gm_body_max_bytes, cfg.gm_partition_max_messages, max_items=max_items)
     finally:

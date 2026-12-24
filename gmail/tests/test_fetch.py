@@ -1,7 +1,9 @@
 """Gmail's IMAP fetch step against a fake read-only server (genesis, labels, tombstones, account binding, recovery)."""
 import base64
 from collections import Counter
+import contextlib
 import copy
+import io
 import json
 import random
 import re
@@ -88,6 +90,24 @@ class FetchTests(unittest.TestCase):
             self.sync(user="another@example.org")
         with self.assertRaisesRegex(FetchError, "auth_required"):
             sync(self.fx.root, self.imap.client(password="wrong"))
+
+    def test_the_auth_check_says_whose_archive_it_is(self):
+        """llm.md 6.1.7: null before the first sync. It writes nothing and names no address."""
+        def check(user):
+            out = io.StringIO()
+            with patch.object(fetch, "ImapClient", lambda *_a: self.imap.client(user)), \
+                    patch.object(fetch, "read_token", return_value="x"), patch("rawlayer.capture.precheck.check"), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(fetch.main(["--auth-check", "--config", str(self.fx.config_path)]), 0)
+            said = json.loads(out.getvalue())
+            self.assertEqual(said, {"app": "gmail", "status": "authenticated", "errors": 0,
+                                    "same_account": said["same_account"]})
+            return said["same_account"]
+        self.assertIsNone(check(USER))
+        self.assertIsNone(load(self.fx.root / "_collector_identity.json"))
+        self.sync()
+        self.assertEqual([check(user) for user in (USER, "OWNER@example.com", "another@example.org")],
+                         [True, True, False])
 
     def test_failed_listing_or_fetch_never_infers_delete(self):
         self.sync()

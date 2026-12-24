@@ -173,14 +173,21 @@ def locked(root):
             unlock_fd(fh.fileno())
 
 
-def bind(root, ident):
+def _digest(ident):
     import hashlib
-    digest = hashlib.sha256(ident.encode("utf-8")).hexdigest()
-    path = Path(root) / "_collector_identity.json"
-    old = load(path)
-    if old is not None and old.get("sha256") != digest:
+    return hashlib.sha256(ident.encode("utf-8")).hexdigest()
+
+
+def same_account(root, ident):
+    """Whether the archive is of the account `ident`; None for one that is of no account yet."""
+    held = load(Path(root) / "_collector_identity.json")
+    return None if held is None else held.get("sha256") == _digest(ident)
+
+
+def bind(root, ident):
+    if same_account(root, ident) is False:
         raise FetchError("account_changed")
-    atomic(root, path, {"sha256": digest})
+    atomic(root, Path(root) / "_collector_identity.json", {"sha256": _digest(ident)})
 
 
 def main(app, sync_config, argv=None, extra=None):

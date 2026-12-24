@@ -293,6 +293,30 @@ class TestSync(Base):
         write(man)
         self.assertEqual(self.sync()["errors"], 0)
 
+    def test_the_auth_check_says_whose_archive_it_is(self):
+        """null before the first sync, false for what a sync would refuse. It writes nothing."""
+        def check():
+            out = io.StringIO()
+            with patch.object(fetch, "MattermostClient", lambda *_a: self.srv.client()), \
+                    patch.object(fetch, "token", return_value="x"), patch("rawlayer.capture.precheck.check"), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(fetch.main(["--auth-check", "--config", str(self.fx.config_path)]), 0)
+            said = json.loads(out.getvalue())
+            self.assertEqual(said["status"], "authenticated")
+            return said["same_account"]
+        self.srv.channel(1, posts=1)
+        self.assertIsNone(check())
+        self.assertFalse((self.fx.mm / "_collector_identity.json").exists())
+        self.sync()
+        man, identity = self.fx.mm / "manifest.json", self.fx.mm / "_collector_identity.json"
+        held = {file: file.read_bytes() for file in (man, identity)}
+        self.assertIs(check(), True)
+        for file, change in ((man, {"user_id": "u" + "7" * 25}), (man, {"base_url": "https://other.example"}),
+                             (identity, {"sha256": "0" * 64})):
+            file.write_text(json.dumps(json.loads(held[file]) | change), encoding="utf-8")
+            self.assertIs(check(), False)
+            file.write_bytes(held[file])
+
 
 class ForwardSkipProperty(Base):
     SEEDS, RUNS = 6, 4  # each run synced into two archives

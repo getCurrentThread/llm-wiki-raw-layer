@@ -35,7 +35,7 @@ import sys
 import time
 from urllib import error, parse, request
 
-from appkit.archive import FetchError, atomic, bind, credential_path, inside, load, locked, read_token
+from appkit.archive import FetchError, atomic, bind, credential_path, inside, load, locked, read_token, same_account
 
 PER_PAGE = 200
 FILE_FLUSH = 100            # files.json is rewritten every 100 kept files, so an interrupted run loses little
@@ -628,6 +628,14 @@ def _known(man):
     return out
 
 
+def _of_archive(root, man, client, me):
+    """archive.same_account of the one who signed in; False also on another server than the archive's."""
+    if (man.get("user_id") and man["user_id"] != me["id"]) or \
+            (man.get("base_url") and man["base_url"].rstrip("/") + "/api/v4" != client.api):
+        return False
+    return same_account(root, me["id"])
+
+
 def sync(root, client, patterns=(), max_items=0, time_budget=TIME_BUDGET, files_cap=0):
     root = Path(root)
     deadline = time.monotonic() + time_budget
@@ -636,8 +644,7 @@ def sync(root, client, patterns=(), max_items=0, time_budget=TIME_BUDGET, files_
     with locked(root):
         me = client.authenticate()
         man = _manifest(root)
-        if (man.get("user_id") and man["user_id"] != me["id"]) or \
-                (man.get("base_url") and man["base_url"].rstrip("/") + "/api/v4" != client.api):
+        if _of_archive(root, man, client, me) is False:
             raise FetchError("account_changed")         # an archive belongs to one account on one server
         bind(root, me["id"])
         users = load(root / "users.json", {})
@@ -721,8 +728,8 @@ def sync(root, client, patterns=(), max_items=0, time_budget=TIME_BUDGET, files_
 def sync_config(cfg, auth_only=False, full=False, max_items=0):
     client = MattermostClient(cfg.mm_url, token(cfg.mm_token_file))
     if auth_only:
-        client.authenticate()
-        return {"status": "authenticated"}
+        me, root = client.authenticate(), Path(cfg.sources["mm_archive"])
+        return {"status": "authenticated", "same_account": _of_archive(root, _manifest(root), client, me)}
     return sync(cfg.sources["mm_archive"], client, cfg.mm_exclude, max_items,
                 files_cap=cfg.mm_files_max_mb * 1024 ** 2)
 

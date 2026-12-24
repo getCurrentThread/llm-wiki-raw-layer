@@ -105,7 +105,7 @@ repeating them.
 | command | exit codes |
 |---|---|
 | `capture` | 0 ok · 3 suspect · 75 busy or skipped · 2 refused · 1 error (the header of `rawlayer/core/capture.py`); 75 is also returned below the disk floor (nothing committed) |
-| `-m <app>.fetch` | 0 ok · 75 `errors` above 0, busy, a network or API failure, or another non-auth category · 2 `auth_required`, `auth_failed`, `account_changed` (the last only from a sync run, never from `--auth-check`) · 1 config or unexpected error · with `--capture`, a non-zero code of its `capture` step (the row above) is returned as is |
+| `-m <app>.fetch` | 0 ok · 75 `errors` above 0, busy, a network or API failure, or another non-auth category · 2 `auth_required`, `auth_failed`, `account_changed` (the last only from a sync run: `--auth-check` says it as `"same_account": false`) · 1 config or unexpected error · with `--capture`, a non-zero code of its `capture` step (the row above) is returned as is |
 | `check` | 0 · 1 errors (including `differing_rows>0`) · 2 config refused. It does not test the ACL or Windows Search. |
 | `tools/bootstrap.py` | 0 ok · 3 needs attention (`doctor`: an item under `need attention`; `config`: placeholders left or the config refused; `agents status`: an item not current; `agents uninstall`: an item kept; `elevated`: UAC declined, a code of an app that is not 0, or a task left alone; `protect`: the ACL is still refused; `tasks`: a task not current) · 2 refused, nothing written (usage, a key or value the app refuses, an edit that would make an accepted config refused, `config moved` on a config of this PC) · 1 error |
 
@@ -428,10 +428,11 @@ failed run.
    - **Exit 75 `transport_error` or `api_error`:** network trouble, or Gmail's daily IMAP limit. Retry once
      later, then report `status`. Exit 75 with any other status: stop and report.
    - **Exit 0:** go to step 4.
-4. `--auth-check` proves the sign-in, not that the account is the archive's. Only a sync compares the
-   account with the archive's binding. While no run is in progress (the section 3 reader's newest block has its
-   `step=index` line), run `python -s -B -m gmail.fetch --max-items 200 --config <CFG>`. It runs without
-   `--capture`; the next scheduled run captures what it writes.
+4. `"same_account"` in that answer says whether the account is the archive's (`null`: the archive has none yet). On
+   `false` do what the `account_changed` bullet below says, without the run. Otherwise, while no run is in progress
+   (the section 3 reader's newest block has its `step=index` line), run
+   `python -s -B -m gmail.fetch --max-items 200 --config <CFG>`. It runs without `--capture`; the next scheduled run
+   captures what it writes.
    - **Exit 0:** after a fix in step 3 (a new app password), go to step 5. With no fix, the
      cause was probably transient (network, quota, busy). If the two newest scheduled runs have both failed (the
      section 3 reader with `$k = 2`), stop now. Otherwise watch the next run, and stop if it fails too. When you
@@ -536,7 +537,8 @@ Steps:
 
 Recovery:
 - `auth_required` (exit 2; with `mm_sync` on, capture 75 with `mm_archive status=error`): the session expired or
-  was revoked. **[human]** sign in again, then rerun `--auth-check`.
+  was revoked. **[human]** sign in again, then rerun `--auth-check`. `"same_account": false` in its answer is the
+  `account_changed` below.
 - `auth_failed` from `--login`: wrong id, password or MFA code. Stop and ask.
 - `api_error` with a 3xx `http_status`: the server redirected and the fetch step never follows a redirect, so
   `mm_url` is not the server's own address. Ask the owner for it.
