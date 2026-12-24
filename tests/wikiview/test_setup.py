@@ -62,7 +62,7 @@ class World(Home):
         self.calls, self.says, self.total, self.files = [], {}, {}, {}
         self.store, self.never, self.last, self.ends = {}, set(), {}, {}
         self.admin, self.prompt, self.precheck, self.library, self.key = False, "done", None, True, b'{"a": {}}'
-        self.pc, self.installed, self.talks, self.ahead, self.busy = "this", None, 7, 0, False
+        self.pc, self.installed, self.talks, self.ahead, self.busy = "this", None, 7, 0, ()
         self.rooms = dict.fromkeys(ROOMS, 1)
         self.now = {"git": {"found": True}, "checkout": {"under_profile": True, "work_tree": True, "foreign": False},
                     "data_parent": {"exists": True, "acl": "ok", "search": "ok", "in_work_tree": False}}
@@ -176,7 +176,7 @@ class World(Home):
         for app in apps or setup.APPS:
             p = self.probe(app)
             index = {"state": "ok", "total": self.total[app]} if app in self.total else {"state": "missing"}
-            index = {"state": "busy"} if self.busy else index
+            index = {"state": "busy"} if app in self.busy else index
             step, why = B.next_step(app, p, index)
             out[app] = {**p, "index": index, "next": {"step": step, "why": why}}
         return json.loads(json.dumps({"machine": {**self.now, "pc": self.pc}, "apps": out, "attention": [],
@@ -511,9 +511,9 @@ class Collecting(World):
 
     def test_a_run_without_progress_ends_it_and_the_next_press_goes_on(self):
         self.set_up("gmail", to="all")
-        self.busy = True                        # the scheduled run has the index
+        self.busy = ("gmail",)                  # the scheduled run has the index
         self.ends_with("busy", "몇 분 뒤 다시", do="all", app="gmail")
-        self.busy = False
+        self.busy = ()
         some = {"status": "ok", "messages_written": 1000, "limited": True}
         for end, reason in (({"status": "transport_error"}, "daily_cap"),
                             ({**some, "messages_written": 0, "errors": 1}, "daily_cap"),
@@ -533,6 +533,7 @@ class Collecting(World):
         steps = [("x step=capture rc=0 seconds=2701", "capture", 0)]
         with mock.patch.object(setup_run, "last_steps", return_value=steps):
             self.ends_with("slow", "45분", do="all", app="discord")
+        self.assertIs(self.config("discord")["dc_sync"], False)         # nothing is turned on that cannot run
 
     def test_the_ends_of_a_collection(self):
         """What a run says (llm.md 9) against what the owner reads."""
@@ -858,6 +859,23 @@ class Tasks(World):
             self.ends_with("no_run", "2분이 지나도", do="register", replace=[])
         self.done(do="register", replace=[])
         self.assertEqual([argv[2] for argv, _g in self.calls if "elevated" in argv], ["install", "run", "run"])
+
+    def test_one_app_that_cannot_go_on_does_not_hold_up_the_others(self):
+        """A run has the index of one, and the newest run of another took too long for a task."""
+        self.set_up("discord", "notion", "mattermost", to="register")
+        steps, self.busy = setup_run.last_steps, ("notion",)
+        long = [("x step=capture rc=0 seconds=2701", "capture", 0)]
+        with mock.patch.object(setup_run, "last_steps", lambda app: long if app == "mattermost" else steps(app)):
+            job = self.ends_with("busy", "Notion: .*몇 분 뒤.*Mattermost: .*45분", do="register", replace=[])
+        self.assertEqual((job["apps"], list(self.store)), ({"discord": "started"}, [self.task("discord")]))
+        self.busy = ()
+        self.done(do="register", replace=[])
+        self.busy = ("notion",)
+        self.ends_with("busy", "Notion: .*몇 분 뒤", do="verify")
+        self.assertEqual(["5.10" in self.marks(app) for app in ("discord", "notion", "mattermost")], [True, False, True])
+        self.busy = ()
+        self.done(do="verify")
+        self.assertEqual(self.at(), ("wiki", None))
 
     def test_verify_finds_a_task_that_is_gone_and_a_run_that_failed(self):
         self.set_up("discord", "notion", to="wiki")

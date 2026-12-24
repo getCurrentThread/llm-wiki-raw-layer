@@ -409,13 +409,16 @@ def turn_on(job):
         raise Failed("config")
 
 
-def preview(job):
-    """llm.md 5.7, and before it that a scheduled run will end in time: three quarters of its limit at most."""
-    seconds = [int(s) for line, _step, _rc in last_steps(job.app) for s in re.findall(r"seconds=(\d+)", line)]
-    if sum(seconds) >= limit(job.app) * 3 / 4:
+def in_time(job):
+    """Before the app is made ready for its task: a scheduled run has to end before Windows ends it."""
+    if slow(job.app):
         raise Failed("slow")
-    job.done("manage.py", "schedule", "install", job.app, "--config", held(job.app), "--python", sys.executable,
-             "--dry-run")
+
+
+def slow(app):
+    """Whether the newest run took more than three quarters of what a scheduled one may."""
+    seconds = [int(s) for line, _step, _rc in last_steps(app) for s in re.findall(r"seconds=(\d+)", line)]
+    return sum(seconds) >= limit(app) * 3 / 4
 
 
 def limit(app):
@@ -428,6 +431,11 @@ def reached(job):
     """{app: how far it is} of the chosen apps."""
     job.look()
     return {app: setup.place(app, job.seen[app]) for app in setup.settings(data())[1]["apps"]}
+
+
+def busy(job, app):
+    """Whether a run holds the app's index now: how far the app is cannot be seen then."""
+    return job.seen[app]["index"]["state"] == "busy"
 
 
 def data():
@@ -480,7 +488,7 @@ def last_result(job, app, task):
 def register(job):
     """llm.md 5.8 for all apps that are so far, behind one prompt, then 5.9. A task that was there and has run is not
     started, and the status that came with it is that of its last run. When all of them are registered and only their
-    last run did not go well, they are started again."""
+    last run did not go well, they are started again. One that cannot go on now does not hold up the others."""
     at, since = reached(job), f"{setup._now():%Y-%m-%dT%H:%M:%SZ}"
     apps = [app for app, place in at.items() if place == PATH.index("register") or
             place > PATH.index("register") and app in job.replace]
@@ -495,10 +503,12 @@ def register(job):
         if not good and all(place < PATH.index("register") for place in at.values()):
             raise Failed("order")
         return False
-    tasks = elevated(job, "run", apps) if all(marked.get(app) for app in apps) else elevated(
-        job, "install", apps, *(x for app in apps if app in job.replace for x in ("--replace", app)))
-    bad, started = {}, []
-    for app in apps:
+    bad, started = {app: "busy" if busy(job, app) else "slow" for app in apps
+                    if busy(job, app) or not marked.get(app) and slow(app)}, []
+    able = [app for app in apps if app not in bad]
+    tasks = {} if not able else elevated(job, "run", able) if all(marked.get(app) for app in able) else elevated(
+        job, "install", able, *(x for app in able if app in job.replace for x in ("--replace", app)))
+    for app in able:
         reason = not_there(job, app, tasks[app])
         if not reason:
             job.mark(app, "5.8")
@@ -564,9 +574,11 @@ def verify(job):
         [app for app, place in at.items() if place == len(PATH)]
     if not apps:
         raise Failed("order")
-    bad, tasks = {}, elevated(job, "status", apps)
+    bad = {app: "busy" for app in apps if busy(job, app)}
+    able = [app for app in apps if app not in bad]
+    tasks = elevated(job, "status", able) if able else {}
     job.write(step="모은 글을 확인하는 중입니다.")
-    for app in apps:
+    for app in able:
         if reason := not_there(job, app, tasks[app]) or last_result(job, app, tasks[app]):
             bad[app] = reason
             continue
@@ -708,7 +720,9 @@ def all_sent(job):
 FILL = Step("이 PC에서 쓸 폴더를 찾는 중입니다.", command(BOOT, "config", "defaults", "{app}", ok=(0, 3)), "5.3")
 SIGN_IN = Step("읽을 수 있는지 확인하는 중입니다.", sign_in, "5.4")
 PROOF = Step("가져온 글을 확인하는 중입니다.", proof)
-PREVIEW = Step("예약할 수 있는지 확인하는 중입니다.", preview, "5.7")
+IN_TIME = Step("예약 실행이 제시간에 끝날지 확인하는 중입니다.", in_time)
+PREVIEW = Step("예약할 수 있는지 확인하는 중입니다.", command("manage.py", "schedule", "install", "{app}", "--config",
+                                                "{config}", "--python", sys.executable, "--dry-run"), "5.7")
 JOBS = {
     "protect": [Step("데이터 폴더의 권한을 고치는 중입니다. Windows 권한 창이 뜨면 ‘예’를 누릅니다.", protect)],
     "make": [Step("폴더와 설정 파일을 만드는 중입니다.",
@@ -725,10 +739,10 @@ JOBS = {
     "key": [Step("카카오톡을 다시 시작하고 열쇠를 찾는 중입니다. 카카오톡이 로그인을 물으면 로그인합니다.", find_key, "6.5.2"),
             FILL],          # with the key the settings are whole
     "first": [SIGN_IN, Step("조금만 먼저 가져오는 중입니다.", first_some), PROOF],
-    ("first", "kakaotalk"): [Step("대화를 읽는 중입니다. 많으면 오래 걸립니다.", capture), PROOF, PREVIEW],
+    ("first", "kakaotalk"): [Step("대화를 읽는 중입니다. 많으면 오래 걸립니다.", capture), PROOF, IN_TIME, PREVIEW],
     "all": [Step("나머지를 가져오는 중입니다. 많으면 오래 걸립니다.", the_rest,
                  unless=lambda job: "genesis_complete" in job.seen[job.app]["checkpoints"]), PROOF,
-            Step("새 글도 계속 가져오게 켜는 중입니다.", turn_on, "5.6"), PREVIEW],
+            IN_TIME, Step("새 글도 계속 가져오게 켜는 중입니다.", turn_on, "5.6"), PREVIEW],
     "register": [Step("예약을 확인하는 중입니다.", register)],
     "verify": [Step("예약을 확인하는 중입니다.", verify)],
     "skills": [Step("정리 도구를 설치하는 중입니다.", skills)],
@@ -766,7 +780,7 @@ def steps(job):
     """Whether there was nothing to do."""
     if job.what in CARD:
         entry = job.look(job.app)["apps"][job.app]
-        if entry["index"]["state"] == "busy":       # a run holds it, and how far the app is cannot be seen
+        if busy(job, job.app):
             raise Failed("busy")
         at, card = setup.place(job.app, entry), PATH.index(CARD[job.what])
         if at < card:
