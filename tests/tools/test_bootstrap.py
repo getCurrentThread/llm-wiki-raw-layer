@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""tools/bootstrap.py: ties to llm.md (steps, gates), config command refusals and masking, no typed name echoed,
-kakaotalk's steps (llm.md 6.5)."""
+"""tools/bootstrap.py: ties to llm.md (steps, gates), config command refusals and masking, no typed name echoed, a
+config that came from another PC, kakaotalk's steps (llm.md 6.5)."""
 import contextlib
 import io
 import itertools
@@ -281,6 +281,67 @@ class Home(unittest.TestCase):
         return cfg
 
 
+class Moved(Home):
+    """`config moved`: the data folder was copied here from a PC where it lay in another home."""
+    OLD = ("C:\\Users\\someone", "Q:\\Users\\someone", "Q:\\Homes\\some one")        # a user name, a drive, both
+
+    def programs(self):
+        """What the apps read in place, kakaotalk's keystore and the wiki vault."""
+        for rel in ("AppData/Roaming/discord/x", "AppData/Roaming/Notion/notion.db", ".claude/x",
+                    "AppData/Local/Kakao/KakaoTalk/users/0a1b/appstate.dat",
+                    "llm-wiki-data/raw/kakaotalk/keys/keystore.json", "llm-wiki-data/second-brain/x"):
+            self.put(rel)
+
+    def old(self, cfg, home):
+        return json.loads(json.dumps(cfg).replace(json.dumps(str(self.home))[1:-1], json.dumps(home)[1:-1]))
+
+    def test_a_config_of_another_home_becomes_the_one_setup_makes_here(self):
+        self.programs()
+        for app, home in itertools.product(APPS, self.OLD):
+            with self.subTest(app=app, home=home):
+                here = {**self.made(app), APPS[app].wiki[0] + "_wiki_project": str(paths.DATA_PARENT / "second-brain")}
+                self.write(app, self.old(here, home))
+                before = (paths.data_root(app) / "config.json").read_bytes()
+                self.assertTrue(self.probe(app)["config"]["moved"])
+                self.assertEqual(B.next_step(app, self.probe(app), {"state": "not_configured"})[0], "5.3")
+                rc, out, err = self.command("config", "moved", app)
+                self.assertEqual((rc, err, self.config(app)), (0, "", here))
+                self.assertNotRegex(out, "(?i)some ?one|Users")             # no path, the old user name least of all
+                self.assertEqual((paths.data_root(app) / "config.json.prev").read_bytes(), before)
+                self.assertFalse(self.probe(app)["config"]["moved"])
+                self.assertEqual(self.command("config", "moved", app)[0], 2)        # nothing moved: refused
+                self.assertEqual(self.config(app), here)
+
+    def test_what_is_not_here_is_unset_and_what_lay_elsewhere_stays(self):
+        self.write("discord", {**self.made("discord"), "data_root": "C:/USERS/Someone/LLM-wiki-data/raw/discord",
+                               "sources": {"dc_archive": "c:\\users\\someone\\llm-wiki-data\\raw\\discord\\archive"},
+                               "dc_desktop_path": "C:\\Users\\someone\\AppData\\Roaming\\discord",
+                               "dc_wiki_project": "C:\\Users\\someone-else\\vault",
+                               "dc_exclude_patterns": ["C:\\Users\\someone\\x"], "dc_wiki_since": "2026-01"})
+        rc, out, _err = self.command("config", "moved", "discord")
+        root = paths.data_root("discord")
+        self.assertEqual((rc, self.config("discord")), (0, {
+            **self.made("discord"), "data_root": str(root), "sources": {"dc_archive": str(root / "archive")},
+            "dc_desktop_path": "", "dc_wiki_project": "C:\\Users\\someone-else\\vault",
+            "dc_exclude_patterns": ["C:\\Users\\someone\\x"], "dc_wiki_since": "2026-01"}))
+        self.assertIn("dc_desktop_path unset", out)
+        self.assertEqual(B.next_step("discord", self.probe("discord"), None)[0], "6.2")
+        self.programs()                                         # Discord is installed: the default takes over
+        self.assertEqual(self.command("config", "defaults", "discord")[0], 0)
+        self.assertEqual(self.config("discord")["dc_desktop_path"], str(self.home / "AppData/Roaming/discord"))
+
+    def test_a_config_of_this_pc_is_refused(self):
+        other = paths.data_root("another-name")                 # a data root the owner chose inside the data parent
+        other.mkdir(parents=True)
+        for root in (paths.data_root("notion"), other, "<DATA_PARENT>\\raw\\notion", None):
+            with self.subTest(root):
+                self.write("notion", {**self.made("notion"), "data_root": root and str(root)})
+                before = self.config("notion")
+                self.assertFalse(self.probe("notion")["config"]["moved"])
+                self.assertEqual(self.command("config", "moved", "notion")[0], 2)
+                self.assertEqual(self.config("notion"), before)
+
+
 class Kakaotalk(Home):
     """kakaotalk is an app like the others: its steps, one after the other as a PC is set up (llm.md 6.5)."""
 
@@ -338,7 +399,7 @@ class NoEcho(unittest.TestCase):
         shapes = (["config", "set", "fake", "{m}", "1"], ["config", "set", "fake", "fk_sync", "true", "{m}", "x"],
                   ["config", "set", "fake", "{m}"], ["config", "set", "{m}", "fk_sync", "true"],
                   ["config", "set", "fake", "-"], ["config", "get", "{m}"], ["config", "defaults", "{m}"],
-                  ["config", "get", "fake", "{m}"], ["config", "{m}", "fake"],
+                  ["config", "moved", "{m}"], ["config", "get", "fake", "{m}"], ["config", "{m}", "fake"],
                   ["checkpoint", "show", "{m}"], ["checkpoint", "mark", "fake", "{m}"], ["checkpoint", "clear", "fake", "{m}"],
                   ["checkpoint", "mark", "fake", "5.1", "--field", "{m}=1"], ["checkpoint", "mark", "fake", "5.1", "{m}"],
                   ["checkpoint", "{m}", "fake"], ["doctor", "--app", "{m}"], ["_probe", "{m}"], ["agents", "{m}"],

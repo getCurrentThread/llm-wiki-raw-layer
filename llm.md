@@ -107,7 +107,7 @@ repeating them.
 | `capture` | 0 ok · 3 suspect · 75 busy or skipped · 2 refused · 1 error (the header of `rawlayer/core/capture.py`); 75 is also returned below the disk floor (nothing committed) |
 | `-m <app>.fetch` | 0 ok · 75 `errors` above 0, busy, a network or API failure, or another non-auth category · 2 `auth_required`, `auth_failed`, `account_changed` (the last only from a sync run, never from `--auth-check`) · 1 config or unexpected error · with `--capture`, a non-zero code of its `capture` step (the row above) is returned as is |
 | `check` | 0 · 1 errors (including `differing_rows>0`) · 2 config refused. It does not test the ACL or Windows Search. |
-| `tools/bootstrap.py` | 0 ok · 3 needs attention (`doctor`: an item under `need attention`; `config`: placeholders left or the config refused; `agents status`: an item not current; `agents uninstall`: an item kept) · 2 refused, nothing written (usage, a key or value the app refuses, an edit that would make an accepted config refused) · 1 error |
+| `tools/bootstrap.py` | 0 ok · 3 needs attention (`doctor`: an item under `need attention`; `config`: placeholders left or the config refused; `agents status`: an item not current; `agents uninstall`: an item kept) · 2 refused, nothing written (usage, a key or value the app refuses, an edit that would make an accepted config refused, `config moved` on a config of this PC) · 1 error |
 
 The exit codes of `search`, `setup`, `images`, `schedule` and `mattermost.fetch --login` are in the docstrings of
 `rawlayer/core/search.py`, `rawlayer/commands/setup.py`, `rawlayer/commands/images.py`, `rawlayer/schedule.py` and
@@ -244,6 +244,12 @@ ACL.
   `--force`, which needs the owner's approval (rule 10).
 - Pass a list as one argument: `'["one", "two"]'`.
 - Never end a quoted Windows path with a backslash.
+
+**A config from another PC.** Data copied from another PC, user name or drive brings a `<CFG>` that names the old
+paths: doctor's `next` is 5.3 and says so. Run `python -s -B tools/bootstrap.py config moved <app>`, then
+`config defaults <app>`. `config moved` points every path under the old profile at this one; a path that is not here (an
+app not installed yet) becomes unset, and doctor names the step that fills it. Then go on where doctor says; the
+scheduled task has to be installed anew (5.7–5.10).
 
 If the tool itself exits 1 (an error), stop and report; never fall back to a text edit of `<CFG>`.
 

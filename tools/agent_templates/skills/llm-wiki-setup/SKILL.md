@@ -17,10 +17,10 @@ The tool the runbook uses, run {{WHERE}} (`BOOT` below):
    means live. Use `--json` when you need the fields, and `--app <app>` for one app.
 3. For each app the owner named, follow its card in section 6 from the step `next` names, after reading the steps
    before it. Pass every gate before the next step; when a gate fails, stop and report (section 10).
-4. Edit configs only with `BOOT config set <app> <key> <value> ...` and `BOOT config defaults <app>` (llm.md 5.0
-   and 5.3). They never print values, and neither do you: no tokens, client files, URLs of the owner's servers or
-   exclusion patterns in messages. After a gate passes, record it with `BOOT checkpoint mark <app> <step>` (the
-   steps and fields that 5.0 lists).
+4. Edit configs only with `BOOT config set <app> <key> <value> ...`, `BOOT config defaults <app>` and, for data that
+   came from another PC or user name, `BOOT config moved <app>` (llm.md 5.0 and 5.3). They never print values, and
+   neither do you: no tokens, client files, URLs of the owner's servers or exclusion patterns in messages. After a
+   gate passes, record it with `BOOT checkpoint mark <app> <step>` (the steps and fields that 5.0 lists).
 5. [human] steps (sign-ins, consent, Windows Search) go to the owner through the 7.1 handshake: say
    exactly what to do, then wait. [elevated] steps go through one batched UAC prompt (7.2).
 6. Report by section 10: the steps run, their gates and exit codes, and aggregates only.

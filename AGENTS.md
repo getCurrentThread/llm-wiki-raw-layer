@@ -11,7 +11,7 @@ command's `--help` is its documentation. Data lives outside the repository.
   sends pictures to Claude, `collect --prune` deletes: only on an explicit yes. An `admin.py` writes outward (posts,
   channels, messages): first its read-only step (`plan`, `check`) or `--dry-run`.
 - Setup, health and recovery follow `llm.md`, read whole first; start with `python -s -B tools/bootstrap.py doctor`
-  and edit a config only with its `config set` / `config defaults`, which print no values.
+  and edit a config only with its `config set` / `defaults` / `moved`, which print no values.
 - Never ask for a token or password in chat, and never print or read back a token file, client JSON, `.env` or
   key. Credentials move as files.
 - kakaotalk reads the owner's own signed-in client on this machine, local-only (`kakaotalk/README.md`, "Scope

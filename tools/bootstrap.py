@@ -2,7 +2,7 @@
 """python -s -B <PROJECT>/tools/bootstrap.py <command> ... -- the setup steps of llm.md as commands, for the agent
 that brings this project's apps into live operation. Standard library only; it runs from any folder.
 
-  doctor | config get|set|defaults <app> | checkpoint show|mark|clear <app> | agents status|install|uninstall
+  doctor | config get|set|defaults|moved <app> | checkpoint show|mark|clear <app> | agents status|install|uninstall
 
 `--help` says what each command does and takes; llm.md says when to run it (doctor: section 4; config and checkpoint:
 5.0 and 5.3; agents: 11). Every path printed is masked (<DATA_PARENT>, <PROJECT>, <HOME>, <user>), and no config
@@ -437,6 +437,7 @@ def probe(app):
         c.update(readable=False, why=str(e) if isinstance(e, ValueError) else type(e).__name__)
         return out
     c["readable"] = True
+    c["moved"] = moved(raw)
     c["placeholders"] = placeholders(raw)
     defaults = {op.key: op.default for op in a.options}
     sync_key = next((k for k in defaults if k.endswith("_sync")), None)
@@ -532,6 +533,9 @@ def _next_step(app, p, idx):
         return "5.1", f"no config yet: python -s -B manage.py setup {app}"
     if not c.get("readable"):
         return "9", "config.json is not a readable JSON object" + (f" ({c['why']})" if c.get("why") else "")
+    if c.get("moved"):
+        return "5.3", ("config.json came from another PC, user name or drive: config moved "
+                       f"{app}, then config defaults {app}")
     unmet = _unmet(app, p, c)
     if unmet and app == "kakaotalk":        # Config refuses its sources until they are there, and does not say which
         return unmet
@@ -893,6 +897,48 @@ def _kind(v):
         type(v), type(v).__name__)
 
 
+def moved(cfg):
+    """True when the config came here with the data from another PC, user name or drive: its data root is no folder of
+    this PC's data parent. (A data root elsewhere inside the data parent is one the owner chose.)"""
+    from rawlayer.capture import paths  # noqa: PLC0415
+    root = cfg.get("data_root")
+    return isinstance(root, str) and os.path.isabs(root) and not (os.path.isdir(root) and
+                                                                  paths.inside(root, paths.DATA_PARENT))
+
+
+def config_moved(a_):
+    """`config moved <app>`: a path in the old data root becomes the same path in this one, and one elsewhere in the old
+    home (the folder that held the old data parent) the same path in this home when it is there, else unset (""). A
+    path outside the old home stays, and so do the lists, which hold names and patterns."""
+    from rawlayer.capture import paths  # noqa: PLC0415
+    a, path, cfg = _app_config(a_.app)
+    if not moved(cfg):
+        raise Refused(f"{a.label}'s config.json is of this PC: nothing moved")
+    parent, old = Path(paths.DATA_PARENT), cfg["data_root"]
+    home = next((p.parent for p in Path(os.path.abspath(old)).parents if p.name.casefold() == parent.name.casefold()),
+                None)
+
+    def here(value):
+        if not isinstance(value, str) or not os.path.isabs(value):
+            return value
+        for was, now, sure in ((old, path.parent, True), (home, parent.parent, False)):
+            if was is not None and _inside(value, was):
+                new = os.path.normpath(os.path.join(now, os.path.relpath(value, was)))
+                return new if sure or os.path.exists(new) else ""
+        return value
+
+    said = []
+    for prefix, part in (("", cfg), ("sources.", cfg.get("sources"))):
+        for key, value in part.items() if isinstance(part, dict) else ():
+            part[key] = here(value)
+            if part[key] != value:
+                said.append(f"{prefix}{key} " + ("moved" if part[key] else "unset: it is not on this PC"))
+    write_config(path, cfg, _keeps_accepted(path))
+    for ln in said:
+        _out(f"config: {a.label} {ln}")
+    return _validate(a, path, cfg)
+
+
 def config_set(a_):
     a, path, cfg = _app_config(a_.app)
     if a_.pairs == ["-"]:
@@ -1079,6 +1125,8 @@ def parser():
     s.add_argument("--force", action="store_true", help="allow v, impl and data_root")
     d = cs.add_parser("defaults")
     d.add_argument("app")
+    m = cs.add_parser("moved", help="point a config.json that came from another PC, user name or drive at this one")
+    m.add_argument("app")
     p = sub.add_parser("checkpoint", help="the llm.md gates an app has passed")
     p.add_argument("action", choices=("show", "mark", "clear"))
     p.add_argument("app")
@@ -1113,7 +1161,7 @@ def _dispatch(a):
         print(json.dumps(probe(a.app), ensure_ascii=False))
         return 0
     if a.command == "config":
-        return {"get": config_get, "set": config_set, "defaults": config_defaults}[a.action](a)
+        return {"get": config_get, "set": config_set, "defaults": config_defaults, "moved": config_moved}[a.action](a)
     if a.command == "checkpoint":
         if a.action == "mark" and not a.gate:
             raise Refused("mark needs a GATE")
