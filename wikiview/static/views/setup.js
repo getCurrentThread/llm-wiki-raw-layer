@@ -7,8 +7,8 @@
 import {h, icon} from "../dom.js";
 import {appName as nameOf} from "./messages.js";
 import {count, length} from "./runs.js";
-import {AGAIN, CARDS, chosen, DONE, engineOf, names, OFFERED, open, OWN, programs, QUIET, ripe, stepOf, TASK, TASKS,
-        unit, vaultOf} from "./setup-cards.js";
+import {AGAIN, CARDS, DONE, engineOf, OFFERED, open, OWN, programs, quiet, ripe, stepOf, TASK, TASKS, unit,
+        unregistered, vaultOf} from "./setup-cards.js";
 
 const FRESH = 3000;                                     // ms for which an answer is not asked for again
 // ms in which a press cannot be meant for what has just come up: nobody reacts that fast, and a question has to be read
@@ -390,8 +390,10 @@ function mount(root, ctx) {
   function drawOverview() {
     const {apps, wiki, cards} = state, going = Object.values(state.jobs ?? {}).filter(job => job.state === "running");
     if (!changed("card", {...state, jobs: null}, going.map(job => [job.app, job.what]), problem)) return;
-    const first = next(null), quiet = chosen(state).filter(app => apps[app].quiet_days >= QUIET);
-    const button = (words, ref, kind = "btn") => h("button", {class: kind, onclick: () => to(ref)}, words);
+    const first = next(null), silent = quiet(state), tasks = {card: unregistered(state) ? "register" : "verify"};
+    /** The way to a card, none to one that this PC does not have. */
+    const button = (words, ref, kind = "btn") =>
+      cards.some(row => same(row, ref)) && h("button", {class: kind, onclick: () => to(ref)}, words);
     const cardOf = job => ({card: Object.keys(CARDS).find(name => CARDS[name].jobs?.includes(job.what)), app: job.app});
     const title = h("h2", {tabindex: "-1"}, first ? "아직 끝나지 않은 단계가 있습니다"
       : going.length ? "실행 중인 작업이 있습니다" : "설정이 모두 끝났습니다");
@@ -401,13 +403,13 @@ function mount(root, ctx) {
         pc && h("p", null, `‘${stepOf(cardOf(pc))}’ 단계를 실행하고 있습니다.`),
         first ? h("p", null, `다음은 ${first.app ? `${nameOf(first.app)}의 ` : ""}‘${stepOf(first)}’ 단계입니다.`)
           : !going.length && h("p", null, "앱을 더하거나 고른 것을 바꿀 때 이 화면을 다시 엽니다."),
-        quiet.length > 0 && notes([`${names(quiet)}의 예약이 ${Math.max(...quiet.map(app => apps[app].quiet_days))}일 `
+        silent.length > 0 && notes([`${silent.map(app => `${nameOf(app)}의 예약이 ${apps[app].quiet_days}일`).join(", ")} `
           + "동안 실행되지 않았습니다. Windows를 다시 설치했거나 PC를 옮겼다면 예약이 사라졌을 수 있습니다."]),
         late.length > 0 && h("div", {class: "buttons"}, h("span", {class: "hint"}, "미뤄 둔 단계"),
           late.map(row => button(stepOf(row), row, "btn small"))),
         h("div", {class: "buttons"}, first && button("이어서 설정", first, "btn btn-primary"),
           pc && button("진행 보기", cardOf(pc)),
-          quiet.length > 0 && button("예약 확인", {card: "verify"}, first ? "btn" : "btn btn-primary"))),
+          silent.length > 0 && !same(first, tasks) && button(stepOf(tasks), tasks, first ? "btn" : "btn btn-primary"))),
       h("section", null, h("h2", null, "앱"),
         Object.keys(apps).filter(app => apps[app].chosen || apps[app].configured).map(app => appRow(app)),
         h("div", {class: "buttons"}, button("앱 추가", {card: "apps"}))),
@@ -418,10 +420,12 @@ function mount(root, ctx) {
         : [h("p", null, "아직 만들지 않았습니다. 검색만 쓸 때는 없어도 됩니다."),
            h("div", {class: "buttons"}, button("위키 만들기", {card: "wiki"}))]),
       wiki?.vaults.length > 0 && h("section", null, h("h2", null, "위키의 예약"),
-        Object.entries(TASKS).map(([task, [name, when, what]]) => row(name,
-          [`${when}. ${what}`, !OFFERED.includes(task) && !wiki.tasks[task] && " 이 화면에서는 등록하지 않습니다."],
-          h("span", {class: wiki.tasks[task] ? "chip on" : "chip"}, wiki.tasks[task] ? "등록됨" : "없음"),
-          OFFERED.includes(task) && !wiki.tasks[task] && button("등록", {card: "tasks"}, "btn small")))),
+        Object.entries(TASKS).map(([task, [name, when, what]]) => {
+          const there = wiki.tasks[task];
+          const enter = !there && OFFERED.includes(task) && button("등록", {card: "tasks"}, "btn small");
+          return row(name, [`${when}. ${what}`, !there && !enter && " 이 화면에서는 등록하지 않습니다."],
+                     h("span", {class: there ? "chip on" : "chip"}, there ? "등록됨" : "없음"), enter);
+        })),
       h("section", null, h("h2", null, "프로그램"), h("p", null, state.programs.map(row =>
         `${row.name} ${row.state === "ok" ? row.version : "없음"}`).join(", ")),
         h("div", {class: "buttons"}, button("프로그램 확인", {card: "programs"}))),
@@ -438,7 +442,7 @@ function mount(root, ctx) {
         : back ? ["건너뜀", "", "이 앱의 설정을 건너뛰었습니다."]
         : todo ? ["설정 중", "", [`다음은 ‘${stepOf(todo)}’ 단계입니다.`, CARDS[todo.card].mine && " 직접 할 일이 있습니다."]]
         : TASK[info.task] ? ["확인 필요", "bad", `${TASK[info.task]}.`]
-        : info.quiet_days >= QUIET ? ["멈춤", "bad", `${info.quiet_days}일 동안 실행되지 않았습니다.`]
+        : silent.includes(app) ? ["멈춤", "bad", `${info.quiet_days}일 동안 실행되지 않았습니다.`]
         : cards.some(row => row.card === "register" && row.state !== "done") ? ["예약 전", "", "예약을 등록하면 스스로 모읍니다."]
         : ["켜짐", "on", ""];
       const facts = [info.total > 0 && `${unit(app)} ${count(info.total)}개`,

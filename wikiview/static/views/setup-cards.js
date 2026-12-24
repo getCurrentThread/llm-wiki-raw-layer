@@ -29,7 +29,7 @@ import {count, dollars} from "./runs.js";
 export const AGAIN = "again";
 const FOLDER = "내 사용자 폴더의 llm-wiki-data";
 const UAC = "Windows 권한 창이 한 번 뜹니다. ‘예’를 눌러야 진행됩니다.";
-export const names = apps => apps.map(nameOf).join(", ");
+const names = apps => apps.map(nameOf).join(", ");
 export const chosen = state => Object.keys(state.apps).filter(app => state.apps[app].chosen);
 /** The vault an app's texts go to. */
 export const vaultOf = app => app === "claudecode" ? "dev-brain" : "second-brain";
@@ -191,7 +191,16 @@ export const stepOf = ({card, app}) => {
 const LITTLE = {claudecode: "대화 파일 20개", discord: "채널 5개", notion: "문서 3개", gmail: "메일 200통",
                 mattermost: "채널 20개"};
 /** Days without a run from which on something is wrong with a task. */
-export const QUIET = 2;
+const QUIET = 2;
+/** The chosen apps whose task has not run for that long. Only one that has a task can be late: its last check on this
+ *  Windows was good, or the card `register` is done. */
+export function quiet(state) {
+  const all = state.cards.some(row => row.card === "register" && row.state === "done") && ripe(state).ready || [];
+  return chosen(state).filter(app => state.apps[app].quiet_days >= QUIET
+    && (state.apps[app].checked || state.apps[app].task === "registered" || all.includes(app)));
+}
+/** Whether a task is still to be registered: that comes before a look at them. */
+export const unregistered = state => state.cards.some(row => row.card === "register" && open(row));
 const EVERY = {notion: 6};                              // hours between two runs of the task; 3 of the others
 /** What the last look at an app's task said of it: only an administrator's process sees the task. */
 const taskOf = (c, app) => c.job?.apps?.[app] ?? c.state.apps[app].task;
@@ -589,9 +598,11 @@ export const CARDS = {
     title: () => "예약이 잘 실행되는지 확인합니다",
     text: () => ["등록한 예약이 있는지, 마지막 실행이 끝까지 됐는지 Windows에 물어봅니다. 바뀌는 것은 없습니다. 다른 계정으로 실행되는 "
       + "예약이라 권한이 필요합니다."],
-    warn: () => [UAC],
-    press: () => "예약 확인", body: () => ({do: "verify"}), jobs: ["verify"], skip: "나중에",
-    wants: c => chosen(c.state).some(app => c.state.apps[app].quiet_days >= QUIET),
+    warn: c => unregistered(c.state) ? [] : [UAC],
+    result: c => unregistered(c.state) ? ["아직 등록하지 않은 예약이 있습니다. 예약부터 등록합니다."] : [],
+    go: c => unregistered(c.state) && (() => c.go("register")),
+    press: c => unregistered(c.state) ? "예약 등록으로 가기" : "예약 확인", body: () => ({do: "verify"}), jobs: ["verify"],
+    skip: "나중에", wants: c => quiet(c.state).length > 0,
     done: () => ["모든 예약이 마지막까지 잘 실행됐습니다."], again: () => "다시 확인하기"},
 
   // ---------- the wiki

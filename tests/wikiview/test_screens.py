@@ -716,6 +716,49 @@ tell([card(), find("파일 수 세기").disabled]);""", rooms={"rooms": [], "cho
         self.assertIn("보낼 수 있는 대화방이 아직 없습니다", said)
         self.assertTrue(off)
 
+    def test_the_way_after_a_new_windows(self):
+        """leads to the registration, for a look at tasks that are gone helps nobody; and days without a run are not
+        counted for an app that has no task yet."""
+        own = ("make:discord done", "all:discord done", "all:notion done")
+        apps = {"discord": {"quiet_days": 5, "total": 9}, "notion": {"quiet_days": 3, "total": 9}}
+        never = setup_state(*own, "register now", "verify", apps=apps)
+        ran = setup_state(*own, "register done", "verify done", apps=apps)
+        gone = setup_state(*own, "register now", "verify", apps=apps, jobs={"pc": {
+            "what": "verify", "app": None, "state": "failed", "reason": "absent", "seconds": 3, "step": "",
+            "apps": {"discord": "failed"}, "message": "Discord: 예약이 없습니다. ‘예약 등록’ 단계에서 다시 등록합니다."}})
+        first, days, failed, there, posts = self.done(never, "overview", """
+const first = root.innerText;
+await show(given.ran, "overview");
+const days = root.innerText;
+await press("예약 확인");
+answer = () => {
+  state = given.gone;
+  return {started: true};
+};
+await press("예약 확인");
+await wait(1500);
+const failed = card();
+await press("예약 등록으로 가기");
+tell([first, days, failed, card(), posts]);""", ran=ran, gone=gone)
+        self.assertNotIn("일 동안", first)
+        self.assertNotIn("예약 확인", first)
+        self.assertIn("Discord의 예약이 5일, Notion의 예약이 3일 동안 실행되지 않았습니다", days)
+        self.assertIn("예약이 없습니다", failed)
+        self.assertNotIn("Windows 권한 창", failed)
+        self.assertIn("새 글을 스스로 모으게 합니다", there)
+        self.assertEqual(posts, [{"do": "verify"}])
+
+    def test_no_button_without_its_card(self):
+        """dev-brain alone has no tasks of the wiki to register."""
+        cards = ("send:claudecode done", "register done", "wiki done", "engine done")
+        states = [setup_state(*cards, *more, wiki={"wanted": True, "vaults": ["dev-brain"], "uses": {
+            "dev-brain": "claude-code"}}) for more in ((), ("tasks",))]
+        found = self.done(states[0], "overview", """
+const found = [Boolean(find("등록"))];
+await show(given.states[1], "overview");
+tell([...found, Boolean(find("등록"))]);""", states=states)
+        self.assertEqual(found, [False, True])
+
     def signed_out(self, engine, reason, **uses):
         """A PC whose last sign-in was refused, in the words of the job."""
         return setup_state("engine done", "send:discord now", wiki={"wanted": True, "vaults": list(uses), "uses": uses},
