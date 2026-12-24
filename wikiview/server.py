@@ -24,9 +24,9 @@ from lint_structural import CODE, FM
 from rawlayer.capture.publicout import fault
 from rawlayer.core.search import Fail
 
-from . import edit, find, graph, machine, messages, sources, status, vault
+from . import edit, find, graph, ingest, machine, messages, sources, status, vault
 
-FEATURES = (sources, edit, graph, status, messages, machine)
+FEATURES = (sources, edit, graph, status, ingest, messages, machine)
 STATIC = Path(__file__).with_name("static")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
@@ -49,6 +49,7 @@ class Site:
         self._unread = set(self.names())    # those there at the start that warm() has yet to read
         self._loading = {name: threading.Lock() for name in vault.STATES}
         self._indexing = {name: threading.Lock() for name in vault.STATES}
+        self.started, self.starting = {}, threading.Lock()      # vault -> the ingest.Started of this server
 
     def names(self):
         return [name for name in vault.STATES if (self.data / name / "wiki").is_dir()]

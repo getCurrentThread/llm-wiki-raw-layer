@@ -64,6 +64,21 @@ def held(data, name):
         return runner.held(data / "jobs" / STATES[name] / "ingest.lock")
 
 
+def runs(data, name):
+    """The last runs of the vault's ingest, as its progress answer has them."""
+    locked, folder = held(data, name), data / "jobs" / STATES[name]
+    return _all_runs(folder, locked, locked and _goes(folder, folder / "state.json"))
+
+
+def calls(data, name, engine, model):
+    """The records of the calls that went well in the vault's ingest, by this engine and model, the newest last. A
+    service names its model more exactly than the settings do: sonnet is claude-sonnet-5-6. A record that names none is
+    from before there was a choice, of the first model."""
+    log, first = data / "jobs" / STATES[name] / "run.log", engines.ENGINES[engines.DEFAULT].model
+    return [r for r in (_records(log) if log.exists() else ()) if r.get("kind") in ("batch", "part")
+            and r["outcome"] == "ok" and r.get("engine", engines.DEFAULT) == engine and model in r.get("model", first)]
+
+
 def _folders(data, name):
     """{"ingest": (state folder, folder of its sources)} of a vault, and for dev-brain "digest": its monthly digests,
     written under the lock of its ingest and made from no source."""
