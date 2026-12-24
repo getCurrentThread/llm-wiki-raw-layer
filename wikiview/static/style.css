@@ -132,6 +132,7 @@ mark { border-radius: 3px; background: var(--mark); color: inherit; }
   border: 0; border-radius: 9px; background: none; color: var(--muted);
 }
 .rail-btn:hover { background: var(--soft); color: var(--fg); }
+.rail-btn:disabled { background: none; color: var(--muted); opacity: .35; cursor: default; }
 .rail-btn[aria-current] { background: color-mix(in srgb, var(--fg) 9%, transparent); color: var(--fg); }
 .rail-btn .badge { position: absolute; top: -3px; right: -5px; }
 

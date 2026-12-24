@@ -1,21 +1,26 @@
 # -*- coding: utf-8 -*-
-"""What the page "이 PC" is told of a PC. The registry, the PATH and the programs are made up: the tests neither
-depend on what this PC has nor start any of it."""
+"""What the page "이 PC" is told of a PC, and the viewer on one where nothing is set up. The registry, the PATH and the
+programs are made up: the tests neither depend on what this PC has nor start any of it."""
 import contextlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.request import Request, urlopen
 
 from tests.wikiview import fixtures
 from wikiview import machine, server
 
 import engine_cli
 
+EDGE = Path(os.environ.get("ProgramFiles(x86)", ""), "Microsoft/Edge/Application/msedge.exe")
+run = subprocess.run            # Pc replaces it
 MACHINE = r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
 
 
@@ -170,6 +175,77 @@ class Pythons(Pc):
         self.python("3.12.4").unlink()
         self.assertEqual(self.states()["python"], ("missing", None))
         self.assertNotIn("python.exe", [exe.name for exe in self.started])
+
+
+class NoVault(Pc):
+    """The viewer over a real socket with an empty data folder, on the PC without programs."""
+
+    def setUp(self):
+        super().setUp()
+        self.data = self.disk / "data"
+
+    def serve(self):
+        httpd = self.enterContext(server.Server(self.data, 0))
+        threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(httpd.reader.join)
+        self.addCleanup(httpd.shutdown)
+        return httpd
+
+    def get(self, httpd, path):
+        with urlopen(Request(f"http://{httpd.hosts[0]}{path}", headers={"X-Wiki-Token": httpd.token})) as answer:
+            return json.load(answer)
+
+    def test_the_routes(self):
+        httpd = self.serve()
+        self.assertEqual(self.get(httpd, "/api/vaults"), {"vaults": []})
+        answer = self.get(httpd, "/api/machine")
+        self.assertEqual((len(answer["programs"]), answer["vaults"]), (4, []))
+
+    def test_a_vault_that_is_set_up_later(self):
+        """opens without a new start of the server, which reads only the vaults of its start ahead."""
+        httpd = self.serve()
+        self.assertEqual(self.get(httpd, "/api/vaults"), {"vaults": []})
+        fixtures.make(self.data)
+        self.assertEqual(self.get(httpd, "/api/machine")["vaults"], ["second-brain", "dev-brain"])
+        self.assertEqual([(v["name"], v["ready"]) for v in self.get(httpd, "/api/vaults")["vaults"]],
+                         [("second-brain", True), ("dev-brain", True)])
+        self.assertTrue(self.get(httpd, "/api/tree?vault=second-brain")["pages"])
+
+    def screen(self, address=""):
+        """{title, view: the one that is open, rail: {view: whether it can be chosen}, list: whether the list of pages
+        shows} at the address, in a tab that has the token."""
+        httpd = self.serve()
+        for name, text in (("start.html", '<script type="module" src="/static/start.js"></script>'), ("start.js", (
+                f"sessionStorage.setItem('token', '{httpd.token}'); location.replace({json.dumps('/' + address)})"))):
+            fixtures.write(self.disk / name, text)
+            httpd.files[f"/static/{name}"] = self.disk / name
+        dom = run([EDGE, "--headless=new", "--no-first-run", f"--user-data-dir={self.disk / 'profile'}",
+                   "--virtual-time-budget=10000", "--dump-dom", f"http://{httpd.hosts[0]}/static/start.html"],
+                  capture_output=True, timeout=120).stdout.decode()
+        return {"title": re.search("<title>(.*?)</title>", dom)[1],
+                "view": re.search('<div class="view"[^>]* data-view="(.*?)"', dom)[1],
+                "rail": {name: "disabled" not in rest for name, rest in
+                         re.findall(r'<button class="rail-btn" data-view="(\w+)"([^>]*)>', dom)},
+                "list": "hidden" not in re.search('<aside class="left[^>]*>', dom)[0]}
+
+    @unittest.skipUnless(EDGE.is_file(), "Edge draws the page")
+    def test_the_shell(self):
+        """It opens on "이 PC", also at the address of a view that needs a vault; those cannot be chosen."""
+        for address in ("", "#/second-brain/progress/x", "#//machine/"):
+            with self.subTest(address):
+                got = self.screen(address)
+                self.assertEqual((got["title"], got["view"], got["list"]), ("이 PC", "machine", False))
+                self.assertEqual((got["rail"]["machine"], got["rail"]["wiki"], got["rail"]["search"]),
+                                 (True, False, False))
+
+    @unittest.skipUnless(EDGE.is_file(), "Edge draws the page")
+    def test_the_shell_with_a_vault(self):
+        fixtures.make(self.data)
+        got = self.screen()
+        self.assertEqual((got["view"], got["list"], all(got["rail"].values()), list(got["rail"])[-1]),
+                         ("wiki", True, True, "machine"))
+        got = self.screen("#/dev-brain/machine/")
+        self.assertEqual((got["title"], got["view"]), ("이 PC · dev-brain", "machine"))
 
 
 if __name__ == "__main__":

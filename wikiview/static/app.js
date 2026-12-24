@@ -11,7 +11,10 @@ const VIEWS = {
   graph: ["그래프", "M9.5 3h5v5h-5zM3 16h5v5H3zM16 16h5v5h-5zM12 8v4M5.5 16v-4h13v4"],
   lint: ["점검", "M8 4H5v17h14V4h-3M8 3h8v4H8zM8.5 14l2.5 2.5 4.5-5"],
   progress: ["진행", "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18M12 7v5l3.5 2"],
+  machine: ["이 PC", "M3 5h18v11H3zM9 20h6M12 16v4"],
 };
+/** The views that need no vault. The others are disabled on a PC that has none yet, and it starts on "machine". */
+const FREE = ["messages", "machine"];
 const ICONS = {
   back: "M15 5l-7 7 7 7", forward: "M9 5l7 7-7 7",
   left: "M4 4h16v16H4zM9 4v16M15 10l-2 2 2 2", right: "M4 4h16v16H4zM15 4v16M9 10l2 2-2 2",
@@ -114,7 +117,7 @@ function sizes() {
   right.classList.toggle("floating", narrow.right.matches);
   right.style.width = `${kept.right}px`;
   unfolds.right.hidden = open.right || !panel.hasChildNodes();
-  leftHandle.hidden = narrow.left.matches || !open.left;
+  leftHandle.hidden = narrow.left.matches || !open.left || left.hidden;
   rightHandle.hidden = narrow.right.matches || !open.right;
   leftHandle.ariaValueNow = kept.left;
   leftHandle.ariaValueMax = 400;
@@ -159,7 +162,7 @@ function drawTree() {
 
 function drawTitle() {
   heading.textContent = title;
-  document.title = `${dirty ? "● " : ""}${title} · ${at.vault}`;
+  document.title = `${dirty ? "● " : ""}${title}${at.vault ? ` · ${at.vault}` : ""}`;
 }
 
 function toast(text) {
@@ -188,9 +191,12 @@ function named() {
       return "";
     }
   });
-  return {vault: vaults.some(v => v.name === vault) ? vault : at.vault ?? vaults[0].name,
-          view: Object.hasOwn(VIEWS, name) ? name : "wiki", arg: arg.join("/")};
+  return {vault: vaults.some(v => v.name === vault) ? vault : at.vault ?? vaults[0]?.name ?? "",
+          view: Object.hasOwn(VIEWS, name) && usable(name) ? name : vaults.length ? "wiki" : "machine",
+          arg: arg.join("/")};
 }
+
+const usable = name => vaults.length > 0 || FREE.includes(name);
 
 function go(name, arg, vault) {
   location.hash = address(vault ?? at.vault, name, arg);
@@ -198,7 +204,7 @@ function go(name, arg, vault) {
 
 function openSearch() {
   if (at.view === "search") view.querySelector("input")?.select();
-  else go("search", "");
+  else if (usable("search")) go("search", "");
 }
 
 /** Each entry of the tab's history carries its place in it, so an unsaved page can be gone back to from either side. */
@@ -213,7 +219,7 @@ function arrived() {
   here = history.state.n;
   back.disabled = here === 1;
   forward.disabled = here === last;
-  if (named().vault === at.vault) drawVaults(at.vault); // a switch that was left before the vault was read
+  if (at.vault && named().vault === at.vault) drawVaults(at.vault); // a switch that was left before the vault was read
   if (here === at.n) {                                  // back before the other view was there
     latest++;
     bar.hidden = true;
@@ -274,7 +280,7 @@ async function show() {
   try {
     const module = await load(to.view);
     if (call !== latest) return;
-    if (to.vault !== at.vault || version === null) {
+    if (to.vault && (to.vault !== at.vault || version === null)) {
       if (!await ready(to.vault, call)) return;
       const got = await api.get("/api/tree", {vault: to.vault});
       if (call !== latest) return;
@@ -294,7 +300,7 @@ async function show() {
     Object.assign(at, to, {n: here});
     for (const button of rail.querySelectorAll("[data-view]"))
       button.ariaCurrent = button.dataset.view === to.view ? "page" : null;
-    side.select(to.view === "wiki" ? to.arg : null);
+    side?.select(to.view === "wiki" ? to.arg : null);
     title = module.title;
     setDirty(false);
     sizes();
@@ -310,7 +316,8 @@ async function show() {
 
 /** What a view gets. tree: Map of page key -> row of /api/tree. refresh(): read the tree again, after a page was made
  *  or renamed; when pages did change, by whomever, window gets "pageschange". title and arg may change while a view
- *  stays: rename(arg) puts it in the address without a new entry. */
+ *  stays: rename(arg) puts it in the address without a new entry. On a PC without a vault, where only the views of FREE
+ *  open, vault is "" and the tree empty. */
 function make({vault, view: name, arg}) {
   return {vault, arg, api, go, setPanel, toast, setDirty, closed, refresh,
           get tree() { return tree; },
@@ -416,6 +423,11 @@ sizes();
 api.takeToken();
 try {
   ({vaults} = await api.get("/api/vaults"));
+  left.hidden = !vaults.length;
+  for (const button of rail.querySelectorAll("[data-view]")) {
+    button.disabled = !usable(button.dataset.view);
+    if (button.disabled) button.title += " (위키가 있어야 열립니다)";
+  }
   arrived();
 } catch (error) {
   failed(error);

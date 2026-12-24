@@ -46,7 +46,7 @@ class Site:
     def __init__(self, data):
         self.data = Path(data)
         self._vaults, self._indexes = {}, {}
-        self._read = set()              # the vaults whose first read has ended, also in an error
+        self._unread = set(self.names())    # those there at the start that warm() has yet to read
         self._loading = {name: threading.Lock() for name in vault.STATES}
         self._indexing = {name: threading.Lock() for name in vault.STATES}
 
@@ -61,11 +61,11 @@ class Site:
                     step(name)
                 except Exception:  # noqa: BLE001 -- the request that needs it meets it again, and answers it
                     pass
-                self._read.add(name)
+                self._unread.discard(name)      # also in an error
 
     def state(self, name):
         """The row of /api/vaults. It waits for no read."""
-        return {"name": name, "ready": name in self._read, "ingest": status.ingest(self.data, name)}
+        return {"name": name, "ready": name not in self._unread, "ingest": status.ingest(self.data, name)}
 
     def vault(self, name):
         """The Vault as its files are now, or LookupError."""
