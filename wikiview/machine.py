@@ -43,14 +43,20 @@ def _row(program, found):
             "how": state == "old" and program.again or program.how, "url": program.url}
 
 
-def _python():
-    """The newest installed Python that starts. A bare `python` is never tried: it can open the Microsoft Store."""
+def python():
+    """(the newest installed Python that starts, its version), or (None, None). A bare `python` is never tried: it can
+    open the Microsoft Store."""
     for exe in _pythons():
         if not schedule.python_problem(exe) and not Path(exe).is_relative_to(RUNTIME):
             version = bootstrap.version_of([exe, "-s", "-B", "--version"], LIMIT)
             if version:
-                return ".".join(map(str, version)), version >= bootstrap.PYTHON
-    return None, False
+                return exe, version
+    return None, None
+
+
+def _python():
+    _exe, version = python()
+    return version and ".".join(map(str, version)), bool(version) and version >= bootstrap.PYTHON
 
 
 def _pythons():

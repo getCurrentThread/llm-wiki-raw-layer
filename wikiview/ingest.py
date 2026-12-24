@@ -210,11 +210,16 @@ def _price(model):
 
 
 def _detached(cmd, cwd):
-    """`cmd` as a process that has no window, handle or pipe of this one and does not end with it. A terminal or an
-    editor may hold what it starts in a job object, which ends all of it: the process leaves the job, where it may."""
-    run = functools.partial(subprocess.Popen, cmd, cwd=cwd, env=_env(), stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    """`cmd` as a process that has no window, handle or pipe of this one and does not end with it."""
+    return outside(cmd, subprocess.DETACHED_PROCESS, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+
+
+def outside(cmd, flags, **how):
+    """`cmd` as a process that does not end with this one. A terminal or an editor may hold what it starts in a job
+    object, which ends all of it: the process leaves the job, where it may."""
+    run = functools.partial(subprocess.Popen, cmd, env=_env(), **how)
     try:
-        return run(creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_BREAKAWAY_FROM_JOB)
+        return run(creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB)
     except PermissionError:
-        return run(creationflags=subprocess.DETACHED_PROCESS)
+        return run(creationflags=flags)

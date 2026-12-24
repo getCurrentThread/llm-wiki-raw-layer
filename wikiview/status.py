@@ -70,6 +70,12 @@ def runs(data, name):
     return _all_runs(folder, locked, locked and _goes(folder, folder / "state.json"))
 
 
+def ingested(data, name):
+    """Whether the vault's ingest has finished a source or made a run, also one that goes now."""
+    folder = data / "jobs" / STATES[name]
+    return bool(_entries(folder, None, ("done",)) or runs(data, name)) or held(data, name)
+
+
 def calls(data, name, engine, model):
     """The records of the calls that went well in the vault's ingest, by this engine and model, the newest last. A
     service names its model more exactly than the settings do: sonnet is claude-sonnet-5-6. A record that names none is
