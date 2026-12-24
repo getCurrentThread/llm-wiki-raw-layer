@@ -401,16 +401,9 @@ def install(a, app):
         return 0
     if not elevated():
         return _refuse("install registers a SYSTEM task: run it from an elevated prompt")
-    fd, tmp = tempfile.mkstemp(prefix="rawlayer-task-", suffix=".xml")
-    tmp = Path(tmp)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-16") as fh:           # BOM + UTF-16, as the declaration says
-            fh.write(xml)
-        rc, out, err = schtasks("/Create", "/TN", s.task, "/XML", str(tmp), "/F")
-    finally:
-        tmp.unlink()
-    if rc != 0:
-        print(f"schedule: registering {s.task} failed (schtasks rc={rc}: {_first(err, out)})", file=sys.stderr)
+    failed = register(s.task, xml)
+    if failed:
+        print(f"schedule: registering {s.task} failed ({failed})", file=sys.stderr)
         return 1
     print(f"schedule: registered {s.task}: {describe(s)}, as SYSTEM")
     print(f"  runs: {python} {arguments(project, app, config)}")
@@ -425,6 +418,19 @@ def install(a, app):
         return 3
     print("  definition read back: as registered")
     return 0
+
+
+def register(task, xml):
+    """Register the definition `xml` as `task`, replacing one that is there. Why it failed, or None."""
+    fd, tmp = tempfile.mkstemp(prefix="rawlayer-task-", suffix=".xml")
+    tmp = Path(tmp)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-16") as fh:           # BOM + UTF-16, as the declaration says
+            fh.write(xml)
+        rc, out, err = schtasks("/Create", "/TN", task, "/XML", str(tmp), "/F")
+    finally:
+        tmp.unlink()
+    return None if rc == 0 else f"schtasks rc={rc}: {_first(err, out)}"
 
 
 def _start(s):
