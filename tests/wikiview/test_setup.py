@@ -475,6 +475,20 @@ class TheWay(World):
         self.assertEqual(self.done(do="moved", app="discord")["counts"], {"moved": 2, "unset": 1})
         self.assertEqual((self.at(), self.look()["apps"]["discord"]["need"]), (("yours", "discord"), "discord-app"))
 
+    def test_the_settings_from_before_a_move_stay_beside_them(self):
+        """As the card says: each under a name of its own, whatever is changed later and however often the data moves."""
+        self.set_up("discord", to="first")
+        path, here = setup_run.held("discord"), json.dumps(self.config("discord"))
+        first, second = (here.replace(json.dumps(str(self.home))[1:-1], rf"C:\\Users\\{user}") for user in ("one", "two"))
+        for text in (first, second, second):
+            path.write_text(text, encoding="utf-8")
+            (self.home / "AppData/Roaming/discord").rename(self.home / "gone")
+            self.assertEqual(self.done(do="moved", app="discord")["counts"]["unset"], 1)    # the config is written twice
+            (self.home / "gone").rename(self.home / "AppData/Roaming/discord")
+            self.done(do="look", app="discord")
+        self.assertEqual({p.name: p.read_text("utf-8") for p in path.parent.glob("config.json.moved*")},
+                         {"config.json.moved": first, "config.json.moved-2": second})
+
     def test_marks_from_before_marks_named_their_pc(self):
         """They are of this Windows, unless it was installed after them: then the task and the key are to be made."""
         self.set_up("discord", "kakaotalk", to="wiki")

@@ -19,6 +19,7 @@ Three more words, for what must not stand on a command line or needs an app or a
   manage           a command of manage.py whose arguments are a JSON list on stdin: a room's name can be among them"""
 import collections
 import contextlib
+import itertools
 import json
 import re
 import subprocess
@@ -308,7 +309,11 @@ def sign_in(job):
 
 
 def adapt(job):
-    """The settings of another PC, user name or drive become this one's."""
+    """The settings of another PC, user name or drive become this one's. What they were stays beside them, under a name
+    that nothing writes to again: config.json.prev is of the last change only."""
+    was = held(job.app).read_bytes()
+    names = (held(job.app).with_name("config.json.moved" + (n > 1) * f"-{n}") for n in itertools.count(1))
+    fsio.atomic_write(next(name for name in names if not name.is_file() or name.read_bytes() == was), was)
     said = re.findall(r"(?m)^config: .+ (moved$|unset: it is not on)",
                       job.done(BOOT, "config", "moved", job.app, ok=(0, 3))[1])
     job.count(moved=said.count("moved"), unset=len(said) - said.count("moved"))
