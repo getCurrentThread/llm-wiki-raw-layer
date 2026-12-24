@@ -86,8 +86,8 @@ def _numbers(values):
 
 def _claudecode(rows):
     for i, (date, place, sender, text) in enumerate(rows):
-        native = {"ts": dt.datetime.fromisoformat(date + "+09:00").isoformat(), "n": i, "session": "s1", "uuid": f"u{i}",
-                  "role": sender, "cwd": place, "text": text}
+        native = {"ts": dt.datetime.fromisoformat(date + "+09:00").isoformat(), "n": i, "session": "s1",
+                  "uuid": f"u{i}", "role": sender, "cwd": place, "text": text}
         if sender == "assistant":       # its words are a tool's: "<name>: <summary>"
             name, _, summary = text.partition(": ")
             native |= {"text": "", "tools": [{"name": name, "summary": summary}]}

@@ -94,8 +94,8 @@ class Search(Asked):
 
     def test_a_query_that_looks_like_an_option(self):
         """is searched for as the words it is."""
-        for query, words in ((r"--config=C:\toy\x.json", r"--config=C:\toy\x.json"), ("-q x", "-q x"), ("-word", "-word"),
-                             ("--help", "--help"), (" --help 설명", "--help")):
+        for query, words in ((r"--config=C:\toy\x.json", r"--config=C:\toy\x.json"), ("-q x", "-q x"),
+                             ("-word", "-word"), ("--help", "--help"), (" --help 설명", "--help")):
             with self.subTest(query):
                 self.assertEqual({shown(row) for row in self.messages(query)["rows"]}, holding(words))
         for query in ("--data=C:\\", "--limit=1", "--json", "--", "-"):
@@ -195,7 +195,7 @@ class Failing(Asked):
         self.assertEqual(self.messages("회의", app="gmail")["total"], 2)
         asking.join(20)
         self.assertLess(time.monotonic() - began, messages.SECONDS - 5)
-        self.assertEqual((old[0][0], old[0][1]["error"]), (409, "newer"))
+        self.assertEqual(old, [(200, {"ended": True, "total": 0, "relaxed": False, "rows": [], "apps": {}})])
         self.assertTrue(all(child.poll() is not None for child in children))
 
 

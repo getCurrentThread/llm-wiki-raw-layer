@@ -160,7 +160,8 @@ def contract(app, label):
 def load_data_root(config, parent=None):
     """data_root of a capture config, as a Path; nothing else in it is read. It must be an existing absolute directory
     inside `parent`, by default the protected data parent (capture.paths.DATA_PARENT), <data_root>/index must not lead
-    out of it through a junction (the index holds plaintext), and the ledger must be this app's: else a usage failure."""
+    out of it through a junction (the index holds plaintext), and the ledger must be this app's: else a usage
+    failure."""
     if not config:
         raise usage("--config is missing")
     try:

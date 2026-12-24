@@ -47,16 +47,16 @@ def messages(site, query, _body):
     search = Search()
 
     def one(app):
-        root = _root(site, app)
+        config = _root(site, app) / "config.json"
         try:
-            return ask(app, ["--config", str(root / "config.json"), "--data", str(site.data.absolute()), *argv], search.run)
+            return ask(app, ["--config", str(config), "--data", str(site.data.absolute()), *argv], search.run)
         except subprocess.TimeoutExpired:
             return {"error": "timeout", "message": f"no answer in {SECONDS} s"}
         except OSError as e:
             return {"error": "error", "message": type(e).__name__}
     envs = each([app for app in asked if _ready(site, app)], one)
-    if search.ended:
-        return 409, {"error": "newer", "message": "a newer search has ended this one"}
+    if search.ended:            # no error: the browser would write one into its console at every pause in the typing
+        return 200, {"ended": True, "total": 0, "relaxed": False, "rows": [], "apps": {}}
     if any(env.get("total") and not env.get("relaxed") for env in envs.values()):
         envs = {app: {**env, "total": 0, "rows": [], "relaxed": False} if env.get("relaxed") else env
                 for app, env in envs.items()}
