@@ -306,7 +306,7 @@ class Command(Project):
         with registry.use([T.TOY]), contextlib.redirect_stdout(io.StringIO()) as out, \
                 contextlib.redirect_stderr(io.StringIO()) as err, \
                 mock.patch.dict(search.APP, hooks(CHAT)), \
-                mock.patch.object(s, "open_search", return_value=(mock.Mock(), {}, {"stale": stale})), \
+                mock.patch.object(s, "open_search", return_value=(index(CHAT), {}, {"stale": stale})), \
                 mock.patch.object(s, "stale_note", return_value=None), \
                 mock.patch.object(W, "export", lambda *a, **kw: export(*a, now=NOW, **kw)), \
                 mock.patch.object(command, "is_system", return_value=False):
@@ -324,3 +324,9 @@ class Command(Project):
                 self.assertTrue(err.startswith("collect: ") and (why is None or why in err), err)
         self.assertFalse((self.project / "raw").exists())
 
+    def test_an_empty_include_keeps_every_label_whatever_the_config_says(self):
+        self.config.write_text(json.dumps({"data_root": str(self.project / "data"), "toy_wiki_include": ["=none"],
+                                           "toy_wiki_project": str(self.project)}), encoding="utf-8")
+        for argv, some in (((), False), (("--include", ""), True)):
+            rc, out, err = self.collect("--dry-run", *argv)
+            self.assertEqual((rc, "written=0" not in out), (0, some), out + err)

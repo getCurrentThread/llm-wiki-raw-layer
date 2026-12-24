@@ -37,7 +37,7 @@ def main(argv=None):
     ap.add_argument("app")
     ap.add_argument("--config", help="the app's config (default <DATA_PARENT>/raw/<app>/config.json)")
     ap.add_argument("--project", help="the wiki vault root, instead of the config's <p>_wiki_project")
-    ap.add_argument("--include", action="append", help='a label substring to keep, or "=" and the whole label (repeat), instead of <p>_wiki_include')
+    ap.add_argument("--include", action="append", help='a label substring to keep, or "=" and the whole label (repeat), instead of <p>_wiki_include; "" keeps every label')
     ap.add_argument("--exclude", action="append",
                     help='the same to leave out (repeat), instead of <p>_wiki_exclude; it wins over --include')
     ap.add_argument("--since", help="the first month, YYYY-MM, instead of <p>_wiki_since")
@@ -58,7 +58,8 @@ def main(argv=None):
         config = a.config or default_config(a.app)
         data_root = s.load_data_root(config)
         cfg = fsio.read_json(config)
-        project, include, exclude, since = C.settings(cfg, prefix, a.project, a.include, a.exclude, a.since)
+        include = a.include and [part for part in a.include if part]
+        project, include, exclude, since = C.settings(cfg, prefix, a.project, include, a.exclude, a.since)
         root = C.target(project, paths.DATA_PARENT, f"{prefix}_wiki_project")
         con, _meta, fresh = s.open_search(data_root, search)
         try:
