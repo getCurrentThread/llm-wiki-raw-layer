@@ -60,6 +60,7 @@
 .setup .tick small { display: block; }
 .setup .rooms { display: grid; gap: 2px; }
 .setup .rooms:empty { display: none; }
+.setup .rooms:focus { outline: 0; }
 .setup .some { display: grid; gap: 8px; margin-top: 6px; }
 .setup .tick ~ .some { margin-left: 37px; }
 .setup .some [type="search"] { width: 100%; }

@@ -11,10 +11,14 @@ import {AGAIN, CARDS, chosen, DONE, engineOf, names, OFFERED, open, OWN, program
         unit, vaultOf} from "./setup-cards.js";
 
 const FRESH = 3000;                                     // ms for which an answer is not asked for again
+// ms in which a press cannot be meant for what has just come up: nobody reacts that fast, and a question has to be read
+// first, for at least the time that Windows allows between the two clicks of a double click
+const SOON = 300, READ = 500;
 const GROUPS = [["준비", ["programs", "apps", "folder"]], ["자동 수집", ["register", "verify"]],
                 ["위키", ["wiki", "skills", "vault", "engine", "send", "tasks", "ingest"]]];
 /** What of an app that runs can be done afresh: the words of the button, and the card. */
 const AFRESH = {gmail: ["로그인 바꾸기", "yours"], mattermost: ["로그인 바꾸기", "yours"], kakaotalk: ["열쇠 다시 찾기", "key"]};
+const WAITS = "확인하는 중";
 const REFUSED = "적은 내용을 받을 수 없습니다. 빠지거나 잘못 적은 글자가 없는지 보고 다시 누릅니다.";
 
 let known = null, read = -Infinity;                     // the newest answer of /api/setup, and when it came
@@ -26,37 +30,43 @@ const paragraphs = all => all.filter(Boolean).map(part => typeof part === "strin
 
 function mount(root, ctx) {
   let state = known, at, gone = false, asked = 0, timer, problem = "";       // at: a card, or null for the overview
-  let c, card, form, ran, asking, reopened, note, busy, looked;     // of the card on the screen
-  let parts = {}, shown = {};                           // its pieces, and what each was drawn from
+  let busy = "";                                        // what the card waits for: a "look" that was pressed, a "press"
+  // Of the card on the screen, all of it gone when another one takes its place: what its functions are given
+  // (setup-cards.js), and ran (the `what` of the job that was started here), asking (the question that stands there),
+  // reopened, note (what was said to the last press), looked (when "다시 확인" found nothing new).
+  let c = {}, card, form;
+  let parts = {}, shown = {}, drawn = -Infinity;        // the pieces, what each was drawn from, and when the last was
   const box = h("div", {class: "setup"});
   root.replaceChildren(box);
 
   // ---------- what is so
 
+  /** Only the answer to the newest request counts: a press outdates every look that is on its way. */
   async function look(told = false) {
     const call = ++asked;
     clearTimeout(timer);
     if (told) {
-      busy = true;
-      drawFoot();
+      busy = "look";
+      draw();
     }
-    let got;
+    let got, vaults = [], wrong = "";
     try {
       got = await ctx.api.get("/api/setup");
-      // the first wiki: the shell starts with it
-      if (!ctx.vault && !gone && (await ctx.api.get("/api/vaults")).vaults.length) return location.reload();
-      problem = "";
+      if (!ctx.vault) ({vaults} = await ctx.api.get("/api/vaults"));
     } catch (error) {
-      problem = `확인하지 못했습니다. ${error.message}`;
+      wrong = `확인하지 못했습니다. ${error.message}`;
     }
     if (gone || call !== asked) return;
+    if (vaults.length) return location.reload();        // the first wiki: the shell starts with it
     if (got) {
       known = state = got;
       read = performance.now();
     }
-    busy = false;
-    looked = told && got ? new Date().toLocaleTimeString("ko") : "";
+    problem = wrong;
+    busy = "";
+    c.looked = told && got ? new Date().toLocaleTimeString("ko") : "";
     draw();
+    if (told && at && unfocused()) turn().focus({preventScroll: true});
     poll();
   }
 
@@ -110,18 +120,19 @@ function mount(root, ctx) {
     return card === "overview" ? null : there({card, app}) ? {card, app} : state.now;
   }
 
+  /** A press. Until its answer nothing on the card moves, and nothing on it or under it can be pressed. */
   async function send(body) {
-    const sent = ctx.api.post("/api/setup", body), secrets = root.querySelectorAll("[type=password]");
+    const sent = ctx.api.post("/api/setup", body), {do: what} = body, mine = c;
+    const secrets = root.querySelectorAll(".once");
     for (const field of secrets) {                      // it is on its way: nothing here needs it
       field.value = "";
-      field.remove();
+      field.replaceWith(field.cloneNode());
     }
-    const {do: what} = body, then = card.after?.(c, body);
-    asking = false;
-    busy = true;
-    note = "";
+    asked++;
+    clearTimeout(timer);
+    busy = "press";
     read = -Infinity;
-    drawFoot();
+    draw();
     let started, refused;
     try {
       ({started} = await sent);
@@ -129,30 +140,35 @@ function mount(root, ctx) {
       refused = error;
     }
     if (gone) return;
-    if (!refused && !started && then) return send(then);
+    c.asking = c.note = "";
+    const then = !refused && card.after?.(c, body);
+    if (then && !started) return send(then);
     if (started) {
       const job = {what, app: at.app, state: "running", step: "시작하는 중입니다.", seconds: 0};
       state.jobs = {...state.jobs, [at.app ?? "pc"]: job};
-      ran = what;
-      busy = c.refused = false;
-      reopened &&= what === "count";                    // it finishes nothing
+      c.ran = what;
+      busy = "";
+      c.refused = false;
+      c.reopened &&= what === "count";                  // it finishes nothing
       draw();
       parts.job?.focus();
       return poll();
     }
     await look();
     if (gone) return;
+    if (c !== mine) return refused && ctx.toast(refused.message);
     if (refused) {
       const {error} = refused.body ?? {}, choice = error === "replace" && card.picked?.(c);
+      const wrong = error === "request" && card.wrong?.(c);
       if (error === "replace") c.refused = choice || true;
       if (error === "changed") c.kept.asked = null;     // what was counted is no longer so
       if (choice) return ask(true);
-      note = error === "request" ? REFUSED : refused.message;
-      if (secrets.length) shown.card = null;            // the fields that were emptied come back
+      c.note = wrong || (error === "request" ? REFUSED : refused.message);
+      if (secrets.length || wrong) shown.card = null;   // the fields that were emptied come back, a list is read again
       draw();
       turn().focus();
     } else if (what === "unskip" || same(state.now, at)) {
-      if (stateOf(at) === "skipped") note = "앞 단계를 건너뛰어 아직 할 수 없습니다. 건너뛴 앱의 단계부터 합니다.";
+      if (stateOf(at) === "skipped") c.note = "앞 단계를 건너뛰어 아직 할 수 없습니다. 건너뛴 앱의 단계부터 합니다.";
       shown.card = null;
       draw();
       parts.title.focus();
@@ -163,15 +179,16 @@ function mount(root, ctx) {
     const body = (form?.body ?? card.body)(c);
     if (body === AGAIN) return look(true);
     if (!body) return;
-    if (card.ask?.(c) && !asking) return ask(true);
+    if (card.ask?.(c) && !c.asking) return ask(true);
     send(body);
   }
 
   /** To and from the question. The focus is on no button then: a second Enter starts nothing. */
   function ask(on) {
-    asking = on;
+    const words = on && card.ask(c);
+    c.asking = words ? JSON.stringify(words) : "";
     drawFoot();
-    (on ? parts.foot.querySelector(".confirm") : parts.foot.querySelector(".btn-primary")).focus();
+    (parts.foot.querySelector(".confirm") ?? turn()).focus();
   }
 
   async function openWindow(what) {
@@ -193,7 +210,7 @@ function mount(root, ctx) {
     if (state.elsewhere) return drawPrograms();
     if (at === undefined || at && !there(at)) {
       at = place();
-      c = {};
+      c = {};                                           // and with it all that was of the card before
       if (at && ctx.arg !== address(at)) ctx.rename(address(at));
     }
     if (at) drawCard();
@@ -205,6 +222,7 @@ function mount(root, ctx) {
     const now = JSON.stringify(from);
     if (now === shown[piece]) return false;
     shown[piece] = now;
+    drawn = performance.now();
     return true;
   }
 
@@ -215,14 +233,15 @@ function mount(root, ctx) {
       box.replaceChildren(parts.where,
                           h("div", {class: "columns"}, h("div", null, parts.card, parts.under), parts.steps));
     }
-    const job = jobOf(at), now = stateOf(at), failed = ["failed", "stopped"].includes(job?.state);
+    const now = stateOf(at);
     card = CARDS[at.card];
     const info = state.apps[at.app] ?? {}, kept = memory[address(at)] ??= {};
     // one object as long as the card is there: its form keeps it
-    Object.assign(c, {ctx, state, app: at.app, name: nameOf(at.app), info, wiki: state.wiki, job, kept,
-                      open: openWindow, changed: () => drawFoot(), go: card => to({card, app: at.app})});
-    const skipped = now === "skipped" && !reopened;
-    const over = now === "done" && !card.always && !reopened && !failed && !running(at) && (ran || !card.wants?.(c));
+    Object.assign(c, {ctx, state, app: at.app, name: nameOf(at.app), info, wiki: state.wiki, job: jobOf(at),
+                      kept, open: openWindow, changed: edited, loaded: drawFoot, go: card => to({card, app: at.app})});
+    const skipped = now === "skipped" && !c.reopened;
+    const over = now === "done" && !card.always && !c.reopened && !failed() && !running(at)
+      && (c.ran || !card.wants?.(c));
     const face = running(at) ? "runs" : skipped ? "skipped" : over ? "done" : "open";
     drawSteps();
     if (changed("card", face, now, at, at.app ? info : state.apps, state.programs, state.folder, state.wiki)) {
@@ -230,7 +249,7 @@ function mount(root, ctx) {
       form = face === "open" ? card.form?.(c) : null;
       parts.title = h("h2", {tabindex: "-1"}, card.title(c));
       parts.fields = h("fieldset", null, form?.nodes);
-      parts.foot = h("div", {class: "foot"});
+      parts.foot = h("fieldset", {class: "foot"});
       const says = face === "done" ? card.done(c) : face === "skipped" ? ["건너뛴 단계입니다."] : card.text(c);
       parts.card.replaceChildren(...[face === "done" && h("p", {class: "over"}, icon(DONE), "끝난 단계"), parts.title,
         ...paragraphs(says), at.card === "programs" && face === "done" && programs(state.programs), parts.fields,
@@ -238,8 +257,21 @@ function mount(root, ctx) {
       parts.face = face;
       shown.foot = null;
       drawFoot();
-      if (inside || [document.body, root].includes(document.activeElement)) focus(face);
+      if (inside || unfocused()) focus(face);
     } else drawFoot();
+  }
+
+  const unfocused = () => [document.body, root].includes(document.activeElement);
+  /** Whether the last job of the card ended badly, and that is about what is chosen on it now. */
+  const failed = () => ["failed", "stopped"].includes(c.job?.state) && (card.about?.(c) ?? true);
+
+  /** The owner has chosen something else on the card: what was said to the last press is over. What moves by that was
+   *  read before. */
+  function edited() {
+    const before = drawn;
+    c.note = "";
+    drawFoot();
+    drawn = before;
   }
 
   /** What is to be done now: the secret, to be typed again, or the button. */
@@ -247,13 +279,17 @@ function mount(root, ctx) {
     ?? parts.title;
 
   /** After a job what goes on, else the question: it is read first, and the first Tab is its first field. */
-  const focus = face => ((ran || looked) && face !== "runs" ? turn() : parts.title)
+  const focus = face => ((c.ran || c.looked) && face !== "runs" ? turn() : parts.title)
     .focus({preventScroll: face !== "runs"});
 
   function drawFoot() {
     if (!parts.foot) return;
-    const {face} = parts, job = jobOf(at), label = face === "open" && card.press(c), says = card.result?.(c) || [];
-    parts.fields.disabled = Boolean(asking || busy);
+    const {face} = parts, {job} = c, label = face === "open" && card.press(c), says = card.result?.(c) || [];
+    // a question holds for what it says: it closes when what is chosen, or what is so by now, makes another one of it
+    const words = c.asking && face === "open" && card.ask?.(c), over = c.asking && JSON.stringify(words) !== c.asking;
+    if (over) c.asking = "";
+    parts.fields.disabled = Boolean(c.asking || busy);
+    parts.foot.disabled = Boolean(busy);
     if (face === "runs") {
       if (!parts.job?.isConnected) {
         parts.job = h("div", {class: "job", tabindex: "-1"}, h("div", {class: "spinner"}),
@@ -265,44 +301,47 @@ function mount(root, ctx) {
       time.textContent = `${length(job.seconds ?? 0)} 지남`;
       return;
     }
-    const wait = label && occupied(at.app), ready = !busy && !wait && (card.ready?.(c) ?? true);
-    const more = face === "open" ? card.more?.(c) ?? [] : [];
-    if (!changed("foot", face, job, label, ready, says, asking, note, problem, busy, looked, wait, more.length)) return;
-    const bad = note || problem || ["failed", "stopped"].includes(job?.state) && !busy && job.message;
-    const good = !bad && !says.length && face === "open" && ran && job?.state === "done" && job.message;
+    const wait = label && occupied(at.app), ready = !wait && (card.ready?.(c) ?? true);
+    const more = face === "open" ? card.more?.(c) ?? [] : [], bad = c.note || problem || failed() && job.message;
+    if (!changed("foot", face, job, label, ready, says, c.asking, bad, busy, c.looked, wait, more.length)) return;
+    const good = !bad && !says.length && face === "open" && c.ran && job?.state === "done" && job.message;
     const forward = !same(state.now, at) && stateOf(at) === "done" && next(at);
     const go = (words, onclick, kind = "btn btn-primary", off = false) =>
       h("button", {class: kind, onclick, disabled: off}, words);
     parts.foot.replaceChildren(...[
       bad && h("p", {class: "bad", role: "alert"}, bad), good && h("p", {class: "well", role: "status"}, good),
-      looked && !bad && face === "open"
-        && h("p", {class: "hint", role: "status"}, `${looked}에 다시 확인했습니다. 아직 끝나지 않았습니다.`), ...paragraphs(says),
+      c.looked && !bad && face === "open"
+        && h("p", {class: "hint", role: "status"}, `${c.looked}에 다시 확인했습니다. 아직 끝나지 않았습니다.`),
+      ...paragraphs(says),
       wait && h("p", {class: "hint"}, "지금 실행 중인 작업이 끝나면 누를 수 있습니다."),
-      asking ? question(card.ask(c)) : h("div", {class: "buttons"},
+      c.asking ? question(words) : h("div", {class: "buttons"},
         face === "skipped" ? go("이 단계 하기", () => send({do: "unskip", ...at}))
           : face === "done" ? [go(next(at) ? "다음" : "전체 보기", () => to(next(at))),
                                card.again?.(c) && go(card.again(c), reopen, "btn")]
-            : [more, go(busy ? "확인하는 중" : label, card.go ? () => card.go(c) : press, "btn btn-primary", !ready),
+            : [more, go(busy ? WAITS : label, card.go?.(c) || press, "btn btn-primary", !ready),
                forward && !card.always && go("다음", () => to(forward), "btn")]),
     ].flat(Infinity).filter(Boolean));
+    if (over && unfocused()) turn().focus({preventScroll: true});
   }
 
   function reopen() {
-    reopened = true;
-    ran = null;
+    c.reopened = true;
+    c.ran = null;
     draw();
     parts.title.focus();
   }
 
   function question([words, yes, ...more]) {
-    return h("div", {class: "confirm", role: "group", "aria-label": "확인", tabindex: "-1"}, paragraphs([words, ...more]),
-      h("button", {class: "btn btn-primary", onclick: press}, yes),
+    return h("div", {class: "confirm", role: "group", tabindex: "-1", "aria-labelledby": "setup-asked",
+                     "aria-describedby": "setup-told"},
+      h("p", {id: "setup-asked"}, words), h("div", {id: "setup-told"}, paragraphs(more)),
+      h("button", {class: "btn btn-primary", onclick: press}, busy ? WAITS : yes),
       h("button", {class: "btn", onclick: () => ask(false)}, "취소"));
   }
 
   function drawSteps() {
     const groups = grouped(state), {name, rows} = groups.find(group => group.rows.some(row => same(row, at)));
-    const i = state.cards.findIndex(row => same(row, at));
+    const i = state.cards.findIndex(row => same(row, at)), off = Boolean(busy);
     if (!changed("steps", state.cards, at, state.cards.map(running), busy)) return;
     parts.where.replaceChildren(
       h("p", null, h("strong", null, name), `, ${rows.length}단계 중 ${rows.findIndex(row => same(row, at)) + 1}단계`),
@@ -329,10 +368,11 @@ function mount(root, ctx) {
     }));
     const {skip = OWN.includes(at.card) && "이 앱 건너뛰기", no} = CARDS[at.card];
     parts.under.replaceChildren(
-      h("button", {class: "btn", disabled: i < 1, onclick: () => to(state.cards[i - 1])}, "이전"),
+      h("button", {class: "btn", disabled: off || i < 1, onclick: () => to(state.cards[i - 1])}, "이전"),
       skip && open({state: stateOf(at)}) && !running(at)
-        ? h("button", {class: "btn", disabled: busy, onclick: () => send(no ?? {do: "skip", ...at})}, skip) : "",
-      running(at) && next(at) ? h("button", {class: "btn", onclick: () => to(next(at))}, "기다리는 동안 다음 단계 하기") : "",
+        ? h("button", {class: "btn", disabled: off, onclick: () => send(no ?? {do: "skip", ...at})}, skip) : "",
+      running(at) && next(at)
+        ? h("button", {class: "btn", disabled: off, onclick: () => to(next(at))}, "기다리는 동안 다음 단계 하기") : "",
       h("p", {class: "hint"}, "언제 닫아도 됩니다. 다시 열면 이어서 합니다."));
   }
 
@@ -416,11 +456,23 @@ function mount(root, ctx) {
 
   // ---------- start
 
-  const seen = () => document.hidden ? clearTimeout(timer) : performance.now() - read > FRESH ? look() : poll();
+  function seen() {
+    if (document.hidden) clearTimeout(timer);
+    else if (!busy) performance.now() - read > FRESH ? look() : poll();
+  }
   document.addEventListener("visibilitychange", seen);
   window.addEventListener("focus", seen);               // back from an installer or a page of Google
+  // A press is for what was there before it. So the second click of a double click is none, for something else may be
+  // under the pointer by then, nor is one right after something has come up, and a held key is one.
+  box.addEventListener("click", event => {
+    if (event.detail < 2 && performance.now() - drawn > (c.asking ? READ : SOON)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
   box.addEventListener("keydown", event => {
-    if (event.key === "Enter" && !event.isComposing && event.target.matches(".field input"))
+    if (event.key !== "Enter") return;
+    if (event.repeat) event.preventDefault();
+    else if (!event.isComposing && event.target.matches(".field input"))
       parts.foot.querySelector(".btn-primary:enabled")?.click();
   });
   draw();

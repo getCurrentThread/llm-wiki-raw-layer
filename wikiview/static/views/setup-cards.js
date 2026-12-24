@@ -8,15 +8,19 @@
 // press: the label of the button. ready: whether it may be pressed. result: what is so far known, above the button.
 //   ask: [question, label of the yes, ...further paragraphs] when it is asked once more first. no: what "나중에" sends
 //   in place of a skip.
-// after: told of what is sent; what it gives is sent once that was taken. picked: what is chosen on the card, for one
-//   that the server may refuse to send without a further yes. go: the button leaves the setup and sends nothing.
-// jobs: the `what` of the jobs that are this card's. skip: the label of the button that puts the card off.
+// after: told of what was sent once the server took it; what it gives is sent next. picked: what is chosen on the card,
+//   for one that the server may refuse to send without a further yes. wrong: what is said when the server does not take
+//   what was chosen. go: a function, when the button only leads elsewhere and sends nothing.
+// jobs: the `what` of the jobs that are this card's. about: whether the bad end of the last one is about what is chosen
+//   now. skip: the label of the button that puts the card off.
 // again: the label that opens a card that is done; always: it is never closed; wants: it is open again for now.
 //
 // c: {ctx, state, app, name (the app's), info (its entry), wiki, job (the last one of this card), refused, kept,
-// changed, open, go}. refused: the last press was answered that it would replace something: what was picked then, or
-// true. kept holds what was chosen or typed on this card, never a secret, until the window closes. changed() draws the
-// button again, open(what) a window of another program, go(card) one of the app's.
+// changed, loaded, open, go}. refused: the last press was answered that it would replace something: what was picked
+// then, or true. kept holds what the owner chose or typed on this card, never a secret or a code, until the window
+// closes; what it does not name is as the state says. changed() and loaded() draw the button again, after a choice of
+// the owner and after something the card had to wait for. open(what) opens a window of another program, go(card) one of
+// the app's cards.
 import {h, icon} from "../dom.js";
 import {appName as nameOf} from "./messages.js";
 import {count, dollars} from "./runs.js";
@@ -39,13 +43,15 @@ export const link = (url, text) => h("a", {class: "outside", href: url, target: 
 const opener = (c, what, label) => h("button", {class: "btn", onclick: () => c.open(what)}, label);
 const steps = (...items) => h("ol", {class: "todo"}, items.map(item => h("li", null, item)));
 
-/** Text fields, {id, label, hint, wrong, ...attributes}: wrong(value) says what is wrong with it, or "". body() is
- *  {id: value} of all, or null once the first wrong one is marked. A password is not kept. */
+/** Text fields, {id, label, hint, wrong, once, ...attributes}: wrong(value) says what is wrong with it, or "". body()
+ *  is {id: value} of all, or null once the first wrong one is marked. What is good for one try, a password or a code,
+ *  is not kept. */
 function fields(c, all) {
-  const rows = all.map(({id, label, hint, wrong = () => "", ...props}) => {
+  const rows = all.map(({id, label, hint, wrong = () => "", once = false, ...props}) => {
+    const secret = once || props.type === "password";
     const input = h("input", {type: "text", spellcheck: "false", ...props, id: `setup-${id}`, autocomplete: "off",
-                              "aria-describedby": `setup-${id}-hint`, oninput: () => {
-                                if (input.type !== "password") c.kept[id] = input.value;
+                              class: secret && "once", "aria-describedby": `setup-${id}-hint`, oninput: () => {
+                                if (!secret) c.kept[id] = input.value;
                                 say("");
                               }});
     const said = h("p", {class: "bad", role: "alert"});
@@ -157,7 +163,7 @@ const NEEDS = {
       {id: "login", label: "아이디 또는 이메일", wrong: needed("Mattermost에 로그인하는 아이디나 이메일을 적습니다.")},
       {id: "password", label: "비밀번호", type: "password", wrong: needed("비밀번호를 적습니다."),
        hint: "저장하지 않으므로 로그인할 때마다 다시 적습니다. 여러 번 틀리면 계정이 잠길 수 있습니다"},
-      {id: "code", label: coded(c) ? "인증 코드" : "인증 코드 (쓰는 계정만)", inputmode: "numeric",
+      {id: "code", label: coded(c) ? "인증 코드" : "인증 코드 (쓰는 계정만)", inputmode: "numeric", once: true,
        hint: coded(c) ? "인증 앱에 지금 보이는 숫자 6자리" : "로그인할 때 인증 앱의 숫자를 묻는 계정만 적습니다",
        wrong: value => /^(\s*\d){6}$/.test(value) || !value && !coded(c) ? "" : "인증 앱에 보이는 숫자 6자리를 적습니다."}],
     press: "로그인"},
@@ -654,6 +660,6 @@ export const CARDS = {
     step: "첫 위키 정리",
     title: () => "첫 위키 정리를 시작합니다",
     text: () => ["진행 화면에서 AI를 몇 번 부를지 정하고 예상 비용과 시간을 봅니다. 거기서 한 번 더 확인해야 시작합니다."],
-    go: c => c.ctx.go("progress", "", c.wiki.vaults.includes("second-brain") ? "second-brain" : c.wiki.vaults[0]),
+    go: c => () => c.ctx.go("progress", "", c.wiki.vaults.includes("second-brain") ? "second-brain" : c.wiki.vaults[0]),
     press: () => "진행 화면으로 가기", skip: "나중에", done: () => ["위키 정리를 시작한 적이 있습니다."]},
 };

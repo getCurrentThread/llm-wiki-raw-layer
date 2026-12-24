@@ -1,0 +1,102 @@
+# -*- coding: utf-8 -*-
+"""A headless Edge that is pressed as its owner does it: the mouse and the keys go in where real ones do, by the
+DevTools protocol over two pipes."""
+import contextlib
+import json
+import msvcrt
+import os
+import subprocess
+import time
+
+from tests.wikiview.test_machine import EDGE
+
+KEYS = {"Enter": (13, "\r"), "Tab": (9, ""), "Delete": (46, ""), "ArrowRight": (39, "")}
+
+
+class Edge:
+    def __init__(self, profile):
+        self.n, self.left, self.held, self.errors, self.page = 0, b"", {}, [], None
+        theirs, self.to = os.pipe()
+        self.of, there = os.pipe()
+        ends = [msvcrt.get_osfhandle(fd) for fd in (theirs, there)]
+        for end in ends:
+            os.set_handle_inheritable(end, True)
+        self.p = subprocess.Popen(
+            [EDGE, "--headless=new", "--no-first-run", f"--user-data-dir={profile}", "--remote-debugging-pipe",
+             "--remote-debugging-io-pipes={},{}".format(*ends), "about:blank"],
+            startupinfo=subprocess.STARTUPINFO(lpAttributeList={"handle_list": ends}),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.close(theirs)
+        os.close(there)
+
+    def open(self, url, width, height):
+        """A tab of its own, in place of the last one."""
+        self.held, last = {}, self.page
+        self.page = self.ask("Target.createTarget", url="about:blank")["targetId"]
+        if last:
+            self.ask("Target.closeTarget", targetId=last)
+        self.held = self.ask("Target.attachToTarget", targetId=self.page, flatten=True)
+        self.ask("Runtime.enable")
+        self.ask("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=False)
+        self.ask("Page.navigate", url=url)
+
+    def close(self):
+        self.held = {}
+        with contextlib.suppress(OSError):
+            self.ask("Browser.close")
+        os.close(self.to)
+        os.close(self.of)                               # nobody reads any more: Edge would wait for that at its end
+        self.p.wait(30)
+
+    def ask(self, method, **params):
+        self.n += 1
+        os.write(self.to, json.dumps({"id": self.n, "method": method, "params": params, **self.held}).encode() + b"\0")
+        while True:
+            while b"\0" not in self.left:
+                if not (more := os.read(self.of, 1 << 16)):
+                    raise OSError("Edge has ended")
+                self.left += more
+            line, _, self.left = self.left.partition(b"\0")
+            said = json.loads(line)
+            if said.get("method") == "Runtime.exceptionThrown":
+                self.errors.append(said["params"]["exceptionDetails"].get("exception", {}).get("description"))
+            if said.get("id") == self.n:
+                if "error" in said:
+                    raise ValueError(said["error"])
+                return said["result"]
+
+    def run(self, script):
+        """The value of an expression in the page."""
+        got = self.ask("Runtime.evaluate", expression=script, returnByValue=True, awaitPromise=True)
+        if "exceptionDetails" in got:
+            raise ValueError(got["exceptionDetails"])
+        return got["result"].get("value")
+
+    def click(self, x, y, times=1, gap=0):
+        """`times` clicks at one place, `gap` seconds apart, that the system takes for a double click."""
+        for n in range(1, times + 1):
+            time.sleep(gap if n > 1 else 0)
+            for kind in ("mousePressed", "mouseReleased"):
+                self.ask("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=n)
+
+    def key(self, name, times=1):
+        """A key that is held until it has come `times` times."""
+        code, text = KEYS[name]
+        what = {"key": name, "code": name, "windowsVirtualKeyCode": code}
+        for n in range(times):
+            self.ask("Input.dispatchKeyEvent", type="keyDown" if text else "rawKeyDown", text=text, autoRepeat=n > 0,
+                     **what)
+            time.sleep(.03 if times > 1 else 0)
+        self.ask("Input.dispatchKeyEvent", type="keyUp", **what)
+
+    def type(self, text):
+        for char in text:
+            self.ask("Input.dispatchKeyEvent", type="char", text=char)
+
+    def focused(self):
+        """(role, name, description) of what a screen reader is on."""
+        for node in self.ask("Accessibility.getFullAXTree")["nodes"]:
+            if any(p["name"] == "focused" and p["value"].get("value") for p in node.get("properties", ())) \
+                    and node["role"]["value"] != "RootWebArea":
+                return tuple(node.get(part, {}).get("value", "") for part in ("role", "name", "description"))
+        return None

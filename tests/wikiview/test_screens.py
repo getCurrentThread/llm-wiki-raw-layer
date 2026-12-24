@@ -7,11 +7,13 @@ import json
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from tests.wikiview import fixtures, test_server
+from tests.wikiview.edge import Edge
 from tests.wikiview.test_machine import EDGE
 from wikiview import ingest, status
 
@@ -131,15 +133,22 @@ const posts = [], root = document.createElement("main"), wait = ms => new Promis
 document.body.append(root);
 let state = given.state, answer = () => ({ok: true}), clock = 0, unmount;
 performance.now = () => clock += 10000;
+const give = got => {
+  if (got.error) throw Object.assign(new Error(got.message), {status: got.status, body: got});
+  return structuredClone(got);
+};
 const api = {
-  get: async path => structuredClone({"/api/setup": state, "/api/setup/jobs": {jobs: state.jobs},
-                                      "/api/setup/rooms": given.rooms, "/api/vaults": {vaults: []}}[path]),
+  get: async path => give({"/api/setup": state, "/api/setup/jobs": given.jobs ?? {jobs: state.jobs},
+                           "/api/setup/rooms": given.rooms, "/api/vaults": {vaults: []}}[path]),
   post: async (_path, body) => {
     posts.push(structuredClone(body));
-    const got = answer(body);
-    if (got.error) throw Object.assign(new Error(got.message), {body: got});
-    return got;
+    return give(answer(body));
   }};
+const again = async told => {                           // the owner comes back to the window, where that is so by now
+  state = told;
+  window.dispatchEvent(new Event("focus"));
+  await wait(100);
+};
 const open = async arg => {
   unmount?.();
   unmount = view.mount(root, {vault: "second-brain", arg, api, go: (_view, to) => open(to), rename() {}, toast() {}});
@@ -546,6 +555,153 @@ tell([said, card()]);""")
         self.assertRegex(said, "Mattermost\n+여기서 고르지 않은 앱입니다")
         self.assertRegex(at, "(?s)Windows 권한 창.*예약 확인")
 
+    def test_a_question_is_of_one_card_and_one_text(self):
+        """It closes when the look of a window that comes back finds another card in its place, or something else to
+        ask, or nothing to ask."""
+        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
+        how = {"wiki": wiki, "apps": {"kakaotalk": {"need": "key"}}}
+        send = setup_state("send:discord now", "key:kakaotalk", "make:gmail", **how)
+        cases = {"a card that asks too": setup_state("key:kakaotalk now", **how),
+                 "a card that asks nothing": setup_state("make:gmail now", **how), "another number": send,
+                 "a job": send}
+        ends = {name: self.done(send, "send:discord", """
+const count = files => job("count", "discord", "done", {counts: {files, held: 0}});
+answer = body => {
+  state.jobs = count(9);
+  return {started: true};
+};
+await press("파일 수 세기");
+await wait(1500);
+await press("파일 9개 보내기");
+const asked = Boolean(root.querySelector(".confirm"));
+if (given.name === "another number") given.then.jobs = count(2);
+await again(given.then);
+if (given.name === "a job") {
+  await again({...state, jobs: job("count", "discord", "running")});
+  await again({...state, jobs: count(9)});
+}
+tell([asked, Boolean(root.querySelector(".confirm")), root.querySelector(".foot").innerText,
+      root.contains(document.activeElement), posts.length]);""", rooms=ROOMS, then=then, name=name)
+            for name, then in cases.items()}
+        for name, (asked, still, foot, focused, posts) in ends.items():
+            with self.subTest(name):
+                self.assertEqual((asked, still, focused, posts), (True, False, True, 1), foot)
+        self.assertIn("카카오톡을 다시 시작하고 찾기", ends["a card that asks too"][2])
+        self.assertIn("만들기", ends["a card that asks nothing"][2])
+        self.assertIn("파일 2개 보내기", ends["another number"][2])
+
+    def test_a_task_that_is_no_stranger_any_more(self):
+        """while the question to replace it stands there."""
+        state = setup_state("all:notion done", "register now", apps={
+            "notion": {"replace": "task", "task": "differs", "differs": []}})
+        known = setup_state("all:notion done", "register now", apps={"notion": {"task": "registered"}})
+        asked, foot = self.done(state, "register", """
+pick("Notion");
+await press("예약 등록");
+const asked = Boolean(root.querySelector(".confirm"));
+await again(given.known);
+tell([asked, root.querySelector(".foot").innerText]);""", known=known)
+        self.assertTrue(asked)
+        self.assertEqual(foot, "예약 등록")
+
+    def test_an_answer_that_was_asked_for_before_a_press(self):
+        """is that of another state: it neither lets the button be pressed again nor hides the job that has begun."""
+        slow_press, slow_look = self.done(setup_state("all:discord now"), "all:discord", """
+const get = api.get, post = api.post, before = state, foot = () => root.querySelector(".foot").innerText;
+const back = () => window.dispatchEvent(new Event("focus"));
+let look, takes;
+api.get = async path => {
+  const got = await get(path);
+  await wait(path === "/api/setup" ? look : 0);
+  return got;
+};
+api.post = async (...given) => {
+  await wait(takes);
+  return post(...given);
+};
+answer = () => {
+  state = {...state, jobs: job("all", "discord", "running", {step: "나머지를 가져오는 중입니다."})};
+  return {started: true};
+};
+[look, takes] = [400, 900];
+back();
+find("모두 가져오기").click();
+await wait(100);
+back();
+await wait(600);
+const off = [...root.querySelectorAll("article button, footer button")].map(b => b.matches(":disabled"));
+await wait(300);
+const first = [off, foot()];
+[look, takes] = [0, 0];
+await show(before, "all:discord");
+[look, takes] = [600, 0];
+back();
+find("모두 가져오기").click();
+await wait(700);
+tell([first, foot()]);""")
+        self.assertEqual(slow_press[0], [True] * 3)
+        for foot in (slow_press[1], slow_look):
+            self.assertIn("지남", foot)
+
+    def test_a_number_is_of_what_was_counted(self):
+        """not of the choice whose count was refused."""
+        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
+        labels, said = self.done(setup_state("send:discord now", wiki=wiki), "send:discord", """
+const label = () => root.querySelector(".btn-primary").textContent, labels = [];
+answer = () => {
+  if (posts.length === 2) return {error: "refused", message: "검색 자료를 지금 읽을 수 없습니다."};
+  state.jobs = job("count", "discord", "done", {counts: {files: 9, held: 0}});
+  return {started: true};
+};
+await press("파일 수 세기");
+await wait(1500);
+labels.push(label());
+pick("고른 채널만");
+pick("잡담");
+await press("파일 수 세기");
+labels.push(label());
+tell([labels, card()]);""", rooms=ROOMS)
+        self.assertEqual(labels, ["파일 9개 보내기", "파일 수 세기"])
+        self.assertIn("검색 자료를 지금 읽을 수 없습니다", said)
+
+    def signed_out(self, engine, reason, **uses):
+        """A PC whose last sign-in was refused, in the words of the job."""
+        return setup_state("engine done", "send:discord now", wiki={"wanted": True, "vaults": list(uses), "uses": uses},
+                           jobs={"pc": {"what": "signin", "app": None, "state": "failed", "reason": reason, "step": "",
+                                        "seconds": 3, "message": setup_run.text(reason, engine=engine)}})
+
+    def test_a_code_is_good_for_one_try(self):
+        """The next one begins without it, whether the first was refused or its job failed."""
+        state = setup_state("yours:mattermost now", apps={"mattermost": {"need": "mattermost-server"}})
+        left = self.done(state, "yours:mattermost", """
+const left = [], type = () => {
+  const typed = {server: "https://chat.example.com", login: "me", password: "pw", code: "123456"};
+  for (const [name, value] of Object.entries(typed))
+    fill(name, value);
+};
+const values = () => ["server", "login", "password", "code"].map(name => root.querySelector("#setup-" + name).value);
+type();
+answer = () => ({error: "refused", message: "아닙니다."});
+await press("로그인");
+left.push(values());
+type();
+answer = () => {
+  state.jobs = job("mattermost", "mattermost", "failed", {reason: "auth_failed", message: "맞지 않습니다."});
+  return {started: true};
+};
+await press("로그인");
+await wait(1500);
+tell([...left, values()]);""")
+        self.assertEqual(left, [["https://chat.example.com", "me", "", ""]] * 2)
+
+    def test_looking_again(self):
+        """keeps the place of somebody who works with the keyboard."""
+        state = setup_state("folder now", folder={"problem": "search", "text": ""})
+        self.assertEqual(self.done(state, "folder", """
+find("다시 확인").focus();
+await press("다시 확인");
+tell([document.activeElement.textContent, root.innerText.includes("다시 확인했습니다")]);"""), ["다시 확인", True])
+
     def test_another_folder(self):
         """that the viewer shows is never set up: the programs are all there is."""
         said, fields = self.done({"elsewhere": True, "programs": PROGRAMS}, "", """
@@ -553,6 +709,182 @@ tell([root.innerText, root.querySelectorAll("input").length]);""")
         self.assertIn("여기서는 설정할 수 없습니다", said)
         self.assertIn("Git", said)
         self.assertEqual(fields, 0)
+
+
+def job(what, app, state, **more):
+    return {app or "pc": {"what": what, "app": app, "state": state, "step": "", "seconds": 3, "message": "",
+                          "reason": "", "counts": {}, **more}}
+
+
+@unittest.skipUnless(EDGE.is_file(), "Edge draws the page")
+class Pressed(test_server.Served):
+    """The setup in the shell, over made-up answers, with a real mouse and real keys: what is under the pointer at the
+    second click of a double click takes it."""
+
+    def setUp(self):
+        self.posts, self.slow, self.answer = [], 0, lambda _body: (200, {"ok": True})
+        self.enterContext(mock.patch.dict(self.httpd.routes, {
+            ("GET", "/api/setup"): lambda *_: (200, self.state), ("POST", "/api/setup"): self.press_,
+            ("GET", "/api/setup/jobs"): lambda *_: (200, {"jobs": self.state["jobs"]}),
+            ("GET", "/api/setup/rooms"): lambda *_: (200, ROOMS)}))
+        profile = self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-press-", ignore_cleanup_errors=True))
+        self.edge = Edge(profile)
+        self.addCleanup(self.edge.close)
+
+    def press_(self, _site, _query, body):
+        self.posts.append(body)
+        time.sleep(self.slow)
+        return self.answer(body)
+
+    def open(self, state, card, size=(1360, 860)):
+        self.state, self.posts[:] = state, []
+        self.edge.open(f"http://{self.host}/#t={self.httpd.token}", *size)
+        self.until("document.querySelector('.view[data-view]')")
+        at = f"encodeURIComponent({json.dumps(card)})"
+        self.edge.run(f"location.hash = '#/second-brain/setup/' + {at}")
+        self.until(f"location.hash.endsWith({at}) && document.querySelector('.setup h2')")
+
+    def until(self, script):
+        for _ in range(200):
+            if self.edge.run(f"Boolean({script})"):
+                return
+            time.sleep(.05)
+        self.fail(f"not so after 10 s: {script}: {self.edge.run('location.hash + document.body.innerText')}")
+
+    def text(self):
+        return self.edge.run("document.querySelector('.setup')?.innerText")
+
+    def place(self, name, tag="button"):
+        """The middle of a button, or of a tick, once it can be pressed and was there long enough to be read."""
+        found = (f"[...document.querySelectorAll('.setup {tag}:not(:disabled)')]"
+                 f".find(node => node.innerText.startsWith({json.dumps(name)}))")
+        self.until(found)
+        time.sleep(.6)
+        return self.edge.run(f"""(node => {{
+  node.scrollIntoView({{block: "nearest"}});
+  const {{x, y, width, height}} = node.getBoundingClientRect();
+  return [x + Math.min(width / 2, 60), y + height / 2];
+}})({found})""")
+
+    def press(self, name, tag="button", **how):
+        self.edge.click(*self.place(name, tag), **how)
+
+    def asked(self):
+        return self.edge.run("Boolean(document.querySelector('.setup .confirm'))")
+
+    def sent(self):
+        time.sleep(.5)                                  # what a press sends is there by then
+        return [(body["do"], body.get("card")) for body in self.posts]
+
+    def cases(self):
+        """(state, card, what is done on it, the button, the yes) of three cards that ask."""
+        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
+
+        def count():
+            self.press("잡담", ".scroll .tick")
+            self.press("파일 수 세기")
+            self.until("document.querySelector('.setup').innerText.includes('보내게 됩니다')")
+            self.posts.clear()
+        yield (setup_state("key:kakaotalk now", "first:kakaotalk", apps={"kakaotalk": {"need": "key"}}),
+               "key:kakaotalk", lambda: None, "카카오톡을 다시 시작하고 찾기", "다시 시작")
+        yield (setup_state("all:notion done", "register now", "verify", apps={"notion": {
+            "replace": "task", "task": "differs", "differs": []}}), "register", lambda: self.press("Notion", ".tick"),
+               "예약 등록", "바꾸기")
+        yield (setup_state("send:kakaotalk now", "send:discord", wiki=wiki, apps={"kakaotalk": {"total": 9}}),
+               "send:kakaotalk", count, "파일 2개 보내기", "보내기")
+
+    def started(self, body):
+        if body["do"] == "count":
+            self.state["jobs"] = job("count", body["app"], "done", counts={"files": 2, "held": 0})
+        elif body["do"] in ("skip", "unskip"):
+            return 200, {"ok": True}
+        return 202, {"started": True}
+
+    def test_a_double_click_on_a_yes(self):
+        """is one yes: not what comes under the pointer when the question is gone, as "나중에" did."""
+        self.answer, self.slow = self.started, .4
+        for size in ((1360, 860), (420, 700)):
+            for state, card, ready, first, yes in self.cases():
+                with self.subTest(card, size=size):
+                    self.open(state, card, size)
+                    ready()
+                    self.press(first)
+                    self.press(yes, times=2)
+                    self.assertEqual([do for do, _card in self.sent()], [card.partition(":")[0]])
+
+    def test_a_double_click_on_what_puts_a_card_off(self):
+        """puts off one card: the next one has the same button at the same place."""
+        cards = ["make:discord", "make:notion", "make:gmail"]
+
+        def skip(body):
+            left = [ref for ref in cards if ref != f"make:{body['app']}"]
+            self.state = setup_state(f"{left[0]} now", *left[1:], f"make:{body['app']} skipped")
+            return 200, {"ok": True}
+        self.answer = skip
+        for slow, gap in ((0, .3), (.4, 0)):
+            self.slow = slow
+            self.open(setup_state(f"{cards[0]} now", *cards[1:]), cards[0])
+            self.press("이 앱 건너뛰기", times=2, gap=gap)
+            self.assertEqual(self.sent(), [("skip", "make")])
+
+    def test_a_question_can_be_read_before_it_is_answered(self):
+        """At these sizes the yes comes to lie under the pointer that opened it. A double click opens it, also one that
+        the system takes for two clicks, and a held Enter."""
+        self.answer = self.started
+        *_others, (state, card, ready, first, yes) = self.cases()
+        for size in ((1000, 700), (560, 860)):
+            with self.subTest(size):
+                self.open(state, card, size)
+                ready()
+                self.press(first, times=2)
+                self.assertEqual((self.sent(), self.asked()), ([], True))
+                self.press("취소")
+                at = self.place(first)
+                self.edge.click(*at)
+                time.sleep(.15)
+                self.edge.click(*at)
+                self.assertEqual((self.sent(), self.asked()), ([], True))
+                self.press("취소")
+                self.place(first)
+                self.edge.run("document.querySelector('.setup .foot .btn-primary').focus()")
+                self.edge.key("Enter", times=20)
+                self.assertEqual((self.sent(), self.asked()), ([], True))
+                self.press(yes)
+                self.assertEqual(self.sent(), [("send", None)])
+
+    def test_nothing_moves_until_the_answer(self):
+        """and nothing on the card or under it can be pressed; the field of the password that is on its way stays."""
+        self.slow = .8
+        self.answer = lambda _body: (409, {"error": "refused", "message": "아닙니다."})
+        self.open(setup_state("yours:gmail now", apps={"gmail": {"need": "gmail-account"}}), "yours:gmail")
+        buttons = "[...document.querySelectorAll('.setup :is(article, footer) button')]"
+        where = f"{buttons}.map(button => button.getBoundingClientRect().y)"
+        self.press("Gmail 주소", ".field")
+        for name, text in (("address", "owner@example.com"), ("password", "abcdabcdabcdabcd")):
+            self.edge.run(f"document.querySelector('#setup-{name}').focus()")
+            self.edge.type(text)
+        before = self.edge.run(where)
+        self.press("저장하고 로그인 확인")
+        time.sleep(.2)
+        self.assertEqual(self.edge.run(where), before)
+        self.assertEqual(self.edge.run(f"{buttons}.filter(button => button.matches(':enabled')).length"), 0)
+        self.until("document.querySelector('.setup').innerText.includes('아닙니다.')")
+        self.assertEqual(self.edge.run("document.querySelector('#setup-password').matches(':enabled')"), True)
+
+    def test_a_question_is_read_out(self):
+        """to somebody who does not see it: what is asked, and what comes of it."""
+        self.answer = self.started
+        *_others, (state, card, ready, first, _yes) = self.cases()
+        self.open(state, card)
+        ready()
+        self.press(first)
+        role, name, description = self.edge.focused()
+        self.assertEqual((role, name), ("group", "카카오톡의 파일 2개를 위키로 보낼까요?"))
+        self.assertRegex(description, "Anthropic")
+
+    def tearDown(self):
+        self.assertEqual(self.edge.errors, [])
+        super().tearDown()
 
 
 if __name__ == "__main__":
