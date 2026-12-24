@@ -55,7 +55,7 @@ class World(Home):
         self.calls, self.says, self.total, self.files = [], {}, {}, {}
         self.store, self.never, self.last, self.ends = {}, set(), {}, {}
         self.admin, self.prompt, self.precheck, self.library, self.key = False, "done", None, True, b'{"a": {}}'
-        self.pc, self.talks, self.ahead, self.busy = "this", 7, 0, False
+        self.pc, self.installed, self.talks, self.ahead, self.busy = "this", None, 7, 0, False
         self.now = {"checkout": {"under_profile": True, "work_tree": True},
                     "data_parent": {"exists": True, "acl": "ok", "search": "ok", "in_work_tree": False}}
         for where, name, value in (
@@ -63,7 +63,8 @@ class World(Home):
                 (machine, "python", lambda: (sys.executable, (3, 14))),
                 (machine, "machine", lambda *_a: (200, {"programs": list(OK)})),
                 (setup, "_now", self.time), (B, "_now", lambda: f"{self.time():%Y-%m-%dT%H:%M:%SZ}"),
-                (B, "pc", lambda: self.pc), (B, "importable", lambda _module: self.library), (B, "_run", self.manage),
+                (B, "pc", lambda: self.pc), (B, "_of_windows", lambda _key, _name: self.installed),
+                (B, "importable", lambda _module: self.library), (B, "_run", self.manage),
                 (elevate, "ask", self.elevate), (schedule, "schtasks", self.schtasks),
                 (schedule, "elevated", lambda: self.admin), (precheck, "check", self.check),
                 (conf, "profile_sid", lambda _home: fsio.token_user_sid())):
@@ -409,6 +410,24 @@ class TheWay(World):
         self.press(do="choose", apps=["discord"])
         self.assertEqual(self.done(do="moved", app="discord")["counts"], {"moved": 2, "unset": 1})
         self.assertEqual((self.at(), self.look()["apps"]["discord"]["need"]), (("yours", "discord"), "discord-app"))
+
+    def test_marks_from_before_marks_named_their_pc(self):
+        """They are of this Windows, unless it was installed after them: then the task and the key are to be made."""
+        self.set_up("discord", "kakaotalk", to="wiki")
+        for app in ("discord", "kakaotalk"):
+            file = paths.data_root(app) / "reports" / B.CHECKPOINT
+            file.write_text(re.sub(r',\s*"pc": "this"', "", file.read_text("utf-8")), encoding="utf-8")
+            self.assertNotIn('"pc"', file.read_text("utf-8"))
+        prompts = sum("elevated" in argv for argv, _given in self.calls)
+        for self.installed, at in ((None, ("wiki", None)), (self.time().timestamp() - 3600, ("wiki", None)),
+                                   (self.time().timestamp() + 3600, ("key", "kakaotalk"))):
+            with self.subTest(installed=self.installed):
+                self.assertEqual(self.at(), at)
+        self.installed -= 7200
+        self.assertEqual(self.done(do="register", replace=[])["message"], setup_run.ALREADY)
+        self.assertEqual(sum("elevated" in argv for argv, _given in self.calls), prompts)
+        self.done(do="verify")                                  # a gate that passes again names the PC from then on
+        self.assertEqual(B.read_checkpoints(paths.data_root("discord"))["5.10"]["pc"], "this")
 
     def test_a_key_that_opened_nothing_is_looked_for_again(self):
         self.set_up("kakaotalk", to="first")

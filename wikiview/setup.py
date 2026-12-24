@@ -119,10 +119,9 @@ def doctor(python, *apps):
     some mark of the app is of another one."""
     report = json.loads(child(python, ["tools/bootstrap.py", "doctor", "--json",
                                        *(x for app in apps for x in ("--app", app))])[1])
-    this = report["machine"].get("pc")
     for entry in report["apps"].values():
         marks = entry.get("checkpoints") or {}
-        others = {gate for gate, mark in marks.items() if this and mark.get("pc", this) != this}
+        others = {gate for gate, mark in marks.items() if not bootstrap.of_this_pc(mark)}
         entry["came"] = bool(others)
         entry["checkpoints"] = {gate: mark for gate, mark in marks.items()
                                 if not (gate in others and gate in (*bootstrap.ON_THIS_PC, "6.5.2"))}

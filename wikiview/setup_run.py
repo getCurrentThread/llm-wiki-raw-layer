@@ -83,9 +83,11 @@ class Job:
         return report
 
     def mark(self, app, gate, **fields):
-        """Record a passed gate of llm.md, by the step of the app's own card where it has one; once."""
+        """Record a passed gate of llm.md, by the step of the app's own card where it has one; once, but again where the
+        mark is from before marks named their Windows."""
         gate = bootstrap.CARD_STEPS.get(app, {}).get(gate, gate)
-        if gate not in self.seen[app]["checkpoints"]:
+        mark = self.seen[app]["checkpoints"].get(gate)
+        if mark is None or "pc" not in mark and bootstrap.pc():
             self.done(BOOT, "checkpoint", "mark", app, gate, *(
                 x for name, value in fields.items() for x in ("--field", f"{name}={json.dumps(value)}")))
 

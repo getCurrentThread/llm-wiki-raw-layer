@@ -2,6 +2,7 @@
 """tools/bootstrap.py: ties to llm.md (steps, gates), config command refusals and masking, no typed name echoed, a
 config that came from another PC, kakaotalk's steps (llm.md 6.5)."""
 import contextlib
+import datetime
 import io
 import itertools
 import json
@@ -65,6 +66,20 @@ class NextStep(unittest.TestCase):
                         "checkpoints": {"genesis_complete": genesis, "5.10": {"at": "t", **of}}}
                 self.assertEqual(B.next_step("gmail", probe(**over), OK_INDEX)[0], step)
                 self.assertEqual(B.next_step("gmail", probe(sync=False, **over), OK_INDEX)[0], "6.1.6")
+
+    def test_a_mark_without_a_pc_is_as_old_as_it_says(self):
+        """It was made before marks named one: not on this Windows when that was installed later."""
+        installed = int(datetime.datetime(2026, 12, 18, 12, tzinfo=datetime.timezone.utc).timestamp())
+        for since, at, pc, here in (
+                (installed, "2026-12-18T11:59:59Z", {}, False), (installed, "2026-12-18T12:00:00Z", {}, True),
+                (installed, "2026-10-01T00:00:00Z", {"pc": "here"}, True),      # its own word counts first
+                (installed, "2026-12-24T00:00:00Z", {"pc": "elsewhere"}, False),
+                (None, "2026-10-01T00:00:00Z", {}, True)):                      # Windows does not say since when
+            with self.subTest(since=since, at=at, pc=pc), mock.patch.object(B, "pc", return_value="here"), \
+                    mock.patch.object(B, "_of_windows", return_value=since):
+                self.assertIs(B.of_this_pc({"at": at, **pc}), here)
+                p = probe(task={"registered": "unknown"}, checkpoints={"5.10": {"at": at, **pc}})
+                self.assertEqual(B.next_step("gmail", p, OK_INDEX)[0], "8" if here else "5.7")
 
     def test_every_step_and_gate_is_in_llm_md(self):
         doc = (B.PROJECT / "llm.md").read_text(encoding="utf-8")
@@ -365,6 +380,7 @@ class Pc(Home):
         gates = B.read_checkpoints(paths.data_root("gmail"))
         self.assertEqual((gates["5.8"].get("pc"), gates["5.8"]["rc"], "pc" in gates["5.9"]), (this, 0, False))
         self.assertEqual(this is not None, os.name == "nt")
+        self.assertEqual([B.of_this_pc(gates[gate]) for gate in ("5.8", "5.9")], [True, True])
 
 
 class Kakaotalk(Home):

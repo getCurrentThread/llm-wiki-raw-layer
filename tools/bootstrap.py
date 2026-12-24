@@ -34,6 +34,7 @@ PROBE_TIMEOUT = 300
 PYTHON = (3, 12)            # the oldest one the project runs on
 MACHINE_ENV = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"      # in HKLM
 MACHINE_GUID = r"SOFTWARE\Microsoft\Cryptography"        # in HKLM
+WINDOWS = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"        # in HKLM
 # gmail's card has its own steps for the genesis (6.1.5) and turning sync on (6.1.6), kakaotalk's for setup and the
 # first capture
 CARD_STEPS = {"gmail": {"5.5": "6.1.5", "5.6": "6.1.6"}, "kakaotalk": {"5.1": "6.5.1", "5.5": "6.5.4"}}
@@ -246,22 +247,38 @@ def _check_app(app):
         raise Refused(f"no app of that name in this project (apps: {', '.join(apps)})")
 
 
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
+
+
 def _now():
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.datetime.now(datetime.timezone.utc).strftime(STAMP)
+
+
+def _of_windows(key, name):
+    """A value in HKLM as a 64-bit program sees it, None when it cannot be read."""
+    try:
+        import winreg  # noqa: PLC0415
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+            return winreg.QueryValueEx(k, name)[0]
+    except (ImportError, OSError):
+        return None
 
 
 def pc():
     """A short hash that names this installation of Windows (MachineGuid, new at each one), or None when it cannot be
-    read: `checkpoint mark` records it, doctor gives it as machine.pc, and a gate of ON_THIS_PC counts when it has
-    none or the same."""
-    try:
-        import winreg  # noqa: PLC0415
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, MACHINE_GUID, 0,
-                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
-            guid = winreg.QueryValueEx(k, "MachineGuid")[0]
-    except (ImportError, OSError):
-        return None
-    return hashlib.sha256(str(guid).encode("utf-8")).hexdigest()[:12]
+    read: `checkpoint mark` records it, doctor gives it as machine.pc."""
+    guid = _of_windows(MACHINE_GUID, "MachineGuid")
+    return None if guid is None else hashlib.sha256(str(guid).encode("utf-8")).hexdigest()[:12]
+
+
+def of_this_pc(mark):
+    """Whether a checkpoint was marked on this installation of Windows: it names this one, or it is from before marks
+    named any and not from before this Windows was installed. What Windows does not say counts for it."""
+    if "pc" in mark:
+        return pc() in (None, mark["pc"])
+    since = _of_windows(WINDOWS, "InstallDate")
+    installed = since and datetime.datetime.fromtimestamp(since, datetime.timezone.utc).strftime(STAMP)
+    return not installed or mark.get("at", "") >= installed
 
 
 # ---------------------------------------------------------------------------------------------------- machine
@@ -567,9 +584,7 @@ def _next_step(app, p, idx):
         return "5.3", f"config refused ({c.get('refused')})"
     if unmet:
         return unmet
-    this = pc()
-    cps = {g: e for g, e in (p.get("checkpoints") or {}).items()
-           if not (g in ON_THIS_PC and this and e.get("pc", this) != this)}
+    cps = {g: e for g, e in (p.get("checkpoints") or {}).items() if g not in ON_THIS_PC or of_this_pc(e)}
     idx = idx or {}
     synced = c.get("sync_key") is not None          # it has a fetch step, which collects first and then in each run
     state = idx.get("state")
