@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from rawlayer import schedule
+from rawlayer.capture import fsio
 from rawlayer.capture.publicout import fault
 
 from . import desktop, server
@@ -21,6 +22,10 @@ from . import desktop, server
 PORT = 8766             # `view` has 8765; the page's settings (theme, widths) belong to the address, port included
 TOLD = 3                # the exit code after a message box: llm-wiki.exe has nothing to add
 PATIENCE = 30           # seconds for Edge to show its window, and for a window to close
+# Edge's settings. Without them it offers to save what a password field held, and keeps in its profile what the other
+# fields held, whatever their autocomplete says (seen in Edge 159). What it kept before stays there
+FORGET = {"credentials_enable_service": False, "profile": {"password_manager_enabled": False},
+          "autofill": {"profile_enabled": False}}
 ELEVATED = """관리자 권한으로는 열지 않습니다.
 
 관리자 권한 없이 llm-wiki를 다시 실행합니다."""
@@ -139,6 +144,8 @@ class Window:
             webbrowser.open(url)
             return
         self.before = desktop.windows(self.profile)
+        if not self.before:             # one that runs writes its own settings over the file
+            self._forget()
         try:
             subprocess.Popen([self.edge, f"--app={url}", f"--user-data-dir={self.profile}", "--no-first-run",
                               "--no-default-browser-check", "--disable-sync", *self._place()])
@@ -151,6 +158,19 @@ class Window:
         """There is an Edge, but it does not start or shows nothing."""
         self.edge = None
         self._open()
+
+    def _forget(self):
+        """Give Edge's profile the settings of FORGET, before Edge starts on it."""
+        file = self.profile / "Default" / "Preferences"
+        with contextlib.suppress(OSError):
+            try:
+                kept = json.loads(file.read_text(encoding="utf-8"))
+                new = kept | {k: {**kept.get(k, {}), **v} if isinstance(v, dict) else v for k, v in FORGET.items()}
+            except (FileNotFoundError, ValueError, AttributeError, TypeError):      # none, or a broken one
+                kept, new = None, FORGET
+            if new != kept:
+                file.parent.mkdir(parents=True, exist_ok=True)
+                fsio.atomic_write(file, json.dumps(new, ensure_ascii=False).encode("utf-8"))
 
     def _place(self):
         """Edge's options for the place the window had. Edge writes it down by address, but does not find it again when

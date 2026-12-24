@@ -126,6 +126,26 @@ class Window(unittest.TestCase):
         self.assertFalse(self.window.maximized)
         self.assertEqual(options(left="x"), ["--window-size=1360,860"])
 
+    def test_the_settings_of_its_edge(self):
+        """are in the profile before Edge starts on it, beside those that are there."""
+        file = self.tmp / "edge/Default/Preferences"
+
+        def start():
+            self.open()
+            self.edge.there.clear()
+            held = json.loads(file.read_text(encoding="utf-8"))
+            self.assertEqual((held["credentials_enable_service"], held["profile"]["password_manager_enabled"],
+                              held["autofill"]["profile_enabled"]), (False, False, False))
+            return held
+        start()
+        # a profile from before, with settings of its own
+        file.write_text(json.dumps({"credentials_enable_service": True, "profile": {"name": "x"}, "browser": {"y": 1}}))
+        held = start()
+        self.assertEqual((held["profile"]["name"], held["browser"]), ("x", {"y": 1}))
+        for broken in ("", "{", "[]", '{"profile": 1}'):
+            file.write_text(broken)
+            start()
+
     def test_the_menu_asks_for_a_view(self):
         self.open()
         self.window.ask("progress")
