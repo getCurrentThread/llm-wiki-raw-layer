@@ -111,9 +111,10 @@ def fault(e) -> Lit:
     """An exception this project caught, as "<Type> [errno=N] at <file>:<line>": the last line of the project it passed,
     not the library's line that raised it. All of it is code; its message, which can hold private text, is not in it."""
     en = getattr(e, "errno", None)
-    # ".py": resolve() would put "<frozen codecs>" under the current folder, which is often the project
+    # the library's own names are relative, "<frozen codecs>" and in the runtime of llm-wiki.exe "json\\decoder.py":
+    # resolve() would put them under the current folder, which is often the project
     last = [f for f in traceback.extract_tb(e.__traceback__)
-            if f.filename.endswith(".py") and Path(f.filename).resolve().is_relative_to(paths.REPO)][-1]
+            if Path(f.filename).is_absolute() and Path(f.filename).resolve().is_relative_to(paths.REPO)][-1]
     return Lit(type(e).__name__ + (f" errno={en}" if isinstance(en, int) else "")
                + f" at {Path(last.filename).name}:{last.lineno}")
 
