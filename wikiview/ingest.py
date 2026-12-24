@@ -33,7 +33,7 @@ RECENT = 20             # calls whose mean the next one is expected to be like: 
 TRIAL = {"claude-code": (0.19, 47), "codex": (0.09, 100)}
 INSTALL = "프로젝트 폴더에서 python -s -B tools/bootstrap.py agents install을 실행하세요."
 ELEVATED = "관리자 권한으로 연 뷰어에서는 위키 정리를 시작하지 않습니다. 관리자 권한 없이 다시 여세요."
-NO_GIT = "Git이 없어 위키 정리를 시작할 수 없습니다. '이 PC' 화면의 안내대로 설치하세요."
+NO_GIT = "Git이 없어 위키 정리를 시작할 수 없습니다. '설정' 화면의 안내대로 설치하세요."
 
 
 class Started(NamedTuple):

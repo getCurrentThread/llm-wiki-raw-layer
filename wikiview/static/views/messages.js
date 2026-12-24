@@ -8,7 +8,7 @@ const PAUSE = 400;                                      // ms
 const APPS = {gmail: "Gmail", discord: "Discord", notion: "Notion", mattermost: "Mattermost", claudecode: "Claude Code",
               kakaotalk: "카카오톡"};
 const FAILED = {timeout: "시간 안에 답하지 않음", busy: "색인을 고치는 중", usage: "색인이나 설정을 읽지 못함"};
-const appName = app => APPS[app] ?? app;
+export const appName = app => APPS[app] ?? app;
 const names = apps => apps.map(app => appName(app.name)).join(", ");
 const chosen = {app: "", sender: "", since: "", until: "", sort: "rank", around: false};    // stays until the window closes
 

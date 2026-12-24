@@ -12,10 +12,10 @@ const VIEWS = {
   graph: ["그래프", "M9.5 3h5v5h-5zM3 16h5v5H3zM16 16h5v5h-5zM12 8v4M5.5 16v-4h13v4"],
   lint: ["점검", "M8 4H5v17h14V4h-3M8 3h8v4H8zM8.5 14l2.5 2.5 4.5-5"],
   progress: ["진행", "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18M12 7v5l3.5 2"],
-  machine: ["이 PC", "M3 5h18v11H3zM9 20h6M12 16v4"],
+  setup: ["설정", "M4 7h8M18 7h2M4 17h2M12 17h8M15 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6M9 20a3 3 0 1 0 0-6 3 3 0 0 0 0 6"],
 };
-/** The views that need no vault. The others are disabled on a PC that has none yet, and it starts on "machine". */
-const FREE = ["messages", "machine"];
+/** The views that need no vault. The others are disabled on a PC that has none yet, and it starts on "setup". */
+const FREE = ["messages", "setup"];
 const ICONS = {
   back: "M15 5l-7 7 7 7", forward: "M9 5l7 7-7 7",
   left: "M4 4h16v16H4zM9 4v16M15 10l-2 2 2 2", right: "M4 4h16v16H4zM15 4v16M9 10l2 2-2 2",
@@ -193,7 +193,7 @@ function named() {
     }
   });
   return {vault: vaults.some(v => v.name === vault) ? vault : at.vault ?? vaults[0]?.name ?? "",
-          view: Object.hasOwn(VIEWS, name) && usable(name) ? name : vaults.length ? "wiki" : "machine",
+          view: Object.hasOwn(VIEWS, name) && usable(name) ? name : vaults.length ? "wiki" : "setup",
           arg: arg.join("/")};
 }
 

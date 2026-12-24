@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""What the page "이 PC" is told of a PC, and the viewer on one where nothing is set up. The registry, the PATH and the
-programs are made up: the tests neither depend on what this PC has nor start any of it."""
+"""What the setup is told of the programs of a PC, and the viewer on one where nothing is set up. The registry, the
+PATH and the programs are made up: the tests neither depend on what this PC has nor start any of it."""
 import contextlib
 import json
 import os
@@ -230,12 +230,12 @@ class NoVault(Pc):
 
     @unittest.skipUnless(EDGE.is_file(), "Edge draws the page")
     def test_the_shell(self):
-        """It opens on "이 PC", also at the address of a view that needs a vault; those cannot be chosen."""
-        for address in ("", "#/second-brain/progress/x", "#//machine/"):
+        """It opens on the setup, also at the address of a view that needs a vault; those cannot be chosen."""
+        for address in ("", "#/second-brain/progress/x", "#//setup/"):
             with self.subTest(address):
                 got = self.screen(address)
-                self.assertEqual((got["title"], got["view"], got["list"]), ("이 PC", "machine", False))
-                self.assertEqual((got["rail"]["machine"], got["rail"]["wiki"], got["rail"]["search"]),
+                self.assertEqual((got["title"], got["view"], got["list"]), ("설정", "setup", False))
+                self.assertEqual((got["rail"]["setup"], got["rail"]["wiki"], got["rail"]["search"]),
                                  (True, False, False))
 
     @unittest.skipUnless(EDGE.is_file(), "Edge draws the page")
@@ -243,9 +243,9 @@ class NoVault(Pc):
         fixtures.make(self.data)
         got = self.screen()
         self.assertEqual((got["view"], got["list"], all(got["rail"].values()), list(got["rail"])[-1]),
-                         ("wiki", True, True, "machine"))
-        got = self.screen("#/dev-brain/machine/")
-        self.assertEqual((got["title"], got["view"]), ("이 PC · dev-brain", "machine"))
+                         ("wiki", True, True, "setup"))
+        got = self.screen("#/dev-brain/setup/")
+        self.assertEqual((got["title"], got["view"]), ("설정 · dev-brain", "setup"))
 
 
 if __name__ == "__main__":
