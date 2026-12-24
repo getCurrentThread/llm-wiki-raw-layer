@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
 """The edb origin on synthetic SQLCipher-style files: statuses, WAL handling, unreadable rooms, checkpoint race, a partial
 room keeping pending, a sidecar appearing mid-read, exit 75 for defective inputs; pending -> absent and the shrink guard
-(the core's Guard), rekeyed rooms and the state tables. Not covered, on purpose: flap, recovery (core)."""
+(the core's Guard), rekeyed rooms and the state tables, a room whose file was made anew. Not covered, on purpose: flap,
+recovery (core)."""
+import contextlib
 import hashlib
+import json
 import os
 import shutil
 import sqlite3
@@ -65,6 +68,17 @@ class EdbBase(unittest.TestCase):
 
     def cont(self, chat):
         return self.edb()["containers"][sid(chat)]
+
+    def state(self, sql):
+        con = sqlite3.connect(self.fx.data_root / "raw" / ".state" / "state.sqlite")
+        try:
+            return con.execute(sql).fetchall()
+        finally:
+            con.close()
+
+    def last_records(self):
+        seq = len(h.manifests(self.fx))
+        return [(r["key"], r["op"], r["rev"]) for r in h.records(self.fx) if r["seq"] == seq]
 
     def msg_keys(self, chat):
         pre = f"kakao:{chat}:msg:"
@@ -230,17 +244,6 @@ class TestEdbRead(EdbBase):
 
 
 class TestEdbTwoPhase(EdbBase):
-    def state(self, sql):
-        con = sqlite3.connect(self.fx.data_root / "raw" / ".state" / "state.sqlite")
-        try:
-            return con.execute(sql).fetchall()
-        finally:
-            con.close()
-
-    def last_records(self):
-        seq = len(h.manifests(self.fx))
-        return [(r["key"], r["op"], r["rev"]) for r in h.records(self.fx) if r["seq"] == seq]
-
     def test_pending_absent_drop_and_rooms_not_read(self):
         """A missing row is pending, then absent at the next clean read of its room (src and src_asof_s the room's);
         one seen again is dropped. A room gone or without a key this run leaves its pending rows as they are."""
@@ -304,8 +307,10 @@ class TestEdbTwoPhase(EdbBase):
         self.keys[71] = E.key_for(710)
         self.keystore()
         self.assertEqual(self.capture(), 0)
-        self.assertEqual((self.cont(71)["status"], self.last_records(), self.state("SELECT chat_id, salt_fp FROM edb_salt")),
-                         ("clean", [("kakao:71", "put", 2)], [("71", hashlib.sha256(b"\x07" * 16).hexdigest()[:16])] + fp[1:]))
+        self.assertEqual((sorted(c["status"] for c in self.edb()["containers"].values()), self.last_records(),
+                          self.state("SELECT chat_id, salt_fp FROM edb_salt")),
+                         (["clean", "clean"], [("kakao:71", "put", 2)],
+                          [("71", hashlib.sha256(b"\x07" * 16).hexdigest()[:16])] + fp[1:]))
         self.assertEqual(self.state("SELECT origin, key FROM schema_base WHERE key LIKE 'kakao:71@%'"),
                          [("edb", "kakao:71@chatLogHistory"), ("edb", "kakao:71@chatLogs")])
         self.assertEqual(h.replay_diff(self.fx), 0)
@@ -330,3 +335,118 @@ class TestEdbTwoPhase(EdbBase):
         with mock.patch.object(src_kakao_edb.dumper, "iter_room_obs", twice), mock.patch.object(fsio, "remove_file", remove):
             self.assertEqual(self.capture(), 0)
         self.assertEqual((self.cont(91)["status"], self.edb()["notes"], left), ("unreadable", {"dup_key": 1}, [False, False]))
+
+
+class TestEdbNewFile(EdbBase):
+    """The client made the file of room 61 anew: it has another salt, and what the old one held is mostly not in it."""
+
+    OLD = "옛 파일의 이야기"
+
+    def setUp(self):
+        super().setUp()
+        self.room(61, rows(61, 1, 80, text=self.OLD))
+        self.room(62, rows(62, 1, 40))
+        self.assertEqual(self.capture(), 0)
+
+    def new_file(self, n, rs, key=None):
+        """The nth file after the first; the keystore has its key."""
+        self.keys[61] = key or E.key_for(6100 + n)
+        E.place_room(self.fx, 61, rs, self.keys[61], salt=bytes([n]) * 16)
+        self.keystore()
+
+    def src(self):
+        """The container that holds room 61 now."""
+        return self.state("SELECT src FROM heads WHERE key='kakao:61'")[0][0]
+
+    def run_(self):
+        """(exit code, status, put, absent, pending) of one capture."""
+        rc, o = self.capture(), self.edb()
+        return rc, o["status"], o["counts"]["put"], o["counts"]["absent"], o["pending"]["add"]
+
+    def test_what_only_the_old_file_held_is_neither_absent_nor_the_guards(self):
+        self.new_file(1, rows(61, 78, 80, text=self.OLD) + rows(61, 81, 85))
+        self.assertEqual(self.run_(), (0, "ok", 6, 0, []))                      # five messages and the room
+        self.assertEqual((self.edb()["notes"], sorted(self.edb()["containers"])), ({}, sorted([self.src(), sid(62)])))
+        self.assertNotEqual(self.src(), sid(61))
+        for _ in range(2):
+            self.assertEqual(self.run_(), (0, "ok", 0, 0, []))
+        self.assertEqual(self.state("SELECT op, COUNT(*) FROM heads WHERE key LIKE 'kakao:61:msg:%' GROUP BY op"),
+                         [("put", 85)])
+        self.assertEqual(h.replay_diff(self.fx), 0)
+
+    def test_the_old_messages_are_found_and_not_gone(self):
+        self.new_file(1, rows(61, 81, 85))
+        for _ in range(3):
+            self.assertEqual(self.capture(), 0)
+        cfg = self.fx.config_path
+        self.assertEqual(h.run_rawsearch(["index", "--config", cfg, "--json"])[0], 0)
+        _rc, out, _err = h.run_rawsearch(["kakaotalk", "--config", cfg, "--json", "--fields", "all", "--limit", "100",
+                                          self.OLD])
+        found = json.loads(out)
+        self.assertEqual((found["total"], {r["gone"] for r in found["rows"]}), (80, {False}))
+
+    def test_a_message_deleted_from_the_new_file_becomes_absent(self):
+        self.new_file(1, rows(61, 71, 90))
+        self.assertEqual(self.run_()[:2], (0, "ok"))
+        self.new_file(1, rows(61, 71, 87) + rows(61, 89, 90))
+        self.assertEqual(self.run_(), (0, "ok", 0, 0, ["kakao:61:msg:88"]))
+        self.assertEqual(self.run_(), (0, "ok", 0, 1, []))
+        self.assertEqual([(r["key"], r["src"]) for r in h.records(self.fx) if r["op"] == "absent"],
+                         [("kakao:61:msg:88", self.src())])
+        self.assertEqual(h.replay_diff(self.fx), 0)
+
+    def test_a_second_new_file_and_the_first_one_again(self):
+        held = {self.src()}
+        for n, (a, b) in ((1, (81, 160)), (2, (161, 240))):
+            self.new_file(n, rows(61, a, b))
+            self.assertEqual([self.run_(), self.run_()], [(0, "ok", b - a + 2, 0, []), (0, "ok", 0, 0, [])])
+            held.add(self.src())
+            self.assertEqual(len(held), n + 1)
+        self.new_file(1, rows(61, 81, 160))                                     # as a restored folder brings it
+        self.assertEqual([self.run_(), self.run_()], [(0, "ok", 1, 0, []), (0, "ok", 0, 0, [])])
+        self.assertEqual(h.replay_diff(self.fx), 0)
+        # the records of the tables' columns are the same in each file and stay under the first one's container
+        self.assertLessEqual(h.invariants(self.fx)[0].keys(), {"kinds_mismatch"})
+
+    def test_the_guard_trips_for_a_room_that_shrinks_in_its_file(self):
+        self.room(61, rows(61, 1, 20, text=self.OLD))                           # the file it had from the start
+        self.assertEqual(self.run_(), (3, "suspect", 0, 0, []))
+        self.new_file(1, rows(61, 81, 160))
+        self.assertEqual(self.run_()[:2], (0, "ok"))
+        self.new_file(1, rows(61, 81, 100))                                     # and the new one
+        self.assertEqual(self.run_(), (3, "suspect", 0, 0, []))
+        self.assertEqual(self.edb()["notes"], {"shrink_guard": 1})
+
+    def test_a_file_replaced_after_the_rooms_were_listed_is_read_the_next_time(self):
+        """With a key that opens both, its rows would pass for those of the old file."""
+        real, new = src_kakao_edb.stable_read, [rows(61, 81, 85)]
+
+        def replaced(main_p, wal_p):
+            if main_p.name == "chatLogs_61.edb" and new:
+                self.new_file(1, new.pop(), key=self.keys[61])
+            return real(main_p, wal_p)
+        with mock.patch.object(src_kakao_edb, "stable_read", replaced):
+            self.assertEqual(self.run_(), (0, "ok", 0, 0, []))
+        self.assertEqual((self.cont(61)["status"], self.edb()["notes"]), ("unstable", {"unstable": 1}))
+        self.assertEqual(self.run_(), (0, "ok", 6, 0, []))
+        self.assertNotEqual(self.src(), sid(61))
+
+    def test_a_new_file_that_was_taken_for_the_old_one(self):
+        """An older capture recorded its salt under the container of the old file, so each run since is suspect. With
+        the first salt back in edb_salt by hand the next run sees the new file, and the table is the ledger's again."""
+        def salt(fp):
+            path = self.fx.data_root / "raw" / ".state" / "state.sqlite"
+            with contextlib.closing(sqlite3.connect(path)) as con, con:
+                con.execute("UPDATE edb_salt SET salt_fp=? WHERE chat_id='61'", (fp,))
+        first, new = (hashlib.sha256(s).hexdigest()[:16]
+                      for s in (hashlib.sha256(b"salt-61").digest()[:16], b"\x01" * 16))
+        self.new_file(1, rows(61, 81, 85))
+        salt(new)
+        for put in (6, 0):
+            self.assertEqual((self.run_(), self.src()), ((3, "suspect", put, 0, []), sid(61)))
+        self.assertEqual(h.replay_diff(self.fx), 0)                             # what the older capture left
+        salt(first)
+        self.assertEqual((self.run_(), self.last_records()), ((0, "ok", 1, 0, []), [("kakao:61", "put", 3)]))
+        self.assertNotEqual(self.src(), sid(61))
+        self.assertEqual(self.state("SELECT salt_fp FROM edb_salt WHERE chat_id='61'"), [(new,)])
+        self.assertEqual((self.run_(), h.replay_diff(self.fx)), ((0, "ok", 0, 0, []), 0))
