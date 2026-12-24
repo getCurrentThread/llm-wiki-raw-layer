@@ -113,8 +113,9 @@ class WikiTasks(unittest.TestCase):
             ("1", {**self.OK, "hub-sync": 1}, ["wiki 13.10: \\llm-wiki\\hub-sync: last result 1 (error)"]),
             ("the optional one is not missed, but its failure counts", {**self.OK, "wiki-ingest-dev": 2},
              ["wiki 13.10: \\llm-wiki\\wiki-ingest-dev: last result 2 (refused)"]),
-            ("missing", {k: v for k, v in self.OK.items() if k != "images"},
-             ["wiki 6.7: \\llm-wiki\\images: not registered, or not readable from this prompt"]),
+            ("missing", {k: v for k, v in self.OK.items() if k not in ("hub-sync", "images")},
+             ["wiki 13.10: \\llm-wiki\\hub-sync: not registered, or not readable from this prompt: tools/bootstrap.py "
+              "tasks install hub-sync", "wiki 6.7: \\llm-wiki\\images: not registered, or not readable from this prompt"]),
         ]
         for name, results, attention in cases:
             with self.subTest(name):

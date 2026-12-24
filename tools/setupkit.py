@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""python -s -B <PROJECT>/tools/bootstrap.py elevated | protect | vault ... -- the steps of llm.md that need an
-administrator, and a new vault, as commands. Paths are printed masked.
+"""python -s -B <PROJECT>/tools/bootstrap.py elevated | protect | tasks | vault ... -- the steps of llm.md that need an
+administrator, the wiki layer's tasks and a new vault, as commands. Paths are printed masked.
 
   elevated install <app>... [--replace <app>]...   llm.md 5.8 for these apps behind one UAC prompt: every install, then
           every status, then every run. A task that is there and current is only started, when it never ran; one that
@@ -13,6 +13,7 @@ administrator, and a new vault, as commands. Paths are printed masked.
   protect   the ACL `manage.py setup` gives a new data folder, on one whose ACL capture refuses; it asks for the
           administrator's rights only when this account may not. Prints {"elevated": null | as above, "acl": "ok" |
           what is still wrong}; refused when the ACL is fine
+  tasks [install <name>... [--dry-run] [--replace]]   the wiki layer's tasks: tools/wikitasks.py
   vault <second-brain | dev-brain>   a new, empty vault in the data folder (llm.md 13.2); refused when its folder is
           there. The text is tools/vault_templates/
 
@@ -213,6 +214,9 @@ def parser():
 
 
 def main(argv):
+    if argv[0] == "tasks":
+        from tools import wikitasks  # noqa: PLC0415
+        return wikitasks.main(argv[1:])
     a = parser().parse_args(argv)
     return B.guarded(lambda: {"elevated": elevated, "_elevated": _elevated, "protect": protect, "vault": vault}[
         a.command](a))
