@@ -14,8 +14,9 @@ replaces a credential, a keystore or a config, the old one lies beside it (Job.k
 after one that was stopped the app's next job does.
 
 Two more words, for what must not stand on a command line or needs an app selected in its process:
-  rooms <app>      the names of the app's rooms as a JSON list, the one with the newest text first
+  rooms <app>      {name of a room: how many rooms `collect` takes it for} as JSON, the one with the newest text first
   manage           a command of manage.py whose arguments are a JSON list on stdin: a room's name can be among them"""
+import collections
 import contextlib
 import json
 import re
@@ -901,13 +902,14 @@ def rooms(app):
     registry.select(app)
     search = core.complete(registry.search_modules()[app].APP)
     con, _meta, _fresh = core.open_search(core.load_data_root(held(app)), search)
-    newest = {}
+    newest, talks = {}, collections.Counter()
     with contextlib.closing(con):
         for container in core.containers(con, search):
             label, units = search["chunk_units"](con, container)
             if label and units:
                 newest[label] = max(newest.get(label, 0), *(unit[1] or 0 for unit in units))
-    print(json.dumps(sorted(newest, key=newest.get, reverse=True)))
+                talks[label.casefold()] += 1        # as collect.named compares them
+    print(json.dumps({label: talks[label.casefold()] for label in sorted(newest, key=newest.get, reverse=True)}))
 
 
 def main(argv):

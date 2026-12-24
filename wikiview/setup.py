@@ -532,23 +532,25 @@ def running(site, _query, _body):
 
 
 def rooms(site, query, _body):
-    """GET /api/setup/rooms?app=: the names `collect` would use, those with the newest text first, which of them the
-    config sends now, and from which month."""
+    """GET /api/setup/rooms?app=: the names `collect` would use, those with the newest text first, how many talks have
+    the same one where it is more than one, which of them the config sends now, and from which month."""
     app = query.get("app")
     if elsewhere(site) or app not in APPS:
         return 400, {"error": "request"}
     if (listed := _rooms(app)) is None:
         return _refuse(UNREAD)
     held, prefix = config(app), row(app).wiki[0]
-    kept = held.get(f"{prefix}_wiki_include") or []
-    return 200, {"rooms": listed, "chosen": [name for name in listed if collect.named(name, kept)],
+    include = held.get(f"{prefix}_wiki_include") or []
+    return 200, {"rooms": list(listed), "same": {name: n for name, n in listed.items() if n > 1},
+                 "chosen": [name for name in listed if collect.named(name, include)],
                  "since": held.get(f"{prefix}_wiki_since") or ""}
 
 
 def _rooms(app):
-    """[name], None when the index cannot be read. The mails are one stream, whatever their subjects."""
+    """{name: how many talks have it}, None when the index cannot be read. The mails are one stream, whatever their
+    subjects."""
     if row(app).wiki[1] == "mail":
-        return []
+        return {}
     rc, out, _err = child(machine.python()[0] or "", ["-m", "wikiview.setup_run", "rooms", app])
     return json.loads(out) if rc == 0 else None
 
@@ -697,7 +699,7 @@ def _may_send(_site, ask):
     """A room must be one of those that are listed now. The private talks of kakaotalk go one by one, never all. What an
     earlier `send` kept of the rooms and the month is replaced only when asked for."""
     app, rooms, held, prefix = ask["app"], ask["rooms"], config(ask["app"]), row(ask["app"]).wiki[0]
-    listed = [] if rooms is None else _rooms(app)
+    listed = {} if rooms is None else _rooms(app)
     if listed is None:
         return _refuse(UNREAD)
     wrong = app == "kakaotalk" if rooms is None else not set(rooms) <= set(listed)

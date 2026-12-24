@@ -63,6 +63,7 @@ class World(Home):
         self.store, self.never, self.last, self.ends = {}, set(), {}, {}
         self.admin, self.prompt, self.precheck, self.library, self.key = False, "done", None, True, b'{"a": {}}'
         self.pc, self.installed, self.talks, self.ahead, self.busy = "this", None, 7, 0, False
+        self.rooms = dict.fromkeys(ROOMS, 1)
         self.now = {"git": {"found": True}, "checkout": {"under_profile": True, "work_tree": True, "foreign": False},
                     "data_parent": {"exists": True, "acl": "ok", "search": "ok", "in_work_tree": False}}
         for where, name, value in (
@@ -164,7 +165,7 @@ class World(Home):
             self.library = True
             return 0, "", ""
         if words[0] == "rooms":
-            return 0, json.dumps(ROOMS), ""
+            return 0, json.dumps(self.rooms), ""
         if words[0] == "manage":
             return self.manage(["", "", "", "", *json.loads(given)])
         return self.fetch(module.partition(".")[0], words)
@@ -962,7 +963,7 @@ class Wiki(World):
                          {"dc_wiki_project": str(self.data / "second-brain"), "dc_wiki_since": "2026-11",
                           "dc_wiki_include": ["=" + ROOMS[0]], "dc_wiki_exclude": []})
         listed = setup.rooms(self.site, {"app": "discord"}, None)
-        self.assertEqual(listed, (200, {"rooms": ROOMS, "chosen": ROOMS[:1], "since": "2026-11"}))
+        self.assertEqual(listed, (200, {"rooms": ROOMS, "same": {}, "chosen": ROOMS[:1], "since": "2026-11"}))
         written = b"".join(p.read_bytes() for p in setup.folder(self.data).rglob("*") if p.is_file()).decode()
         self.assertNotIn(ROOMS[0], json.dumps([argv for argv, _g in self.calls], ensure_ascii=False) + written)
         asked = [json.loads(given) for argv, given in self.calls if "manage" in argv]
@@ -996,6 +997,13 @@ class Wiki(World):
         self.assertEqual({k: v for k, v in self.config("discord").items() if "_wiki_" in k},
                          {"dc_wiki_project": str(self.data / "second-brain"), "dc_wiki_since": "",
                           "dc_wiki_include": [], "dc_wiki_exclude": []})
+
+    def test_rooms_of_one_name(self):
+        self.set_up("discord", to="send")
+        self.rooms = {"Team": 2, "team": 2, "독서 모임": 1}
+        self.assertEqual(setup.rooms(self.site, {"app": "discord"}, None)[1],
+                         {"rooms": ["Team", "team", "독서 모임"], "same": {"Team": 2, "team": 2}, "chosen": [],
+                          "since": ""})
 
     def test_what_a_new_archive_has_to_send(self):
         self.set_up("discord", to="send")
@@ -1242,13 +1250,14 @@ class Process(unittest.TestCase):
 
     def test_the_real_commands(self):
         """Claude Code from nothing to what is sent, with every command of the project as it is."""
-        session = self.home / ".claude/projects/C--toy/11111111-2222-3333-4444-555555555555.jsonl"
-        session.parent.mkdir(parents=True)
-        session.write_text("".join(json.dumps({
-            "type": who, "uuid": f"u{n}", "parentUuid": None, "sessionId": session.stem, "cwd": "C:\\toy",
-            "version": "2", "timestamp": f"2026-10-0{n + 1}T01:00:00.000Z", "message": {"role": who, "content": text}},
-            ensure_ascii=False) + "\n" for n, (who, text) in enumerate((
-                ("user", "책장 정리를 부탁합니다"), ("assistant", "선반부터 정리합니다"), ("user", "고맙습니다")))), encoding="utf-8")
+        for day, said in enumerate((("Shelf plan",), ("shelf PLAN",), ("책장 정리를 부탁합니다", "선반부터 정리합니다", "고맙습니다")), 1):
+            session = self.home / f".claude/projects/C--toy/{day * 11111111}-2222-3333-4444-555555555555.jsonl"
+            session.parent.mkdir(parents=True, exist_ok=True)
+            session.write_text("".join(json.dumps({
+                "type": who, "uuid": f"u{day}{n}", "parentUuid": None, "sessionId": session.stem, "cwd": "C:\\toy",
+                "version": "2", "timestamp": f"2026-10-0{day}T01:0{n}:00.000Z",
+                "message": {"role": who, "content": text}}, ensure_ascii=False) + "\n"
+                for n, (who, text) in enumerate(zip(itertools.cycle(("user", "assistant")), said))), encoding="utf-8")
         app = "claudecode"
         self.press(do="choose", apps=[app])
         for do, message in (("make", ""), ("look", ""), ("first", ""), ("all", ""), ("all", setup_run.ALREADY)):
@@ -1257,13 +1266,16 @@ class Process(unittest.TestCase):
         self.assertEqual(self.jobs()[app]["counts"], {})
         look = setup.look(self.site, {}, None)[1]
         rows = {row["card"]: row["state"] for row in look["cards"]}
-        self.assertEqual((rows["all"], rows["register"], look["apps"][app]["total"]), ("done", "later", 3))
+        self.assertEqual((rows["all"], rows["register"], look["apps"][app]["total"]), ("done", "later", 5))
         self.assertEqual(look["folder"]["problem"], "place")        # this checkout is not in the made-up home
         self.assertEqual(self.press(do="vault")[0], 202)
         self.until(lambda: self.jobs()["pc"]["state"] == "done")
-        rooms = setup.rooms(self.site, {"app": app}, None)[1]["rooms"]
+        answer = setup.rooms(self.site, {"app": app}, None)[1]
+        rooms = answer["rooms"]
         self.assertRegex(rooms[0], "책장 정리")
-        some = {"app": app, "since": None, "rooms": rooms}
+        self.assertEqual(answer["same"], dict.fromkeys(rooms[1:], 2))
+        self.assertEqual(len(rooms), 3)
+        some = {"app": app, "since": None, "rooms": rooms[:1]}
         self.assertEqual(self.ended(do="count", **some)["counts"], {"files": 1, "held": 0, "there": 0})
         self.assertEqual(self.ended(do="send", files=1, **some)["state"], "done")
         self.assertEqual(len(list((self.data / "dev-brain/raw/sources").rglob("*.md"))), 1)
