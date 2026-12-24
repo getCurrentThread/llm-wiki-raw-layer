@@ -28,6 +28,8 @@ NOT_COVERED = ("kakaotalk",)
 CORE_KEYS = ("v", "impl", "data_root")
 CHECKPOINT = "bootstrap.json"
 PROBE_TIMEOUT = 300
+PYTHON = (3, 12)            # the oldest one the project runs on
+MACHINE_ENV = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"      # in HKLM
 # gmail's card has its own steps for the genesis (6.1.5) and turning sync on (6.1.6)
 CARD_STEPS = {"gmail": {"5.5": "6.1.5", "5.6": "6.1.6"}}
 # The step ids `checkpoint mark` takes, as llm.md 5.0 lists them: the steps of sections 5 and 8, gmail's numbered
@@ -176,11 +178,11 @@ def mask_obj(obj):
 
 # ---------------------------------------------------------------------------------------------------- helpers
 
-def _run(argv, timeout=120, cwd=None):
+def _run(argv, timeout=120, cwd=None, flags=0):
     """(rc, stdout, stderr) of a child process; rc None when it could not start or timed out."""
     try:
         p = subprocess.run(argv, capture_output=True, timeout=timeout, cwd=cwd or PROJECT, stdin=subprocess.DEVNULL,
-                           env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))
+                           env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"), creationflags=flags)
     except (OSError, subprocess.SubprocessError):
         return None, "", ""
     return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
@@ -241,8 +243,7 @@ def _machine_path_has(name):
         return None
     try:
         import winreg  # noqa: PLC0415
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment") as k:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, MACHINE_ENV) as k:
             value = winreg.QueryValueEx(k, "Path")[0]
     except OSError:
         return None
@@ -257,6 +258,30 @@ def _version(text):
     return tuple(int(x) for x in m.groups() if x is not None) if m else None
 
 
+def version_of(argv, timeout):
+    """The version a program prints, as numbers, or None when it does not run. It shows no console window: the viewer
+    asks too (wikiview/machine.py), and it may have no console to share."""
+    rc, out, _ = _run(argv, timeout, flags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return _version(out) if rc == 0 else None
+
+
+def git_state(path=None):
+    """What doctor reports of the git on `path`, a PATH (default: this process's)."""
+    exe = shutil.which("git", path=path)
+    v = version_of([exe, "--version"], 30) if exe else None
+    return {"found": v is not None, "version": ".".join(map(str, v)) if v else None,
+            "machine_path": _machine_path_has("git.exe")}
+
+
+def pwsh_state(path=None):
+    """The same of PowerShell 7."""
+    exe = shutil.which("pwsh", path=path)
+    v = version_of([exe, "-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.ToString()"],
+                   60) if exe else None
+    return {"found": v is not None, "version": ".".join(map(str, v)) if v else None,
+            "ok": v is not None and v[:2] >= (7, 3)}
+
+
 def machine():
     """The machine facts llm.md Phase 0 gates on, and the problems among them: [(step, text)]."""
     from rawlayer import conf, schedule  # noqa: PLC0415
@@ -267,26 +292,19 @@ def machine():
     py = {"version": ".".join(map(str, sys.version_info[:3])), "executable": exe,
           "flags_ok": bool(sys.flags.no_user_site and sys.flags.dont_write_bytecode)}
     py["problem"] = schedule.python_problem(exe) if os.name == "nt" else None
-    if sys.version_info < (3, 12):
+    if sys.version_info < PYTHON:
         problems.append(("0.2", "Python 3.12 or newer is needed"))
     if py["problem"]:
         problems.append(("0.2", py["problem"]))
     m["python"] = py
     git = shutil.which("git")
-    rc, out, _ = _run([git, "--version"], timeout=30) if git else (None, "", "")
-    m["git"] = {"found": rc == 0, "version": ".".join(map(str, _version(out) or ())) or None,
-                "machine_path": _machine_path_has("git.exe")}
-    if rc != 0:
+    m["git"] = git_state()
+    if not m["git"]["found"]:
         problems.append(("0.1", "git does not run: Git for Windows is needed"))
     elif m["git"]["machine_path"] is False:
         problems.append(("0.1", "git is not on the machine PATH, which the SYSTEM task uses"))
-    pwsh = shutil.which("pwsh")
-    rc, out, _ = _run([pwsh, "-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.ToString()"],
-                      timeout=60) if pwsh else (None, "", "")
-    v = _version(out) if rc == 0 else None
     # what is installed, not the agent's own shell: 0.1's two shell gates stay the agent's to run in it
-    m["pwsh"] = {"found": v is not None, "version": ".".join(map(str, v)) if v else None,
-                 "ok": v is not None and v[:2] >= (7, 3)}
+    m["pwsh"] = pwsh_state()
     if not m["pwsh"]["ok"]:
         problems.append(("0.1", "PowerShell 7.3 or newer (pwsh) is not installed; the runbook's commands need it"))
     co = {}
