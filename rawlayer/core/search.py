@@ -157,10 +157,10 @@ def contract(app, label):
 
 # ------------------------------------------------------------------------------------------------ ledger
 
-def load_data_root(config):
+def load_data_root(config, parent=None):
     """data_root of a capture config, as a Path; nothing else in it is read. It must be an existing absolute directory
-    inside the protected data parent (capture.paths.DATA_PARENT), <data_root>/index must not lead out of it through a
-    junction (the index holds plaintext), and the ledger must be this app's: else a usage failure."""
+    inside `parent`, by default the protected data parent (capture.paths.DATA_PARENT), <data_root>/index must not lead
+    out of it through a junction (the index holds plaintext), and the ledger must be this app's: else a usage failure."""
     if not config:
         raise usage("--config is missing")
     try:
@@ -173,7 +173,7 @@ def load_data_root(config):
     root = Path(dr) if isinstance(dr, str) else None
     if root is None or not root.is_absolute() or not root.is_dir():     # is_absolute() first: Path("") is "."
         raise usage("config: data_root must be an existing absolute directory")
-    parent = Path(paths.DATA_PARENT).resolve()
+    parent = Path(parent or paths.DATA_PARENT).resolve()
     if not paths.inside(root.resolve(), parent):
         raise usage("config: data_root is outside the protected data parent")
     idx = root / "index"
@@ -766,6 +766,7 @@ def search_parser(app):
     p = parser("manage.py search " + app["name"], description=app["doc"], epilog=EPILOG)
     add = p.add_argument
     add("--config", help="config file, only data_root is read (manage.py passes the app's own)")
+    add("--data", help=argparse.SUPPRESS)       # the viewer's: the data parent when it shows another folder
     add("query", nargs="?", default=None, metavar="QUERY",
         help="search terms: words AND-ed, \"exact phrase\", a OR b, -exclude, prefix*")
     add("-q", "--query", dest="query_opt", default=None, metavar="QUERY", help="the query as an option")
@@ -1081,7 +1082,7 @@ def unit_note(a, query, flag, attrs):
 def search(app, argv):
     """`manage.py search <name> --config CFG [QUERY] [options]`: prints the envelope (or --format lines)."""
     a = search_parser(app).parse_args(argv)
-    root = load_data_root(a.config)
+    root = load_data_root(a.config, a.data)
     tz = parse_tz(a.tz)
     check_numbers(a)
     if a.query is not None and a.query_opt is not None:

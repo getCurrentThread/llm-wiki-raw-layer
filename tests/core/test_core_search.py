@@ -23,7 +23,7 @@ from collections import Counter
 from pathlib import Path
 from unittest import mock
 
-from rawlayer.capture import fsio
+from rawlayer.capture import fsio, paths
 from rawlayer.commands import search as search_cmd
 from rawlayer.core import search as s
 from rawlayer.search import fts
@@ -373,6 +373,16 @@ class TestEdges(T.ToyCase):
     def test_data_root_outside_parent_refused(self):
         for root in (T.TEST_PARENT.parent, "relative"):         # outside the data parent wherever the checkout is
             self.assertEqual(run_search("index", "--config", self.bare_config(root))[0], 2, root)
+
+    def test_a_search_can_name_the_parent(self):
+        """--data, which the viewer passes: the data root must lie in that folder, wherever the data parent is."""
+        with mock.patch.object(paths, "DATA_PARENT", self.fx.base / "elsewhere"):
+            for data, message in ((self.fx.base, "no toy index yet"), (self.fx.toy, "outside"), (None, "outside")):
+                with self.subTest(data):
+                    rc, _out, err = run_search("search", "toy", "--config", self.fx.config_path, "x",
+                                               *(("--data", data) if data else ()))
+                    self.assertEqual(rc, 2)
+                    self.assertIn(message, err)
 
 
 CURSOR = "1.2.3"

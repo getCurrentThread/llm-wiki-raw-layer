@@ -3,7 +3,9 @@ import argparse
 import itertools
 import json
 import os
+import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .. import conf
@@ -16,7 +18,7 @@ CUT = ("text", "tools", "recipients")                                       # wh
 PLACE_KEYS = ("room", "channel", "page_title", "subject", "project")        # where a row is from, by app
 
 
-def _searched(row):
+def searched(row):
     """The parts of a row that its app's search reads, as one text."""
     return "\n".join([row.get("text") or "", row.get("tools") or "", *map(str, row.get("files") or ())])
 
@@ -37,7 +39,7 @@ def merge(envs, limit=20, sort="rank", dedup=False, fields=None, max_text=0, lit
         query = next((env["query"] for env in envs.values() if env.get("query") and env.get("mode") == "hits"), None)
         if query:
             marks = s.compile_query(query, literal)[0].marks
-            rows.sort(key=lambda r: fts.shortfall(_searched(r), marks, bool(envs[r["app"]].get("relaxed"))))
+            rows.sort(key=lambda r: fts.shortfall(searched(r), marks, bool(envs[r["app"]].get("relaxed"))))
     else:
         rows = list(itertools.chain(*per))
         undated = [r for r in rows if (r.get("date") or "?") == "?"]
@@ -95,11 +97,28 @@ def help_page(helps):
     return "\n\n".join(parts + [text.partition("\noptions:\n")[2].partition("\n\n")[2].strip()])
 
 
+def each(apps, one):
+    """{app: one(app)}, all of them at the same time."""
+    with ThreadPoolExecutor(len(apps) or 1) as pool:
+        return dict(zip(apps, pool.map(one, apps)))
+
+
+def ask(app, argv, run=None):
+    """The envelope of `search <app> *argv`, which must hold --json, from a process of its own (an app is selected once
+    per process); one with error, message and rc when none came. `run` takes the place of subprocess.run."""
+    p = (run or subprocess.run)([sys.executable, "-s", "-B", str(Path(conf.PROJECT_DIR, "manage.py")), "search", app,
+                                 *argv], cwd=conf.PROJECT_DIR, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                encoding="utf-8", errors="replace")
+    try:
+        env = json.loads(p.stdout)
+    except ValueError:
+        env = None
+    return env if isinstance(env, dict) else {"error": "error", "message": "no result", "rc": p.returncode or 1}
+
+
 def search_all(apps, argv):
-    """`manage.py search all ...`: the same search in every app, one process each (an app is selected once per
-    process), merged by merge(). Exit code 0 when any app answered, else the first app's."""
-    import subprocess  # noqa: PLC0415 -- only `search all` starts children
-    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+    """`manage.py search all ...`: the same search in every app, merged by merge(). Exit code 0 when any app answered,
+    else the first app's."""
     ap = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     ap.add_argument("--limit", type=int, default=20)
     ap.add_argument("--sort", default="rank")
@@ -111,12 +130,11 @@ def search_all(apps, argv):
     own, rest = ap.parse_known_args(argv)
     project = Path(conf.PROJECT_DIR)
     if "-h" in argv or "--help" in argv:            # no envelope: one page, every app asked for its help text
-        def ask(app):
+        def page(app):
             return subprocess.run([sys.executable, "-s", "-B", str(project / "manage.py"), "search", app, "--help"],
                                   cwd=project, capture_output=True, encoding="utf-8", errors="replace",
                                   env={**os.environ, "COLUMNS": "150"})      # wide entries: a page of 90 lines, not 129
-        with ThreadPoolExecutor(len(apps) or 1) as pool:
-            got = dict(zip(apps, pool.map(ask, apps)))
+        got = each(apps, page)
         s.setup_stdio()
         print("search all: the same search in every app; it takes --limit, --sort, --fields, --dedup, --max-text,\n"
               "--format and --width itself, and an app's own options (--guild, --team, --session, ...) fail in the other apps.\n"
@@ -131,19 +149,9 @@ def search_all(apps, argv):
     # without --fields each app answers compact (core compact_rows), which the merge and --dedup read as well
     # shortcut: --max-text under --width cuts a text that kept no snippet, compact here instead if it matters
     full = ["--fields", "all"] if own.fields or own.format == "lines" else []
-
-    def one(app):
-        p = subprocess.run([sys.executable, "-s", "-B", str(project / "manage.py"), "search", app, *rest, *full,
-                            "--limit", str(own.limit), "--sort", own.sort, "--width", own.width, "--json",
-                            "--max-text", str(min(own.max_text, 0))],      # a negative one is the app's to refuse
-                           cwd=project, capture_output=True, encoding="utf-8", errors="replace")
-        try:
-            env = json.loads(p.stdout)
-        except ValueError:
-            env = None
-        return env if isinstance(env, dict) else {"error": "error", "message": "no result", "rc": p.returncode or 1}
-    with ThreadPoolExecutor(len(apps) or 1) as pool:
-        envs = dict(zip(apps, pool.map(one, apps)))
+    asked = [*rest, *full, "--limit", str(own.limit), "--sort", own.sort, "--width", own.width, "--json",
+             "--max-text", str(min(own.max_text, 0))]       # a negative one is the app's to refuse
+    envs = each(apps, lambda app: ask(app, asked))
     s.setup_stdio()
     env = merge(envs, own.limit, own.sort, own.dedup,
                 [f.strip() for f in own.fields.split(",")] if own.fields and own.fields != "all" else None,
