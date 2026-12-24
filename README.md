@@ -72,6 +72,20 @@ python -s -B manage.py view
 바로 시작할 수 있습니다. 이 PC에서만 열리며 Ctrl+C로 끝냅니다. 출력되는 주소에는 키가 들어 있으니 공유하지 마세요. 위키 폴더가
 아직 없으면 실행되지 않습니다.
 
+터미널 없이 열려면 실행 파일을 한 번 만들어 둡니다.
+
+```powershell
+python -s -B tools/build_exe.py
+```
+
+프로젝트 폴더에 생긴 `llm-wiki.exe`를 더블 클릭하면 위키가 창으로 열리고 시계 옆에 아이콘이 남습니다. 창을 닫아도 끝나지
+않습니다. 아이콘을 누르거나 `llm-wiki.exe`를 다시 실행하면 창이 다시 열리고, 아이콘을 오른쪽 클릭해 **종료**를 고르면 끝납니다.
+
+- 실행 파일만 다른 곳으로 옮기면 열리지 않습니다. 바탕 화면에는 바로 가기를 만드세요.
+- Windows의 스마트 앱 컨트롤이 실행을 막으면 같은 폴더의 `llm-wiki.lnk`로 엽니다.
+- Python이 없는 PC에서도 쓰려면 `python -s -B tools/build_exe.py --pack <새 폴더>`로 만든 폴더를 USB 등으로 통째로 옮깁니다. 웹이나
+  메일로 받은 파일은 Windows가 "인식할 수 없는 앱"으로 막습니다.
+
 ## Mattermost 쓰기
 
 보낼 글을 UTF-8 파일로 저장하고, `--dry-run`으로 확인한 다음 보냅니다. 채널 id는
@@ -104,12 +118,12 @@ python -s -B -m kakaotalk.admin send --template <TPL> --room "방 이름" --mess
 
 | 위치 | 내용 |
 |---|---|
-| `manage.py` | 모든 명령의 시작점: `setup`, `capture`, `search`, `check`, `schedule`, `collect`, `images`, `view`, `test` |
+| `manage.py` | 모든 명령의 시작점: `setup`, `capture`, `search`, `check`, `schedule`, `collect`, `images`, `view`, `app`, `test` |
 | `rawlayer/` | 앱 공통 코어: 원장, 색인, 검색 |
 | `appkit/` | 앱들이 함께 쓰는 보조 코드 |
 | `mattermost/`, `kakaotalk/` 등 | 앱별 수집(`origins.py`), 검색(`search.py`), 전송(`admin.py`) |
-| `wikiview/` | 위키를 브라우저에서 읽고 고치는 뷰어(`manage.py view`) |
-| `tools/` | 점검 도구 `bootstrap.py`와 Claude Code 스킬 템플릿 |
+| `wikiview/` | 위키를 읽고 고치는 뷰어(`manage.py view`, 창으로 여는 `manage.py app`) |
+| `tools/` | 점검 도구 `bootstrap.py`, `llm-wiki.exe`를 만드는 `build_exe.py`, Claude Code 스킬 템플릿 |
 | `llm.md` | AI 에이전트에게 설치를 맡길 때 읽히는 운영 안내서(영문) |
 
 예약 수집(`manage.py schedule`)은 git으로 받은 폴더가 필요합니다. 압축 파일로 받았다면 수동 수집까지만 사용하세요.

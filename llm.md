@@ -954,6 +954,11 @@ is taken, by another viewer as a rule; `--port N` takes another one. Its 진행 
 `ingest_runner.py`: only the owner presses that button, since it sends sources to the company the screen names and uses
 the plan or money. The run goes on when the browser and the viewer are closed.
 
+Without a terminal: `python -s -B tools/build_exe.py` makes `llm-wiki.exe` in the project folder, which opens the same viewer
+in a window with an icon beside the clock (`manage.py app --help`). It downloads Python's embeddable package from python.org,
+12 MB, and refuses any other file. Gate: it exits 0, and the owner's double click opens the window. Do not start the exe from
+an elevated prompt: it refuses. A change of the code needs no new build.
+
 **13.12 The engine (optional, the owner's choice).** `engines.py` beside the runner says which engine may ingest a vault:
 Claude Code and Codex use the sign-in of their CLI, the Claude and OpenAI APIs a key and money, up to a cap per run. Its
 docstring is the manual. The owner runs `engines.py allow --vault <vault> <engine>` themselves, reads which company gets
