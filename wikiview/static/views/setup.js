@@ -4,6 +4,7 @@
 //
 // The address holds the card (setup/first:discord), so the shell's Back goes back one. Without one it is the card that
 // is next, or the overview.
+import {reopen as openAgain} from "../api.js";
 import {h, icon} from "../dom.js";
 import {appName as nameOf} from "./messages.js";
 import {count, length} from "./runs.js";
@@ -90,7 +91,8 @@ function mount(root, ctx) {
         problem = "";
       } catch (error) {
         if (gone || call !== asked) return;
-        problem = error.message;
+        problem = error.status === 0 ? `llm-wiki가 답하지 않아 진행을 볼 수 없습니다. 시작한 작업은 계속됩니다. ${openAgain()}`
+          : `진행을 읽지 못했습니다. ${error.message}`;
       }
       if (going.some(key => state.jobs[key]?.state !== "running")) return look();
       draw();
@@ -294,8 +296,10 @@ function mount(root, ctx) {
       if (!parts.job?.isConnected) {
         parts.job = h("div", {class: "job", tabindex: "-1"}, h("div", {class: "spinner"}),
                       h("div", null, h("strong", {role: "status"}), h("small")));
-        parts.foot.replaceChildren(parts.job, h("p", {class: "hint"}, "창을 닫아도 계속 실행됩니다."));
+        parts.lost = h("p", {class: "bad", role: "alert"});
+        parts.foot.replaceChildren(parts.job, parts.lost, h("p", {class: "hint"}, "창을 닫아도 계속 실행됩니다."));
       }
+      if (parts.lost.textContent !== problem) parts.lost.textContent = problem;
       const [step, time] = parts.job.lastChild.children;
       if (step.textContent !== job.step) step.textContent = job.step;
       time.textContent = `${length(job.seconds ?? 0)} 지남`;

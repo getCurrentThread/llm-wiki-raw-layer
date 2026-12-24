@@ -717,6 +717,20 @@ tell([card(), find("파일 수 세기").disabled]);""", rooms={"rooms": [], "cho
         self.assertIn("보낼 수 있는 대화방이 아직 없습니다", said)
         self.assertTrue(off)
 
+    def test_a_server_that_has_ended(self):
+        """while a job runs: the running card says that the job goes on, and what to do."""
+        state = setup_state("all:discord now", jobs={"discord": {
+            "what": "all", "app": "discord", "state": "running", "step": "가져오는 중입니다.", "seconds": 3, "message": ""}})
+        said, alert, back = self.done(state, "all:discord", """
+await wait(1500);
+const said = card(), alert = root.querySelector(".foot [role=alert]")?.innerText;
+given.jobs = null;
+await wait(1500);
+tell([said, alert, card()]);""", jobs={"error": "offline", "message": "서버가 답하지 않습니다.", "status": 0})
+        self.assertIn("가져오는 중입니다.", said)
+        self.assertRegex(alert or "", "시작한 작업은 계속됩니다.*다시 실행합니다")
+        self.assertNotIn("작업은 계속됩니다", back)
+
     def test_what_gmail_leaves_out(self):
         """is all of what config/apps.py excludes, said where the app is chosen and before all of it is fetched."""
         names = {"SPAM": "스팸", "TRASH": "휴지통", "DRAFT": "임시보관함", "CATEGORY_PROMOTIONS": "프로모션",
