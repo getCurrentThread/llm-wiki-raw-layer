@@ -12,6 +12,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -77,6 +78,9 @@ class Status(unittest.TestCase):
         log = self.data / "jobs" / folder / "run.log"
         log.write_text("".join(json.dumps({"time": f"2026-12-01T03:{i:02d}:00", **r}, ensure_ascii=False) + "\n"
                                for i, r in enumerate(records)), encoding="utf-8")
+        # a real log only grows; of two of one length in one tick of the clock the second would look like the first
+        self.written = getattr(self, "written", time.time_ns()) + 10**6
+        os.utime(log, ns=(self.written, self.written))
         return log
 
     def runs(self, *records, held=False):
