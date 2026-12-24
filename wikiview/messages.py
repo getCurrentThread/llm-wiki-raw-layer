@@ -5,6 +5,7 @@
 Each process is told the viewer's data folder and the app's config in it, so a toy folder never answers with the
 owner's messages. What the browser sends must have a form of PARAMS before one starts, and the query goes as the value
 of --query in a single argument, as the sender does, so that none of it is read as an option."""
+import os
 import re
 import subprocess
 import threading
@@ -146,7 +147,7 @@ def _root(site, app):
 
 
 def _ready(site, app):
-    return (_root(site, app) / "index" / f"{app}.sqlite").is_file()
+    return os.path.isfile(_root(site, app) / "index" / f"{app}.sqlite")
 
 
 # ---------- what the apps answered

@@ -142,8 +142,9 @@ def name(label, container):
 
 
 def is_vault(folder):
-    """Whether a folder is a wiki vault: what `collect` writes to, and what the viewer shows."""
-    return (Path(folder) / "schema.md").is_file() and (Path(folder) / "wiki").is_dir()
+    """Whether a folder is a wiki vault: what `collect` writes to, and what the viewer shows. None in a data folder that
+    this account may not read: os.path says so, while Path raises before Python 3.14."""
+    return os.path.isfile(Path(folder, "schema.md")) and os.path.isdir(Path(folder, "wiki"))
 
 
 def target(project, data_parent, key="<p>_wiki_project"):

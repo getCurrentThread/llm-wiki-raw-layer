@@ -1328,6 +1328,18 @@ while "doctor" in argv and (HOME / "wait").exists() and time.monotonic() < until
 '''
 
 
+LOCKED = """
+import json, sys
+from unittest import mock
+from wikiview import machine, messages, server, setup
+report = setup.doctor(sys.executable)
+with mock.patch.object(setup, "doctor", lambda _python: report), mock.patch.object(machine, "machine", list), \\
+        mock.patch.object(machine, "python", lambda: (sys.executable, sys.version_info[:2])):
+    site = server.Site(sys.argv[1])
+    print(json.dumps([report, *(route(site, {}, None) for route in (server.vaults, messages.apps, setup.look))]))
+"""
+
+
 class Process(unittest.TestCase):
     """The jobs as they are: processes that run the project's commands. A sitecustomize gives each Python that starts a
     home of its own, and none runs without it (97). While the file `wait` is in that home, doctor does not answer."""
@@ -1423,6 +1435,43 @@ class Process(unittest.TestCase):
         (self.home / "toy-home").unlink()
         self.assertEqual(self.press(do="make", app="claudecode")[1]["error"], "refused")
         (self.home / "toy-home").touch()
+
+    def test_a_data_folder_that_does_not_name_this_account(self):
+        """as that of a Windows before, on each Python the project runs on: but for the newest one, a Path raises there
+        at the question whether a file is there. `protect` opens the folder, and what is in it stays."""
+        config = "raw/gmail/config.json"
+        for file in ("second-brain/schema.md", "second-brain/wiki/index.md", config, "raw/gmail/index/gmail.sqlite",
+                     "jobs/engines.json", "jobs/ingest/state.json"):
+            (self.data / file).parent.mkdir(parents=True, exist_ok=True)
+            (self.data / file).write_text("{}")
+        self.addCleanup(self.icacls, "/reset")
+        installed = {(B.version_of([exe, "--version"], 30) or ())[:2]: exe for exe in machine._pythons()}
+        for version in ((3, 12), (3, 13), (3, 14)):
+            with self.subTest(python=version):
+                if version not in installed:
+                    self.skipTest("it is not installed")
+                self.icacls("/reset")
+                self.icacls("/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F")
+                doctor, *answers = self.on(installed[version], "-c", LOCKED, str(self.data))
+                self.assertTrue(doctor["machine"]["data_parent"]["locked"])
+                self.assertEqual({entry["config"]["exists"] for entry in doctor["apps"].values()}, {False})
+                (_, vaults), (code, _), (_, look) = answers
+                self.assertEqual((vaults, code), ({"vaults": []}, 409))
+                self.assertEqual((look["apps"], [row["card"] for row in look["cards"]]), ({}, ["programs", "folder"]))
+                self.assertEqual(self.on(installed[version], "tools/bootstrap.py", "protect"),
+                                 {"elevated": None, "acl": "ok"})
+                self.assertEqual((self.data / config).read_text(), "{}")
+
+    def icacls(self, *args):
+        subprocess.run([str(conf.system_dir() / "icacls.exe"), str(self.data), *args], check=True, capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+
+    def on(self, python, *argv):
+        """What a program of the project prints on that Python."""
+        p = subprocess.run([python, "-s", "-B", *argv], cwd=PROJECT, capture_output=True, text=True, encoding="utf-8",
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
 
     def test_the_real_commands(self):
         """Claude Code from nothing to what is sent, with every command of the project as it is."""

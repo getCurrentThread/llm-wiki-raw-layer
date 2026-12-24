@@ -331,7 +331,7 @@ def pwsh_state(path=None):
 
 def locked(folder):
     """Whether the folder is there and this account may not list it, as the data folder after a new Windows or from
-    another PC. Then what is in it looks as if it were not there."""
+    another PC. Then what is in it looks as if it were not there, to os.path: a Path raises before Python 3.14."""
     try:
         os.scandir(folder).close()
     except OSError as e:
@@ -487,7 +487,7 @@ def probe(app):
                 task["registered"] = False if schedule.elevated() else "unknown"
     out["task"] = task
     path = default_config(app)
-    c = out["config"] = {"exists": path.is_file()}
+    c = out["config"] = {"exists": os.path.isfile(path)}
     if not c["exists"]:
         return out
     try:
@@ -692,7 +692,7 @@ def wiki():
     their folder; (None, []) on a machine without the wiki vault."""
     from rawlayer import schedule  # noqa: PLC0415
     from rawlayer.capture import paths  # noqa: PLC0415
-    if not Path(paths.DATA_PARENT, "second-brain").is_dir():
+    if not os.path.isdir(Path(paths.DATA_PARENT, "second-brain")):
         return None, []
     infos, tasks, problems = schedule.run_infos(WIKI_FOLDER), {}, []
     for name, step in WIKI_TASKS.items():

@@ -83,7 +83,7 @@ def kept(file):
 
 
 def _stands(file):
-    return old if (old := kept(file)).is_file() else file
+    return old if os.path.isfile(old := kept(file)) else file
 
 
 def config(app):
@@ -106,7 +106,7 @@ def secret_file(app):
 
 def holds(file):
     """Whether there is a secret in it: a keystore without a key is `{}`."""
-    return file.is_file() and file.stat().st_size > len("{}")
+    return os.path.isfile(file) and file.stat().st_size > len("{}")
 
 
 def has_secret(app):
@@ -143,7 +143,7 @@ def doctor(python, *apps):
     for app, entry in report["apps"].items():
         marks = entry.get("checkpoints") or {}
         others = {gate for gate, mark in marks.items() if not bootstrap.of_this_pc(mark)}
-        entry["came"], entry["cut"] = bool(others), bool((file := secret_file(app)) and kept(file).is_file())
+        entry["came"], entry["cut"] = bool(others), bool((file := secret_file(app)) and os.path.isfile(kept(file)))
         entry["checkpoints"] = {gate: mark for gate, mark in marks.items()
                                 if not (gate in others and gate in (*bootstrap.ON_THIS_PC, "6.5.2"))}
         entry["shut"] = not fetches(app) and _in_doubt(entry) and \
@@ -242,7 +242,7 @@ class Facts:
         self.tasks = {name: bool(self.report.get("wiki", {}).get(name, {}).get("registered"))
                       for name in (*TASKS, "morning-brief", "schedule-refresh", "images")}
         self.ingested = [name for name in self.vaults if _ingested(site.data, name)]
-        self.engine = (site.data / "jobs" / "engines.json").is_file() or bool(self.ingested)
+        self.engine = os.path.isfile(site.data / "jobs" / "engines.json") or bool(self.ingested)
         self.live = []          # the chosen apps that were not put off, known once their own cards are
 
     def ready(self, app):
@@ -386,7 +386,7 @@ def folder(data):
 def settings(data):
     """(whether setup.json is there, what it says). Without one that can be read the apps that have a config count as
     chosen, and the next press writes it anew."""
-    there = {"v": 1, "apps": [app for app in APPS if registry.default_config(app).is_file()], "wiki": None,
+    there = {"v": 1, "apps": [app for app in APPS if os.path.isfile(registry.default_config(app))], "wiki": None,
              "skipped": []}
     try:
         found = fsio.read_json(folder(data) / "setup.json")
@@ -535,7 +535,7 @@ def _wiki_state(facts):
             "skills": {"changes": facts.changes, "blocked": facts.blocked}, "problem": problem,
             "engines": [{"id": name, "label": e.label, "company": e.company, "country": e.country, "data": e.data,
                          "billed": e.billed, "model": e.model, "locked": e.locked,
-                         "confirmed": not engines.unconfirmed(chosen, name), "key": _key(facts.data, name).is_file()}
+                         "confirmed": not engines.unconfirmed(chosen, name), "key": os.path.isfile(_key(facts.data, name))}
                         for name, e in engines.ENGINES.items()],
             "uses": {name: chosen["vaults"][name]["engine"] for name in facts.vaults
                      if facts.engine and name in chosen["vaults"]},
