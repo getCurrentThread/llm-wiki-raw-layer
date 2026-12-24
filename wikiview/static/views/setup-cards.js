@@ -350,13 +350,24 @@ const receiver = (c, engine = engineOf(c.wiki, vaultOf(c.app))) =>
 
 // ---------- the engines
 
+/** The engine whose last sign-in was refused: the message of that job begins with its name. */
+const refusedOf = ({jobs, wiki}) => jobs.pc?.what === "signin" && jobs.pc.state === "failed"
+  && wiki.engines.find(engine => jobs.pc.message.startsWith(engine.label)) || null;
+/** Whether a wiki uses that engine. */
+export const unusable = (state, vault) => Boolean(refusedOf(state)) && refusedOf(state).id === state.wiki.uses[vault];
+/** The engine that is picked on the card: by the owner, else one in use, first one that cannot be used. */
+function engineAt({state, wiki, kept}) {
+  const vault = wiki.vaults.find(vault => unusable(state, vault)) ?? wiki.vaults[0];
+  return wiki.engines.find(engine => engine.id === (kept.engine ?? wiki.uses[vault] ?? "claude-code"));
+}
+/** Whether that wiki is to use it. */
+const using = (c, vault) => c.kept.vaults?.[vault] ?? true;
+
 function engines(c) {
   const {wiki, kept} = c, rest = h("div", {class: "engine"});
-  kept.vaults ??= new Set(wiki.vaults);
-  kept.engine ??= wiki.uses[wiki.vaults[0]] ?? "claude-code";
   let form;
   const draw = () => {
-    const engine = wiki.engines.find(row => row.id === kept.engine);
+    const engine = engineAt(c);
     const facts = {"글을 받는 회사": `${engine.company} (${engine.country})`, "보내는 것": wiki.sent_text,
                    "그 회사가 쓰는 방법": engine.data, "비용": engine.billed
       ? `쓴 만큼 ${engine.company} API 계정에 청구됩니다. 실행 한 번에 ${dollars(wiki.cap_usd)}에 닿으면 멈춥니다.`
@@ -377,7 +388,7 @@ function engines(c) {
       }}, "저장된 키를 새 키로 바꾸기") : "", ...form.nodes);
     c.changed();
   };
-  const row = engine => tick({type: "radio", name: "engine", checked: engine.id === kept.engine,
+  const row = engine => tick({type: "radio", name: "engine", checked: engine === engineAt(c),
                               disabled: Boolean(engine.locked), onchange: () => {
                                 Object.assign(kept, {engine: engine.id, company: "", newKey: false});
                                 draw();
@@ -386,20 +397,20 @@ function engines(c) {
       engine.locked ? `. 아직 고를 수 없습니다. ${engine.locked}` : ""}`));
   const nodes = [h("div", {class: "ticks", role: "radiogroup", "aria-label": "엔진"}, wiki.engines.map(row)), rest,
     wiki.vaults.length > 1 && h("div", {class: "ticks", role: "group", "aria-label": "이 엔진을 쓸 위키"},
-      wiki.vaults.map(vault => tick({checked: kept.vaults.has(vault), onchange: event => {
-        kept.vaults[event.target.checked ? "add" : "delete"](vault);
+      wiki.vaults.map(vault => tick({checked: using(c, vault), onchange: event => {
+        (kept.vaults ??= {})[vault] = event.target.checked;
         c.changed();
       }}, `${vault}에 쓰기`, h("small", null, VAULTS[vault]))))];
   draw();
   return {nodes, body() {
     const typed = form.body();
-    return typed && {do: "engine", vaults: wiki.vaults.filter(vault => kept.vaults.has(vault)), engine: kept.engine,
+    return typed && {do: "engine", vaults: wiki.vaults.filter(vault => using(c, vault)), engine: engineAt(c).id,
                      ...typed, ...kept.newKey ? {replace: true} : {}};
   }};
 }
 
-/** Why the engine of the last try cannot be used yet, or false. */
-const unready = c => c.job?.state === "failed" && c.job.reason;
+/** Why the engine that is picked could not be used at the last try, or false. */
+const unready = c => refusedOf(c.state) === engineAt(c) && c.job.reason;
 const KEYS = {"claude-api": "https://platform.claude.com/keys/api-keys",
               "openai-api": "https://platform.openai.com/api-keys"};
 
@@ -644,13 +655,32 @@ export const CARDS = {
   engine: {
     step: "엔진 고르기", mine: true,
     title: () => "어느 AI가 위키를 정리할까요?",
-    text: c => ["글을 읽고 정리할 AI를 여기서는 엔진이라고 부릅니다. 고르는 것만으로는 아무것도 보내지 않습니다.", c.wiki.problem],
-    form: engines, press: c => unready(c) ? "다시 확인" : "이 엔진 쓰기", ready: c => c.kept.vaults?.size > 0,
-    after: (c, {engine}) => c.wiki.engines.find(row => row.id === engine).billed ? null : {do: "signin", engine},
-    more: c => unready(c) === "setup" && c.kept.engine === "claude-code"
+    text: c => [`글을 읽고 정리할 AI를 여기서는 엔진이라고 부릅니다.${
+      c.wiki.tasks["wiki-ingest"] ? "" : " 고르는 것만으로는 아무것도 보내지 않습니다."}`, c.wiki.problem],
+    warn: c => c.wiki.tasks["wiki-ingest"]
+      ? ["위키 정리가 매일 새벽 3시로 예약되어 있습니다. 여기서 고른 엔진에 다음 새벽 3시부터 글을 보냅니다."] : [],
+    form: engines, press: c => unready(c) ? "다시 확인" : "이 엔진 쓰기",
+    ready: c => c.wiki.vaults.some(vault => using(c, vault)),
+    ask(c) {
+      const {label, key} = engineAt(c);
+      return c.kept.newKey && key && [`저장된 ${label} 키를 새로 적은 키로 바꿀까요?`, "바꾸기",
+        "지금 키는 이 PC에서 지워집니다. 다시 쓰려면 그 키를 다시 붙여 넣어야 합니다."];
+    },
+    after(c, {engine}) {
+      Object.assign(c.kept, {engine: undefined, company: "", newKey: false});     // it is so now
+      return c.wiki.engines.find(row => row.id === engine).billed ? null : {do: "signin", engine};
+    },
+    more: c => unready(c) === "setup" && engineAt(c).id === "claude-code"
       ? [opener(c, "claude-install", "Claude Code 설치 창 열기")] : unready(c) !== "signin" ? []
-      : [opener(c, c.kept.engine === "codex" ? "codex-signin" : "claude-signin", "로그인 창 열기")],
-    jobs: ["signin"], skip: "나중에", again: () => "엔진 바꾸기", wants: c => c.wiki.problem,
+      : [opener(c, engineAt(c).id === "codex" ? "codex-signin" : "claude-signin", "로그인 창 열기")],
+    result: c => engineAt(c).id === "codex" && {setup: [
+      h("p", null, link("https://learn.chatgpt.com/docs/codex/cli", "Codex 설치 안내"),
+        "를 열어 Windows에 설치하는 방법대로 합니다. PowerShell 창에 ",
+        ...code("`powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"`"),
+        "를 붙여 넣는 방법입니다. 설치가 끝나면 여기로 돌아와 ‘다시 확인’을 누릅니다.")],
+      signin: ["방금 설치했다면 로그인 창이 열리지 않을 수 있습니다. 그때는 llm-wiki를 끄고 다시 실행한 뒤 이 단계를 엽니다."]}[unready(c)],
+    jobs: ["signin"], about: c => [null, engineAt(c)].includes(refusedOf(c.state)), skip: "나중에", again: () => "엔진 바꾸기",
+    wants: c => c.wiki.problem || c.kept.engine,
     done: c => [...c.wiki.vaults.map(vault => `${vault}: ${engineOf(c.wiki, vault)?.label ?? "아직 고르지 않음"}`),
                 told(c, "signin")]},
 

@@ -8,7 +8,7 @@ import {h, icon} from "../dom.js";
 import {appName as nameOf} from "./messages.js";
 import {count, length} from "./runs.js";
 import {AGAIN, CARDS, DONE, engineOf, OFFERED, open, OWN, programs, quiet, ripe, stepOf, TASK, TASKS, unit,
-        unregistered, vaultOf} from "./setup-cards.js";
+        unregistered, unusable, vaultOf} from "./setup-cards.js";
 
 const FRESH = 3000;                                     // ms for which an answer is not asked for again
 // ms in which a press cannot be meant for what has just come up: nobody reacts that fast, and a question has to be read
@@ -414,7 +414,8 @@ function mount(root, ctx) {
         Object.keys(apps).filter(app => apps[app].chosen || apps[app].configured).map(app => appRow(app)),
         h("div", {class: "buttons"}, button("앱 추가", {card: "apps"}))),
       wiki && h("section", null, h("h2", null, "위키"), wiki.vaults.length
-        ? wiki.vaults.map(vault => row(vault, wiki.problem || `엔진: ${engineOf(wiki, vault)?.label ?? "아직 고르지 않음"}`,
+        ? wiki.vaults.map(vault => row(vault, wiki.problem || `엔진: ${engineOf(wiki, vault)?.label ?? "아직 고르지 않음"}${
+              unusable(state, vault) ? ". 마지막으로 확인했을 때 쓸 수 없었습니다. ‘엔진 바꾸기’에서 다시 확인합니다." : ""}`,
             h("button", {class: "btn small", onclick: () => ctx.go("wiki", "", vault)}, "위키 열기"),
             button("엔진 바꾸기", {card: "engine"}, "btn small")))
         : [h("p", null, "아직 만들지 않았습니다. 검색만 쓸 때는 없어도 됩니다."),

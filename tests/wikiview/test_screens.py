@@ -15,7 +15,7 @@ from unittest import mock
 from tests.wikiview import fixtures, test_server
 from tests.wikiview.edge import Edge
 from tests.wikiview.test_machine import EDGE
-from wikiview import ingest, status
+from wikiview import ingest, setup_run, status
 
 import engines
 
@@ -764,6 +764,77 @@ tell([...found, Boolean(find("등록"))]);""", states=states)
         return setup_state("engine done", "send:discord now", wiki={"wanted": True, "vaults": list(uses), "uses": uses},
                            jobs={"pc": {"what": "signin", "app": None, "state": "failed", "reason": reason, "step": "",
                                         "seconds": 3, "message": setup_run.text(reason, engine=engine)}})
+
+    def test_an_engine_that_could_not_be_used(self):
+        """is told of on its card and in the overview, and not on that of another engine."""
+        state = self.signed_out("claude-code", "signin", **{"second-brain": "claude-code"})
+        overview, own, other, posts, after = self.done(state, "overview", """
+const overview = root.innerText;
+await open("engine");
+const own = [card(), Boolean(find("로그인 창 열기"))];
+pick("OpenAI API");
+const other = [card(), Boolean(find("로그인 창 열기"))];
+fill("key", "sk-0123456789");
+fill("company", "OpenAI");
+answer = () => {
+  state.wiki.uses["second-brain"] = "openai-api";
+  return {ok: true};
+};
+await press("이 엔진 쓰기");
+await open("overview");
+const after = [root.innerText];
+await open("engine");
+tell([overview, own, other, posts.length, [...after, card()]]);""")
+        refused = "로그인되어 있지 않거나"
+        self.assertRegex(overview, "Claude Code. 마지막으로 확인했을 때 쓸 수 없었습니다")
+        self.assertIn(refused, own[0])
+        self.assertNotIn(refused, other[0])
+        self.assertEqual((own[1], other[1], posts), (True, False, 1))
+        self.assertNotIn("쓸 수 없었습니다", after[0])
+        self.assertRegex(after[1], "(?s)끝난 단계.*second-brain: OpenAI API")
+
+    def test_codex_that_is_not_installed(self):
+        """The card has the way to it. The engine picked is the one that is to be seen to, of whichever wiki."""
+        state = self.signed_out("codex", "setup", **{"second-brain": "claude-code", "dev-brain": "codex"})
+        said, links = self.done(state, "engine", """
+tell([card(), [...root.querySelectorAll(".foot a")].map(a => a.href)]);""")
+        self.assertRegex(said, "(?s)Codex 프로그램을 찾지 못했습니다.*codex/install.ps1.*‘다시 확인’")
+        self.assertEqual(links, ["https://learn.chatgpt.com/docs/codex/cli"])
+
+    def test_a_key_that_is_stored(self):
+        """is replaced after a question, and by that one press only."""
+        state = setup_state("engine done", wiki={"wanted": True, "vaults": ["second-brain"],
+                                                 "uses": {"second-brain": "claude-api"}})
+        for engine in state["wiki"]["engines"]:
+            if engine["id"] == "claude-api":
+                engine.update(key=True, confirmed=True)
+        asked, sent, ticked = self.done(state, "engine", """
+await press("엔진 바꾸기");
+pick("저장된 키를 새 키로");
+fill("key", "sk-0123456789");
+await press("이 엔진 쓰기");
+const asked = [posts.length, root.querySelector(".confirm")?.innerText];
+await press("바꾸기");
+await open("engine");
+await press("엔진 바꾸기");
+tell([asked, posts, [...root.querySelectorAll(".engine .tick input")].map(input => input.checked)]);""")
+        self.assertEqual(asked[0], 0)
+        self.assertRegex(asked[1], "저장된 Claude API 키를 새로 적은 키로 바꿀까요")
+        self.assertEqual(sent, [{"do": "engine", "vaults": ["second-brain"], "engine": "claude-api",
+                                 "key": "sk-0123456789", "replace": True}])
+        self.assertEqual(ticked, [False])
+
+    def test_an_engine_under_a_nightly_task(self):
+        """gets texts by being chosen."""
+        wiki = {"wanted": True, "vaults": ["second-brain"]}
+        tasks = dict.fromkeys(WIKI_TASKS, False)
+        before, after = self.done(setup_state("engine now", wiki=wiki), "engine", """
+const before = card();
+await show(given.task, "engine");
+tell([before, card()]);""", task=setup_state("engine now", wiki=wiki | {"tasks": tasks | {"wiki-ingest": True}}))
+        self.assertIn("고르는 것만으로는 아무것도 보내지 않습니다", before)
+        self.assertNotIn("보내지 않습니다", after)
+        self.assertRegex(after, "새벽 3시부터 글을 보냅니다")
 
     def test_a_code_is_good_for_one_try(self):
         """The next one begins without it, whether the first was refused or its job failed."""
