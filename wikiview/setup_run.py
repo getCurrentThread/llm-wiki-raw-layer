@@ -9,7 +9,9 @@ that a passed gate marks. A step looks at what is there right before it writes, 
 with the next press, and one with nothing left to do writes nothing.
 
 The file holds the texts of this module and numbers. What a child prints is only looked through for the lines this
-module knows (WHY), and a secret goes from the request to a child's stdin or into its file, nowhere else.
+module knows (WHY), and a secret goes from the request to a child's stdin or into its file, nowhere else. While a job
+replaces a credential, a keystore or a config, the old one lies beside it (Job.keep): a job that fails puts it back, and
+after one that was stopped the app's next job does.
 
 Two more words, for what must not stand on a command line or needs an app selected in its process:
   rooms <app>      the names of the app's rooms as a JSON list, the one with the newest text first
@@ -59,7 +61,7 @@ class Job:
         self.file, self.ask, self.what = file, ask, ask["do"]
         self.app = ask.get("app") or (self.what if self.what in APPS else None)
         self.replace = ask.get("replace")
-        self.seen, self.undo, self.whole = {}, [], False
+        self.seen, self.whole = {}, False
         self.told = {"what": self.what, "app": self.app, "state": "running", "step": "시작하는 중입니다.",
                      "at": f"{setup._now():%Y-%m-%dT%H:%M:%SZ}", "seconds": 0, "counts": {}, "reason": "",
                      "message": "", "apps": {}, "differs": {}}
@@ -106,19 +108,34 @@ class Job:
         return why(said or "") or "error"
 
     def keep(self, file):
-        """When the job fails, the file is again what it is now."""
-        old = file.read_bytes() if file.is_file() else None
-
-        def back():
-            if old is None:
-                file.unlink(missing_ok=True)
-            elif file.read_bytes() != old:
-                fsio.atomic_write(file, old)
-        self.undo.append(back)
+        """Lay aside what the file is now, before the job replaces it: until accept() or put_back()."""
+        file.parent.mkdir(parents=True, exist_ok=True)
+        fsio.atomic_write(setup.kept(file), file.read_bytes() if file.is_file() else b"")
 
 
 def held(app):
     return registry.default_config(app)
+
+
+def aside(app):
+    """[(file, what it was)] of the app's files that a job laid aside."""
+    files = [file for file in (held(app), setup.secret_file(app)) if file] if app else []
+    return [(file, old) for file in files if (old := setup.kept(file)).is_file()]
+
+
+def put_back(app):
+    for file, old in aside(app):
+        was = old.read_bytes()
+        if not was:
+            file.unlink(missing_ok=True)
+        elif not file.is_file() or file.read_bytes() != was:
+            fsio.atomic_write(file, was)
+        old.unlink()
+
+
+def accept(app):
+    for _file, old in aside(app):
+        old.unlink()
 
 
 # ---------- what a command said
@@ -279,7 +296,8 @@ def find_key(job):
     if file := setup.secret_file(job.app):
         job.keep(file)
     rc, out, err = job.run("manage.py", "setup", job.app, "--provision", "--scan", "--restart-client")
-    if not setup.has_secret(job.app) or rc not in (0, 3):
+    file = setup.secret_file(job.app)
+    if rc not in (0, 3) or not file or not setup.holds(file):
         raise Failed(why(out + err) or "no_key")
     job.seen[job.app]["checkpoints"].pop("6.5.2", None)     # a new key, a new mark
 
@@ -689,14 +707,16 @@ GIVEN = ("look", "gmail", "mattermost")     # these are pressed again on purpose
 def work(job):
     """Run the job to its end, which its file then tells."""
     try:
+        put_back(job.app)               # a job that was stopped could not
         already = steps(job)
+        accept(job.app)
         job.write(state="done", message=ALREADY if already else done_text(job))
     except Exception as e:  # noqa: BLE001 -- nobody sees a traceback; the type and place of an error hold no text
         reason = e.reason if isinstance(e, Failed) else "error"
         if not isinstance(e, Failed):
             job.told["fault"] = fault(e)
-        for back in reversed(job.undo):
-            back()
+        with contextlib.suppress(OSError):      # then the next job does it
+            put_back(job.app)
         each = " ".join(f"{APPS[app].name}: {text(why, app)}" for app, why in getattr(e, "apps", {}).items())
         job.write(state="failed", reason=reason, message=each or text(reason, job.app, job.ask.get("engine")))
 
@@ -719,6 +739,7 @@ def steps(job):
             went.append(step.run(job))
             if step.mark and went[-1] is not False:
                 job.mark(job.app, step.mark)
+                accept(job.app)         # what passed the gate is no longer in question
     return went == [False]
 
 

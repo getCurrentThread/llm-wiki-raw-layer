@@ -74,10 +74,20 @@ def fetches(app):
     return row(app).archive is not None
 
 
+def kept(file):
+    """Beside a file that a job replaces: what it was, empty when there was none. It goes when the job ends. After one
+    that was stopped it is still there: the app's next job puts it back before all else, so the file counts as that."""
+    return file.with_name(file.name + ".before")
+
+
+def _stands(file):
+    return old if (old := kept(file)).is_file() else file
+
+
 def config(app):
     """The app's config.json, {} when it is not there or cannot be read."""
     try:
-        found = fsio.read_json(registry.default_config(app))
+        found = fsio.read_json(_stands(registry.default_config(app)))
     except (OSError, ValueError):
         return {}
     return found if isinstance(found, dict) else {}
@@ -92,10 +102,18 @@ def secret_file(app):
     return Path(value) if isinstance(value, str) and os.path.isabs(value) else None
 
 
+def holds(file):
+    """Whether there is a secret in it: a keystore without a key is `{}`."""
+    return file.is_file() and file.stat().st_size > len("{}")
+
+
 def has_secret(app):
-    """Whether there is one: a keystore without a key is `{}`."""
     file = secret_file(app)
-    return bool(file and file.is_file() and file.stat().st_size > len("{}"))
+    return bool(file and holds(_stands(file)))
+
+
+def _unset(app, option):
+    return bootstrap.path_state(config(app).get(option)) in ("unset", "placeholder")
 
 
 # ---------- a program of the project, on the installed Python
@@ -116,13 +134,13 @@ def child(python, argv, given="", timeout=LIMIT):
 def doctor(python, *apps):
     """The report of doctor, of these apps alone when any is named; ValueError when it gave none. The marks that hold on
     one Windows only, of the task and of KakaoTalk's key, are left out when another one made them, and `came` says that
-    some mark of the app is of another one."""
+    some mark of the app is of another one. `cut`: a job that was to replace its credential has not ended well."""
     report = json.loads(child(python, ["tools/bootstrap.py", "doctor", "--json",
                                        *(x for app in apps for x in ("--app", app))])[1])
-    for entry in report["apps"].values():
+    for app, entry in report["apps"].items():
         marks = entry.get("checkpoints") or {}
         others = {gate for gate, mark in marks.items() if not bootstrap.of_this_pc(mark)}
-        entry["came"] = bool(others)
+        entry["came"], entry["cut"] = bool(others), bool((file := secret_file(app)) and kept(file).is_file())
         entry["checkpoints"] = {gate: mark for gate, mark in marks.items()
                                 if not (gate in others and gate in (*bootstrap.ON_THIS_PC, "6.5.2"))}
     return report
@@ -143,6 +161,8 @@ def place(app, entry):
         card = "make"
     elif held.get("moved"):
         card = "moved"
+    elif entry["cut"]:
+        card = "yours" if fetches(app) else "key"
     elif step == "6.5.2" or general not in ("5.1", "5.3") and not fetches(app) and _old_key(entry):
         card = "key"
     elif step == "8":
@@ -279,15 +299,15 @@ CARDS = {
     "skills": Card(lambda facts, _app: not facts.changes, (), "pc", applies=_wiki),
     "vault": Card(lambda facts, _app: not facts.missing, (), "pc", applies=_wiki),
     "engine": Card(lambda facts, _app: facts.engine, ("vault",), "pc", applies=_wiki),
-    "send": Card(lambda facts, app: sent(app, facts.apps[app]), ("first", "vault"), "app", True, _wiki),
+    "send": Card(lambda _facts, app: sent(app), ("first", "vault"), "app", True, _wiki),
     "tasks": Card(lambda facts, _app: all(facts.tasks[name] for name in TASKS), ("skills", "vault", "engine"), "pc",
                   applies=_second),
     "ingest": Card(lambda facts, _app: bool(facts.ingested), ("skills", "vault", "engine"), applies=_wiki),
 }
 
 
-def sent(app, entry):
-    return f"{row(app).wiki[0]}_wiki_project" in (entry.get("config") or {}).get("values_set", ())
+def sent(app):
+    return not _unset(app, f"{row(app).wiki[0]}_wiki_project")
 
 
 def _order(chosen):
@@ -465,17 +485,17 @@ def _app(facts, app):
             secret if (held.get("files") or {}).get(option) == "there" else "",
             "task": task, "differs": facts.jobs["pc"]["differs"].get(app, []) if task == "differs" else [],
             "checked": entry["checkpoints"].get("5.10", {}).get("at"), "last_run": last,
-            "quiet_days": max(0, (_now() - moment(last)).days) if last else 0, "sent": sent(app, entry)}
+            "quiet_days": max(0, (_now() - moment(last)).days) if last else 0, "sent": sent(app)}
 
 
 def need(app, entry):
     """What the app's next card waits for from the owner, "" for nothing."""
-    at, held = place(app, entry), entry.get("config") or {}
+    at = place(app, entry)
     if at == PATH.index("key"):
         return "library" if entry.get("library") is False else "key"
     if at != PATH.index("yours"):
         return ""
-    option, what = next((o, w) for o, w in APPS[app].needs if o not in held.get("values_set", ()))
+    option, what = next((o, w) for o, w in APPS[app].needs if not o or _unset(app, o))
     return what if option or entry["next"]["step"] != "5.3" else ""
 
 
@@ -657,8 +677,7 @@ def _engine(site, ask):
 def _new_secret(_site, ask):
     """Before a job that writes the app's credential: the one that is there is replaced only when asked for."""
     app = ask.get("app") or ask["do"]
-    if app == "mattermost" and not ask["server"] and bootstrap.path_state(config(app).get("mm_url")) in (
-            "unset", "placeholder"):
+    if app == "mattermost" and not ask["server"] and _unset(app, "mm_url"):
         return 400, {"error": "request"}
     return _refuse(HELD[app], "replace") if has_secret(app) and not ask.get("replace") else None
 
