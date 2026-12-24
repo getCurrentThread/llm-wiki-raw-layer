@@ -212,7 +212,8 @@ WHY = [(re.compile(pattern), reason) for pattern, reason in (
     ("disk_floor=yes", "disk"), ("busy", "busy"), ("running now", "running"),
     ("status=suspect|capture suspect", "suspect"),
     (r"KakaoTalk\.exe (was not found|did not come up)|no keystore store|kakao_user_dir is not set", "no_client"),
-    ("pycryptodome", "library"), ("holds no root|no live root|unwrapped nothing|unwraps nothing", "no_key"),
+    ("pycryptodome", "library"), ("keystore cannot be read", "error"),
+    ("holds no root|no live root|unwrapped nothing|unwraps nothing", "no_key"),
     ("no schema.md|wiki project", "vault"), ("skill is not installed", "skills"), ("is there and differs", "differs"),
     ("time limit", "limit"), ("interpreter", "python"),
     ("config.json is already there|config refused|config unreadable|requires", "config"))]

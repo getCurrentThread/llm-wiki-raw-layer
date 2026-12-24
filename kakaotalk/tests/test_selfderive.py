@@ -119,7 +119,8 @@ class TestKeystoreDerivation(unittest.TestCase):
                "sources": {"kakao_user_dir": str(self.fx.user_dir), "keystore": str(self.fx.keystore)}}
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return provision.write_keystore_for(cfg, lambda m: None, root,
-                                                keystore.load_store(str(self.fx.user_dir / "appstate.dat")), str(self.fx.user_dir))
+                                                keystore.load_store(str(self.fx.user_dir / "appstate.dat")),
+                                                str(self.fx.user_dir), provision.read_keystore(self.fx.keystore))[1]
 
     def test_derives_keystore_and_capture_reads(self):
         self.assertEqual(self.derive(ROOT), [])

@@ -224,11 +224,18 @@ def scan_fallback(udir, keyed_chats, note, have=()) -> dict:
     return {os.path.basename(p): key for p, key in hits.items()}
 
 
+def keystore_file(cfg) -> str | None:
+    """The keystore that the config names, None while it names none."""
+    ks = (cfg.get("sources") or {}).get("keystore")
+    return ks if isinstance(ks, str) and "<" not in ks and ">" not in ks else None
+
+
 def read_keystore(path) -> dict:
-    """{relpath: entry} of a keystore; {} when there is none that can be read."""
+    """{relpath: entry} of a keystore; {} when there is none, or something else is there. OSError when it cannot be read
+    now: its keys can be the only ones, so nobody may take it for empty and write over it."""
     try:
         found = fsio.read_json(path)
-    except (OSError, ValueError, TypeError):
+    except (FileNotFoundError, ValueError, TypeError):
         return {}
     return found if isinstance(found, dict) else {}
 
@@ -260,12 +267,12 @@ def write_keystore(path: str, entries: dict) -> None:
     os.replace(tmp, path)
 
 
-def write_keystore_for(cfg, note, root, store, udir, scan=False, deks=None) -> list:
+def write_keystore_for(cfg, note, root, store, udir, old, scan=False, deks=None) -> tuple[dict, list]:
     """The old keys command's body: write the configured keystore source from `root` (or, with scan=True and no
-    root, from whatever the memory fallback recovers) and what the one before has beyond that (keep). Returns
-    attention lines. No root and no scan writes nothing — the refusal the old command made."""
+    root, from whatever the memory fallback recovers) and what the `old` one has beyond that (keep). Returns what it
+    holds then and the attention lines. No root and no scan writes nothing — the refusal the old command made."""
     if root is None and not scan:
-        return []
+        return old, []
     entries = derive_entries(root, store, udir, deks) if root is not None else {}
     if scan:
         keyed = {kv.chatid_of_relpath(r) for r in entries}
@@ -276,19 +283,19 @@ def write_keystore_for(cfg, note, root, store, udir, scan=False, deks=None) -> l
             p = os.path.join(udir, relpath)
             entries[relpath] = {"chatId": kv.chatid_of_relpath(relpath), "key_hex": key.hex(),
                                 "header_ok": keychain.verify_dek(key, p)}
-    ks = (cfg.get("sources") or {}).get("keystore")
-    if isinstance(ks, str) and "<" not in ks and ">" not in ks:
-        whole = keep(udir, entries, read_keystore(ks))
+    whole = old
+    if ks := keystore_file(cfg):
+        whole = keep(udir, entries, old)
         write_keystore(ks, whole)
         rooms = sum(1 for relpath in whole if kv.chatid_of_relpath(relpath) is not None)
         ok = sum(1 for relpath in whole if opened(whole, relpath))
         note(f"keystore written: {ks} ({len(whole)} entries, {rooms} rooms, {ok} header-verified)")
 
     if root is not None and store["map"] and not entries and not scan:
-        return ["the root unwrapped nothing while the store has entries: the root has likely rotated "
-                "(logout/re-login/device added). Recover one (setup --provision --scan) or install a new one "
-                "with --root."]
-    return []
+        return whole, ["the root unwrapped nothing while the store has entries: the root has likely rotated "
+                       "(logout/re-login/device added). Recover one (setup --provision --scan) or install a new one "
+                       "with --root."]
+    return whole, []
 
 
 # ----------------------------------------------------------------- the setup_provision hook
@@ -304,6 +311,11 @@ def provision(cfg, note, restart_client=False, scan=False, root_file=None) -> li
         return ["no keystore store in the client user directory (appstate.dat / keystore.bin)"]
     if keychain is None:
         return ["pycryptodome is not installed for this Python, and the keys need it"]
+
+    try:
+        old = read_keystore(keystore_file(cfg))
+    except OSError as e:
+        return [f"the keystore cannot be read now (error {type(e).__name__}), so nothing was changed"]
 
     # the app's own output dir inside the data root exists from the start (a source path must)
     bak = src.get("backup_decrypted")
@@ -355,7 +367,7 @@ def provision(cfg, note, restart_client=False, scan=False, root_file=None) -> li
                 else:
                     note("the client's memory holds no root (current clients wipe it right after deriving it)")
 
-    problems = write_keystore_for(cfg, note, root, store, udir, scan=scan, deks=deks)
+    kept, problems = write_keystore_for(cfg, note, root, store, udir, old, scan=scan, deks=deks)
     del deks
 
     if problems:
@@ -363,7 +375,6 @@ def provision(cfg, note, restart_client=False, scan=False, root_file=None) -> li
     if st is not None and (st["alive"] or st["partial"]):
         return []
     # a room is read only when its keystore entry holds a verified key, so count those against the room files
-    kept = read_keystore(src.get("keystore"))
     keyed = sum(1 for relpath in kept if opened(kept, relpath))
     # the capture's room files: chatLogs_<digits>.edb only (chatListInfo.edb, cli_http_*.edb etc. are not rooms)
     rooms = sorted(n for n in os.listdir(os.path.join(udir, "chat_data")) if re.fullmatch(r"chatLogs_[0-9]+\.edb", n)) \
