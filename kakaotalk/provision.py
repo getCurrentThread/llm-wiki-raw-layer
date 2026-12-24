@@ -7,10 +7,11 @@ fallback), `--root` (a root file to install, verified first) and `--restart-clie
 The root is the one input capture cannot read anywhere else: every room's DEK is wrapped under it, and no on-disk
 artifact holds it. It is installed from `--root`, kept, or scanned from the running client's memory, in that
 order, each verified by unwrapping the client's own store (keychain.root_status, the only honest oracle). The
-keystore follows from it (write_keystore_for). Keys are credentials: this module prints counts, paths and statuses,
-never key material."""
+keystore follows from it (write_keystore_for), and a key of the one before that still opens its room stays (keep).
+Keys are credentials: this module prints counts, paths and statuses, never key material."""
 from __future__ import annotations
 
+import contextlib
 import hmac
 import json
 import os
@@ -223,6 +224,34 @@ def scan_fallback(udir, keyed_chats, note, have=()) -> dict:
     return {os.path.basename(p): key for p, key in hits.items()}
 
 
+def read_keystore(path) -> dict:
+    """{relpath: entry} of a keystore; {} when there is none that can be read."""
+    try:
+        found = fsio.read_json(path)
+    except (OSError, ValueError, TypeError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def opened(entries: dict, relpath: str) -> bool:
+    """Whether a keystore has a key for this file that opened it: what capture asks for."""
+    entry = entries.get(relpath)
+    return isinstance(entry, dict) and entry.get("header_ok") is True
+
+
+def fits(udir, relpath: str, entry) -> bool:
+    """Whether the key of a keystore's entry opens its file now."""
+    with contextlib.suppress(KeyError, TypeError, ValueError):          # an entry that holds no key
+        return keychain.verify_dek(bytes.fromhex(entry["key_hex"]), os.path.join(udir, relpath))
+    return False
+
+
+def keep(udir, entries: dict, old: dict) -> dict:
+    """`entries` with those of the `old` keystore that still open their files where it has none that does."""
+    return entries | {relpath: {**entry, "header_ok": True} for relpath, entry in old.items()
+                      if not opened(entries, relpath) and fits(udir, relpath, entry)}
+
+
 def write_keystore(path: str, entries: dict) -> None:
     tmp = path + ".tmp"
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -233,7 +262,7 @@ def write_keystore(path: str, entries: dict) -> None:
 
 def write_keystore_for(cfg, note, root, store, udir, scan=False, deks=None) -> list:
     """The old keys command's body: write the configured keystore source from `root` (or, with scan=True and no
-    root, from whatever the memory fallback recovers). Returns
+    root, from whatever the memory fallback recovers) and what the one before has beyond that (keep). Returns
     attention lines. No root and no scan writes nothing — the refusal the old command made."""
     if root is None and not scan:
         return []
@@ -249,10 +278,11 @@ def write_keystore_for(cfg, note, root, store, udir, scan=False, deks=None) -> l
                                 "header_ok": keychain.verify_dek(key, p)}
     ks = (cfg.get("sources") or {}).get("keystore")
     if isinstance(ks, str) and "<" not in ks and ">" not in ks:
-        write_keystore(ks, entries)
-        rooms = sum(1 for e in entries.values() if e["chatId"] is not None)
-        ok = sum(1 for e in entries.values() if e["header_ok"] is True)
-        note(f"keystore written: {ks} ({len(entries)} entries, {rooms} rooms, {ok} header-verified)")
+        whole = keep(udir, entries, read_keystore(ks))
+        write_keystore(ks, whole)
+        rooms = sum(1 for relpath in whole if kv.chatid_of_relpath(relpath) is not None)
+        ok = sum(1 for relpath in whole if opened(whole, relpath))
+        note(f"keystore written: {ks} ({len(whole)} entries, {rooms} rooms, {ok} header-verified)")
 
     if root is not None and store["map"] and not entries and not scan:
         return ["the root unwrapped nothing while the store has entries: the root has likely rotated "
@@ -333,12 +363,8 @@ def provision(cfg, note, restart_client=False, scan=False, root_file=None) -> li
     if st is not None and (st["alive"] or st["partial"]):
         return []
     # a room is read only when its keystore entry holds a verified key, so count those against the room files
-    ks = (cfg.get("sources") or {}).get("keystore")
-    try:
-        keyed = sum(1 for e in json.loads(Path(ks).read_text(encoding="utf-8")).values()
-                    if isinstance(e, dict) and e.get("header_ok") is True)
-    except (OSError, ValueError, TypeError):
-        keyed = 0
+    kept = read_keystore(src.get("keystore"))
+    keyed = sum(1 for relpath in kept if opened(kept, relpath))
     # the capture's room files: chatLogs_<digits>.edb only (chatListInfo.edb, cli_http_*.edb etc. are not rooms)
     rooms = sorted(n for n in os.listdir(os.path.join(udir, "chat_data")) if re.fullmatch(r"chatLogs_[0-9]+\.edb", n)) \
         if udir and os.path.isdir(os.path.join(udir, "chat_data")) else []

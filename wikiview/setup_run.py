@@ -186,7 +186,7 @@ def settle(job):
         if not good:
             back(file, old.read_bytes())
         elif not setup.fetches(job.app):
-            also(job.app, entries(old))
+            also(job.app, old)
         fsio.unlink_retry(old)
     if job.what in APPS:
         job.replace = True                      # the server let it through while that was in question
@@ -374,22 +374,22 @@ def library(job):
 
 
 def find_key(job):
-    """It ends well with a key that this search found. Where the client holds no key for all rooms at once, the search
-    finds those of the rooms that are open in it and writes the keystore anew, of them alone. A key of the old one that
-    still opens its file stays."""
+    """It ends well with a key that opens a room. Where the client holds no key for all rooms at once, the search finds
+    those of the rooms that are open in it; the command keeps what still opens its file beside them."""
+    from kakaotalk import provision  # noqa: PLC0415 -- of this app alone
     if setup.has_secret(job.app) and not job.replace:
         raise Failed("replace")
-    was, old = None, {}
+    was = None
     if file := setup.secret_file(job.app):
-        was, old = fsio.snap(file), entries(file)
+        was = fsio.snap(file)
         job.keep(file)
     rc, out, err = job.run("manage.py", "setup", job.app, "--provision", "--scan", "--restart-client")
     file = setup.secret_file(job.app)
     if rc not in (0, 3) or not file or fsio.snap(file) == was or not setup.holds(file):
         raise Failed(why(out + err) or "no_key")
-    now = also(job.app, old)
+    now = provision.read_keystore(file)
     rooms = [p.name for p in client(job.app).glob("chat_data/*.edb") if ROOM.fullmatch(p.name)]
-    keys = sum(opened(now, f"chat_data\\{name}") for name in rooms)
+    keys = sum(provision.opened(now, f"chat_data\\{name}") for name in rooms)
     if rooms and not keys:
         raise Failed("no_key")
     job.count(keys=keys, rooms=len(rooms))
@@ -397,46 +397,24 @@ def find_key(job):
 
 
 def also(app, old):
-    """What the keystore holds, once each key of the `old` one that still opens its room is in it too."""
+    """Each key of the `old` keystore that still opens its room goes into the one that is there, too."""
     from kakaotalk import provision  # noqa: PLC0415 -- of this app alone
-    file, folder = setup.secret_file(app), client(app)
-    now = entries(file)
-    stay = {rel: {**entry, "header_ok": True} for rel, entry in old.items()
-            if not opened(now, rel) and fits(folder, rel, entry)}
-    if stay:
-        now |= stay
-        provision.write_keystore(str(file), now)
-    return now
+    file = setup.secret_file(app)
+    now = provision.read_keystore(file)
+    whole = provision.keep(client(app), now, provision.read_keystore(old))
+    if whole != now:
+        provision.write_keystore(str(file), whole)
 
 
 def client(app):
     return Path(setup.config(app)["sources"]["kakao_user_dir"])
 
 
-def fits(folder, rel, entry):
-    """Whether the key of a keystore's entry opens its room."""
-    from kakaotalk import provision  # noqa: PLC0415 -- of this app alone
-    with contextlib.suppress(KeyError, TypeError, ValueError):          # an entry that holds no key
-        return provision.keychain.verify_dek(bytes.fromhex(entry["key_hex"]), str(folder / rel))
-    return False
-
-
 def opens(app):
+    from kakaotalk import provision  # noqa: PLC0415 -- of this app alone
     file = setup.secret_file(app)
-    return bool(file) and any(fits(client(app), rel, entry) for rel, entry in entries(file).items())
-
-
-def entries(keystore):
-    try:
-        found = fsio.read_json(keystore)
-    except (OSError, ValueError):
-        return {}
-    return found if isinstance(found, dict) else {}
-
-
-def opened(keystore, rel):
-    entry = keystore.get(rel)
-    return isinstance(entry, dict) and entry.get("header_ok") is True       # what capture asks for
+    return bool(file) and any(provision.fits(client(app), relpath, entry)
+                              for relpath, entry in provision.read_keystore(file).items())
 
 
 def collect_some(job, most):

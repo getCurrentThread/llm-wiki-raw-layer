@@ -204,7 +204,11 @@ class World(Home):
         if what == "setup" and "--scan" in more:
             keystore = Path(self.config(app)["sources"]["keystore"])
             keystore.parent.mkdir(exist_ok=True)
+            old, found = provision.read_keystore(keystore), json.loads(self.key)
             keystore.write_bytes(self.key)
+            whole = provision.keep(self.config(app)["sources"]["kakao_user_dir"], found, old)
+            if whole != found:
+                provision.write_keystore(str(keystore), whole)
         elif what == "setup":
             self.write(app, self.made(app))
         elif what == "capture":
@@ -1032,6 +1036,8 @@ class SignIn(World):
         self.assertEqual((job["counts"], json.loads(file.read_text("utf-8"))),
                          ({"keys": 3, "rooms": 3}, {**of(2, 3, key="0b"), **of(1, key="0a")}))
         self.assertRegex(job["message"], "3개를 모두")
+        self.key = b"{}"                            # a search that finds none leaves those that open their rooms
+        self.assertEqual(self.done(**KAKAO, replace=True)["counts"], {"keys": 2, "rooms": 3})
         opening.clear()                             # what was in the keystore opens nothing any more
         self.key = json.dumps({**of(3, key="0c"), **{k: {**v, "header_ok": False} for k, v in of(2, key="0c").items()}}
                               ).encode()

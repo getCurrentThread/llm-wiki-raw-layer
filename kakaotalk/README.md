@@ -23,7 +23,7 @@ searches is in the code: `kakaotalk/origins.py` (two origins, `backup_decrypted`
   the installed root (docstring of `kakaotalk/readers/edb.py`).
 - Rooms that read as `no_key` mean a rotated root (logout, re-login, device added): rerun
   `manage.py setup kakaotalk --provision --scan` (the running client's memory) or `--root <hex file>` (verified
-  before it is installed).
+  before it is installed). A key of the keystore that still opens its room stays when the new keystore has none for it.
 - Never run the memory scan unless the owner asks.
 
 ## Administration (admin.py)
