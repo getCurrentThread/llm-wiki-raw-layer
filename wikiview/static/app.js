@@ -60,7 +60,7 @@ const vaultSelect = h("select", {class: "vault", "aria-label": "vault", onchange
   vaultSelect.value = at.vault;                         // it moves when the vault does: a dirty page may stay
   go(at.view, "", name);
 }});
-const busy = h("span", {class: "chip busy", title: "ingest가 이 vault에 쓰고 있습니다", hidden: true}, "수집 중");
+const busy = h("span", {class: "chip busy", title: "ingest가 이 vault에 쓰고 있습니다", hidden: true}, "위키 정리 중");
 const tabs = h("div", {class: "tabs", role: "tablist"}, [["types", "지식"], ["files", "파일"]].map(([tab, label]) =>
   h("button", {role: "tab", "data-tab": tab, onclick: () => {
     keep({tab});
@@ -363,7 +363,7 @@ function drawVaults(name) {
   busy.hidden = vaults.find(v => v.name === name)?.ingest !== "running";
   const lost = vaults.filter(v => v.ingest === "failed").map(v => v.name), button = alarm.parentNode;
   alarm.hidden = !lost.length;
-  button.title = button.ariaLabel = VIEWS.progress[0] + (lost.length ? ` (실패한 수집: ${lost.join(", ")})` : "");
+  button.title = button.ariaLabel = VIEWS.progress[0] + (lost.length ? ` (실패한 위키 정리: ${lost.join(", ")})` : "");
 }
 
 function take(got) {

@@ -61,7 +61,7 @@ function screen({state, failed, ingest, digest}, vault) {
         : "아직 끝난 호출이 없습니다."), held && " 10초마다 다시 읽습니다.",
       failure("소스 정리", ingest, "소스"), digest && failure("월간 요약", digest, "요약"),
       failed.filter(name => name !== vault).map(name =>
-        h("a", {class: "bad", href: `#/${name}/progress`}, `${name}에 실패한 수집이 있습니다.`))),
+        h("a", {class: "bad", href: `#/${name}/progress`}, `${name}에 실패한 위키 정리가 있습니다.`))),
     part("소스 정리", "소스", "파일이", ingest), digest && part("월간 요약", "요약", "작업기록이", digest));
 }
 

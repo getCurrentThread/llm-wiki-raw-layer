@@ -20,7 +20,7 @@ const BASIS = {                                         // of per_call, how its 
 /** {node, look}. look() reads and draws what is so now and says whether a run goes; `begun` is called after a start. */
 export function makePanel(ctx, begun) {
   let answer, shown, typed = null, asking = false, note = "", asked = 0;
-  const node = h("section", {class: "card start", "aria-label": "수집"}, h("p", null, "정리할 소스를 확인하는 중입니다."));
+  const node = h("section", {class: "card start", "aria-label": "위키 정리"}, h("p", null, "정리할 소스를 확인하는 중입니다."));
 
   async function look() {
     const call = ++asked;
@@ -42,7 +42,7 @@ export function makePanel(ctx, begun) {
 
   function draw() {
     const {by, plan, refused, started} = answer;
-    node.replaceChildren(h("div", null, h("h2", null, "수집"),
+    node.replaceChildren(h("div", null, h("h2", null, "위키 정리"),
       note && h("p", {class: "bad", role: "alert"}, note), !by && started && ended(started.run),
       by ? blocked(by === "screen" ? going(started) : ELSEWHERE) : refused ? blocked(refused.text)
         : plan.calls ? offer(plan, answer.per_call) : blocked("새로 정리할 소스가 없습니다.")));
@@ -53,7 +53,7 @@ export function makePanel(ctx, begun) {
     const chosen = () => field.valueAsNumber;
     const fits = () => Number.isInteger(chosen()) && chosen() >= 1 && chosen() <= plan.calls;
     const cost = h("span"), time = h("span");
-    const go = h("button", {class: "btn btn-primary", onclick: () => ask(true)}, "수집 시작");
+    const go = h("button", {class: "btn btn-primary", onclick: () => ask(true)}, "정리 시작");
     const field = h("input", {type: "number", min: 1, max: plan.calls, value: Math.min(typed ?? USUAL, plan.calls),
                               "aria-label": "이번 실행의 호출 수", disabled: asking, oninput: () => {
                                 typed = fits() ? chosen() : null;
@@ -90,7 +90,7 @@ export function makePanel(ctx, begun) {
       shown = null;                                     // draw whatever the answer is
       begun();
     }}, "시작"), no = h("button", {class: "btn", onclick: () => ask(false)}, "취소");
-    return h("div", {class: "confirm", role: "group", "aria-label": "수집 확인", tabindex: "-1"},
+    return h("div", {class: "confirm", role: "group", "aria-label": "정리 확인", tabindex: "-1"},
       h("p", null, h("strong", null, `${label} (${model}), 호출 ${count(calls)}번, 비용 ${cost}, 시간 ${time}.`),
         ` 소스의 글을 ${company}(${country})에 보냅니다. 시작할까요?`), yes, no);
   }
@@ -106,14 +106,14 @@ export function makePanel(ctx, begun) {
 }
 
 const blocked = why => [h("p", {role: "status"}, why),
-  h("button", {class: "btn btn-primary", disabled: true}, "수집 시작")];
+  h("button", {class: "btn btn-primary", disabled: true}, "정리 시작")];
 
-const ELSEWHERE = "예약 작업이나 다른 곳에서 시작한 수집이 실행 중입니다. 끝나면 여기서 시작할 수 있습니다.";
-const going = ({calls, run}) => `여기서 시작한 수집이 실행 중입니다. 호출 ${count(calls)}번 가운데 ${
+const ELSEWHERE = "예약 작업이나 다른 곳에서 시작한 위키 정리가 실행 중입니다. 끝나면 여기서 시작할 수 있습니다.";
+const going = ({calls, run}) => `여기서 시작한 위키 정리가 실행 중입니다. 호출 ${count(calls)}번 가운데 ${
   count(run?.calls ?? 0)}번이 끝났습니다. 창을 닫아도 계속 실행됩니다.`;
 
 const ended = run => h("p", {class: run.failed ? "bad" : "well", role: "status"},
-  `여기서 시작한 수집 (${clock(run.time)}): ${result(run)}${run.calls ? `, 끝낸 소스 ${count(run.done)}개` : ""}.`);
+  `여기서 시작한 위키 정리 (${clock(run.time)}): ${result(run)}${run.calls ? `, 끝낸 소스 ${count(run.done)}개` : ""}.`);
 
 const word = each => each.calls ? "약" : "어림값";       // without a call to go by, it is a guess
 

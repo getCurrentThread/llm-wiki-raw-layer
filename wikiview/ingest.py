@@ -64,7 +64,7 @@ def start(site, _query, body):
     _known(site, name)
     with site.starting:
         if _by(site, name):
-            return 409, {"error": "busy", "message": "다른 수집이 실행 중이라 시작하지 않았습니다."}
+            return 409, {"error": "busy", "message": "다른 위키 정리가 실행 중이라 시작하지 않았습니다."}
         try:
             plan = _plan(site, name)
         except engines.Refused as no:
@@ -129,7 +129,7 @@ def _runner(site, name, limit):
     data = os.path.abspath(site.data)       # no link is followed: by its path the runner knows the default vault
     script = Path.home() / ".claude/skills/llm-wiki-ingest/scripts/ingest_runner.py"
     if not script.is_file():
-        raise engines.Refused("not-installed", f"수집 스크립트가 이 PC에 설치되어 있지 않습니다. {INSTALL}")
+        raise engines.Refused("not-installed", f"위키 정리 스크립트가 이 PC에 설치되어 있지 않습니다. {INSTALL}")
     return ["-s", "-B", str(script), "--vault", os.path.join(data, name),
             "--state", os.path.join(data, "jobs", STATES[name]), "--limit", str(limit)]
 
@@ -152,7 +152,7 @@ def _plan(site, name):
     if raised := status.RAISED.findall(said.get("traceback", "")):
         raise engines.Refused("plan", f"정리할 소스를 세다가 오류가 났습니다({raised[-1]}).")
     if not (e := engines.ENGINES.get(said.get("engine"))):
-        raise engines.Refused("not-installed", "설치된 수집 스크립트가 이 프로젝트의 것과 달라 계획을 읽지 못했습니다. "
+        raise engines.Refused("not-installed", "설치된 위키 정리 스크립트가 이 프로젝트의 것과 달라 계획을 읽지 못했습니다. "
                                                f"{INSTALL}")
     return {"engine": said["engine"], "model": said["model"], "label": e.label, "company": e.company,
             "country": e.country, "billed": e.billed, "calls": said["batches"] + said["would_run_parts"],

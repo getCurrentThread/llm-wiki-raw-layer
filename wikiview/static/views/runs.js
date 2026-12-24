@@ -8,7 +8,7 @@ export const OUTCOMES = {                                      // of a call: eng
   unsafe: "프로그램이 허용된 도구를 벗어나 멈춤",
   stop: "한도나 로그인 때문에 멈춤"};                       // before a record said which
 export const ENDS = {running: "실행 중", error: "오류로 끝남", killed: "중단됨", recovered: "중단됨 (마지막 호출은 되돌림)",
-              refused: "시작하지 않음", busy: "다른 수집이 먼저 시작되어 시작하지 않음"};
+              refused: "시작하지 않음", busy: "다른 위키 정리가 먼저 시작되어 시작하지 않음"};
 const REFUSALS = {                                      // the codes of engines.Refused, else an end of OUTCOMES
   settings: "엔진 설정 파일을 읽지 못함", unknown: "모르는 엔진", locked: "아직 고를 수 없는 엔진",
   "not-allowed": "이 위키에 허용하지 않은 엔진", "not-confirmed": "글을 받을 회사를 확인하지 않은 엔진",
