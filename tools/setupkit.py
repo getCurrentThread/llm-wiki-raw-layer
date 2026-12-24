@@ -6,7 +6,8 @@ administrator, the wiki layer's tasks and a new vault, as commands. Paths are pr
           every status, then every run. A task that is there and current is only started, when it never ran; one that
           differs (or whose interpreter is gone) or is disabled is left alone unless --replace names its app. The task
           runs on the Python that runs this command, with the app's default config
-  elevated status | run | remove <app>...          that `manage.py schedule` command for each app, behind one prompt
+  elevated status | run | remove <app>...          that `manage.py schedule` command for each app, behind one prompt.
+          run starts a task that is there and current, and leaves any other alone
           Both print {"elevated": "done" | "declined" | "failed", "apps": {app: {"was": "absent" | "current" |
           "differs" | "disabled" | null (Windows did not say), "differs": [the fields in which the task is not this
           app's, by schedule.py's names], "install": rc | null, "status", "run", "lines": [...]}}}; remove adds
@@ -60,8 +61,8 @@ def elevated(a):
     how, sent = _asked(a.step, *dict.fromkeys(a.apps), *(x for app in a.replace for x in ("--replace", app)))
     found = sent or {}
     print(json.dumps(B.mask_obj({"elevated": how, "apps": found}), ensure_ascii=False, indent=1))
-    well = [not any(e.get(k) for k in STEPS) and (a.step != "install" or e["install"] == 0 or e["was"] == "current")
-            for e in found.values()]
+    well = [not any(e.get(k) for k in STEPS) and
+            (a.step not in ("install", "run") or e["install"] == 0 or e["was"] == "current") for e in found.values()]
     return 0 if well and all(well) else 3
 
 
@@ -126,7 +127,8 @@ def _schedule_all(step, apps, replace):
                 start.add(app)
     if step in ("run", "remove"):
         for app in apps:
-            do(step, app)
+            if step == "remove" or out[app]["was"] == "current":        # another task is another program, as SYSTEM
+                do(step, app)
         return out
     if step == "install":
         for app in apps:

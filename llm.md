@@ -654,7 +654,8 @@ Gate: `Start-ScheduledTask -TaskPath '\llm-wiki\' -TaskName images`, then its `L
 for each app in one administrator's process, behind one UAC prompt, and prints one JSON answer with the codes and the
 masked output of each app (`elevated --help`: the fields, `--replace`). It uses each app's `<CFG>`.
 
-- Gate each app on its own codes. The command's exit code is 0 only when every app passed.
+- Gate each app on its own codes. The command's exit code is 0 only when every app passed. `run` starts a task whose
+  `was` is `current` and no other (`"run": null`): install that one first (5.8).
 - `"elevated": "declined"`: the owner said no, and nothing ran. Ask once more through 7.1, then stop and report.
 - `"elevated": "failed"`: the administrator's process did not start, or ended without an answer. Learn the state with
   `elevated status` before anything else.

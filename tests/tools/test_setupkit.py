@@ -198,6 +198,15 @@ class Elevated(Folder):
         self.rcs["status", "gmail"] = 3
         self.assertEqual(self.go("status", "gmail")[0], 3)
 
+    def test_a_task_that_is_not_this_projects_is_not_started(self):
+        """it could run another program, as SYSTEM: it is left alone, and the others are started."""
+        self.register("gmail", limit_hours=2)
+        self.register("notion")
+        self.silent.add("discord")
+        self.assertEqual(self.go("run", *self.APPS), (3, {"discord": None, "gmail": "differs", "notion": "current"},
+                                                      ["run notion"]))
+        self.assertEqual(self.go("run", "kakaotalk"), (3, {"kakaotalk": "absent"}, []))
+
     def test_a_refused_request_asks_nobody(self):
         with mock.patch.object(elevate, "ask", side_effect=AssertionError):
             for argv in (["install", "chat.host.invalid"], ["install", "gmail", "--replace", "notion"],
