@@ -8,8 +8,9 @@ administrator, the wiki layer's tasks and a new vault, as commands. Paths are pr
           runs on the Python that runs this command, with the app's default config
   elevated status | run | remove <app>...          that `manage.py schedule` command for each app, behind one prompt
           Both print {"elevated": "done" | "declined" | "failed", "apps": {app: {"was": "absent" | "current" |
-          "differs" | "disabled" | null (Windows did not say), "install": rc | null, "status", "run", "lines": [...]}}};
-          remove adds "remove": rc
+          "differs" | "disabled" | null (Windows did not say), "differs": [the fields in which the task is not this
+          app's, by schedule.py's names], "install": rc | null, "status", "run", "lines": [...]}}}; remove adds
+          "remove": rc
   protect   the ACL `manage.py setup` gives a new data folder, on one whose ACL capture refuses; it asks for the
           administrator's rights only when this account may not. Prints {"elevated": null | as above, "acl": "ok" |
           what is still wrong}; refused when the ACL is fine
@@ -86,17 +87,19 @@ def registered(task):
 
 
 def _state(app):
-    """(the "was" of app's task, whether it has yet to run)."""
+    """(the "was" of app's task, the fields that differ, whether it has yet to run)."""
     from rawlayer import schedule  # noqa: PLC0415
     from rawlayer.registry import default_config  # noqa: PLC0415
     s = schedule.task_settings(app)
     back = registered(s.task)
     if back is None:
-        return "absent", False
+        return "absent", [], False
     d = schedule.definition_state(s, app, back, default_config(app).resolve())
     info = schedule._run_info(s.task)
-    same = d["definition"] == "current" and schedule.python_problem(d["python"]) is None
-    return ("disabled" if not d["enabled"] else "current" if same else "differs",
+    # "foreign" names no field; an interpreter that is gone does not show in a comparison with itself
+    differs = d.get("differs") or (["arguments"] if d["definition"] == "foreign" else
+                                   ["command"] if schedule.python_problem(d["python"]) else [])
+    return ("disabled" if not d["enabled"] else "differs" if differs else "current", differs,
             bool(info) and B.run_state(info)["never_ran"])
 
 
@@ -113,9 +116,9 @@ def _schedule_all(step, apps, replace):
 
     config = {app: ("--config", str(default_config(app))) for app in apps}
     for app in apps:
-        out[app] = {"was": None, "install": None, "status": None, "run": None, "lines": []}
+        out[app] = {"was": None, "differs": [], "install": None, "status": None, "run": None, "lines": []}
         try:
-            out[app]["was"], never_ran = _state(app)
+            out[app]["was"], out[app]["differs"], never_ran = _state(app)
         except B.Refused as e:
             out[app]["lines"].append(str(e))
         else:

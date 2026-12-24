@@ -166,6 +166,19 @@ class Elevated(Folder):
         self.register("notion", python=str(self.data / "old" / "python.exe"))
         self.assertEqual(self.go("install", "notion")[1:], ({"notion": "differs"}, ["status notion"]))     # it is gone
 
+    def test_a_task_that_differs_says_in_what(self):
+        def differs(app):
+            return json.loads(run("elevated", "status", app)[1])["apps"][app]["differs"]
+        self.assertEqual(differs("gmail"), [])          # there is none
+        self.register("gmail")
+        self.assertEqual(differs("gmail"), [])
+        self.register("gmail", limit_hours=2, start="04:44")
+        self.assertEqual(sorted(differs("gmail")), ["start", "time_limit"])
+        self.register("gmail", python=str(self.data / "old" / "python.exe"))
+        self.assertEqual(differs("gmail"), ["command"])
+        self.store["gmail"] = self.store["gmail"].replace("manage.py", "other.py")
+        self.assertEqual(differs("gmail"), ["arguments"])
+
     def test_an_install_that_failed_starts_nothing(self):
         self.rcs["install", "gmail"] = 2
         self.assertEqual(self.go("install", "gmail", "notion"),
