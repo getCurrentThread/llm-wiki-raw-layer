@@ -15,6 +15,7 @@ from unittest import mock
 from tests.wikiview import fixtures
 from wikiview import vault
 
+import engines
 import ingest_runner
 import lint_structural as lint
 
@@ -204,7 +205,8 @@ class Toy(unittest.TestCase):
         """It is refused where a vault is, the runner agrees with its state, and the cases other tests need are in."""
         with self.assertRaises(FileExistsError):
             fixtures.make(self.data)
-        report, rc = ingest_runner.run(self.second.root, self.second.state, set(), 1, ingest_runner.OVERSIZE, True)
+        report, rc = ingest_runner.run(self.second.root, self.second.state, set(), 1, ingest_runner.OVERSIZE, True,
+                                       engines.choose(self.second.root))
         self.assertEqual((rc, *(report[k] for k in ("pending_files", "done", "done_without_page"))), (0, 1, 2, 0))
         self.assertEqual(len(report["failed"]), 1)
         self.assertEqual(report["oversize"], {"files": 1, "parts": 2, "parts_done": 1, "files_done": 0})

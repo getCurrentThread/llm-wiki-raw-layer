@@ -5,9 +5,11 @@ files that are missing, cut off or replaced meanwhile; and that no name leaves t
 import collections
 import contextlib
 import datetime
+import inspect
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,14 +19,28 @@ from tests.wikiview import fixtures
 from wikiview import server, status, vault
 
 import digest_runner
+import engines
 import ingest_runner as runner
 import lint_structural
+from engine_types import ENDS, Result
 
 CALL = {"kind": "batch", "outcome": "ok", "files": 2, "done": 2, "restored": [], "restored_pages": 0, "cost_usd": 0.25,
         "seconds": 60}
 STOP = {**CALL, "outcome": "stop", "done": 0}           # as when the sign-in expired
+OLD = [{"name": "Claude Code", "model": "", "billed": False}]       # by a record from before there was a choice
 UNREAD = "second-brain/raw/sources/gdrive/읽지 못한 문서 (0f0f0f0f).md"      # the toy source that failed
 ROUTES = server.ROUTES | status.ROUTES
+
+
+class Session:
+    """Stands in for engines.Session: each call is `call()`."""
+    engine, model = "claude-code", "sonnet"
+
+    def __init__(self, call):
+        self.call = call
+
+    def __call__(self, vault, text, scope):
+        return self.call()
 
 
 def printed(main, *argv):
@@ -94,11 +110,65 @@ class Status(unittest.TestCase):
         first, second, third = self.ask("/api/progress")["ingest"]["runs"]
         self.assertEqual(first, {"time": "2026-11-20T03:04:05", "end": "ended", "error": "", "failed": False,
                                  "calls": 1, "outcomes": {"ok": 1}, "done": 2, "parts": 0, "cost_usd": 0.31,
-                                 "seconds": 58, "restored": 0})
+                                 "unpriced": 0, "seconds": 58, "restored": 0, "engines": OLD})
         self.assertEqual(second, {"time": "2026-11-21T03:20:00", "end": "ended", "error": "", "failed": False,
                                   "calls": 2, "outcomes": {"ok": 1, "error": 1}, "done": 0, "parts": 1,
-                                  "cost_usd": 0.62, "seconds": 116, "restored": 1})
+                                  "cost_usd": 0.62, "unpriced": 0, "seconds": 116, "restored": 1,
+                                  "engines": OLD})
         self.assertEqual((third["end"], third["error"], third["failed"], third["calls"]), ("error", "OSError", True, 0))
+
+    def test_a_run_names_its_engines_and_how_each_call_ended(self):
+        by = {"engine": "openai-api", "model": "gpt-toy", "reason": ""}
+        run = self.runs({**CALL, **by}, {**CALL, **by, "outcome": "error"},      # what it wrote was put back
+                        {**CALL, **by, "outcome": "error", "reason": "timeout"},
+                        {**CALL, "engine": "gone", "model": "m"}, {**STOP, **by, "reason": "cap"},
+                        {"kind": "run", "ran": 5, "engine": "openai-api", "model": "asked for"})[0]
+        self.assertEqual(run["engines"], [{"name": "OpenAI API", "model": "gpt-toy", "billed": True},
+                                          {"name": "gone", "model": "m", "billed": False}])
+        self.assertEqual(run["outcomes"], {"ok": 2, "error": 1, "timeout": 1, "cap": 1})
+        for end in (end for end, stops in ENDS.items() if stops):
+            with self.subTest(end):
+                run = self.runs({**STOP, **by, "reason": end}, {"kind": "run", "ran": 1})[0]
+                self.assertEqual((run["outcomes"], run["failed"], self.state()), ({end: 1}, True, "failed"))
+        last = self.runs({**STOP, **by, "reason": "signin"}, held=True)[-1]["last"]
+        self.assertEqual(last["outcome"], "signin")
+        idle = self.runs({"kind": "run", "ran": 0, "engine": "codex", "model": "gpt-toy"})[0]  # no call: who would have
+        self.assertEqual(idle["engines"], [{"name": "Codex", "model": "gpt-toy", "billed": False}])
+
+    def test_a_refused_run_needs_a_look_and_says_which_refusal(self):
+        """The real runner, a scheduled run that nobody watches."""
+        (self.data / UNREAD).unlink()
+        root, state = self.data / "second-brain", self.data / "jobs/ingest"
+        self.write(CALL)                                                        # of a run that was killed
+        engines.allow(self.data, "second-brain", "codex", "OpenAI")
+        engines.use(self.data, "second-brain", "codex")
+        engines.deny(self.data, "second-brain", "codex")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.main(["--vault", str(root), "--state", str(state)]), 2)
+        killed, refused = self.ask("/api/progress")["ingest"]["runs"]
+        self.assertEqual((killed["end"], killed["calls"], refused["calls"]), ("killed", 1, 0))
+        self.assertEqual((refused["end"], refused["error"], refused["engines"]),
+                         ("refused", "not-allowed", [{"name": "Codex", "model": "", "billed": False}]))
+        self.assertEqual(self.state(), "failed")
+        (self.data / "jobs/engines.json").write_text("{", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            runner.main(["--vault", str(root), "--state", str(state)])
+        refused = self.ask("/api/progress")["ingest"]["runs"][-1]
+        self.assertEqual((refused["error"], refused["engines"]), ("settings", []))
+        self.assertNotIn(self.data.name, json.dumps(self.ask("/api/progress")))  # the text of a refusal names the file
+
+    def test_the_screen_has_words_for_every_end_and_every_refusal(self):
+        """A new one of engine_types.ENDS or engines.Refused fails here until progress.js says it in Korean."""
+        js = (Path(status.__file__).parent / "static/views/progress.js").read_text(encoding="utf-8")
+
+        def words(table):
+            body = re.search(rf"^const {table} = \{{(.*?)\}};", js, re.S | re.M)[1]
+            return {a or b for a, b, _ in re.findall(r'(?:"([\w-]+)"|(\w+)): "([^"]*[가-힣][^"]*)"', body)}
+        self.assertEqual(set(ENDS) - words("OUTCOMES"), set())
+        codes = set(re.findall(r'Refused\(\s*"([\w-]+)"', inspect.getsource(engines)))
+        self.assertIn("not-allowed", codes)
+        self.assertEqual(codes - {"cap"} - words("REFUSALS"), set())            # "cap" refuses a setting, not a run
+        self.assertIn("refused", words("ENDS"))
 
     def test_a_killed_run_ends_where_the_next_one_begins(self):
         killed, recover = {**CALL, "cost_usd": None}, {"kind": "recover", "restored": ["log.md"], "restored_pages": 2}
@@ -110,6 +180,11 @@ class Status(unittest.TestCase):
         self.assertEqual(seen(killed, CALL, run), [("killed", 1, 0, 0), ("ended", 1, .25, 0)])  # between two calls
         self.assertEqual(seen(run, CALL, CALL), [("killed", 2, .5, 0)])     # the first run's call rolled out of the log
         self.assertEqual(seen(recover, CALL, held=True), [("recovered", 0, 0, 3), ("running", 1, .25, 0)])
+
+    def test_a_cost_that_no_engine_told_is_no_cost_of_zero(self):
+        untold = {**CALL, "cost_usd": None}
+        [run] = self.runs(CALL, untold, untold, {"kind": "run", "ran": 3})
+        self.assertEqual((run["cost_usd"], run["unpriced"]), (.25, 2))
 
     def test_an_ingest_needs_a_look_when_its_newest_run_failed(self):
         (self.data / UNREAD).unlink()
@@ -142,11 +217,13 @@ class Status(unittest.TestCase):
         log = self.write(CALL, {"kind": "run", "ran": 1})
         mark = log.with_name(runner.CALL)
         self.assertEqual(self.state(), "")
-        mark.write_text('{"batch": [], "part": null}', encoding="utf-8")
+        mark.write_text('{"batch": [], "part": null, "engine": "codex", "model": "gpt-toy"}', encoding="utf-8")
         os.utime(mark, (0, datetime.datetime(2026, 12, 2, 3).timestamp()))
         self.assertEqual(self.state(), "failed")
         ends = [(r["time"], r["end"], r["calls"]) for r in self.ask("/api/progress")["ingest"]["runs"]]
         self.assertEqual(ends, [("2026-12-01T03:00:00", "ended", 1), ("2026-12-02T03:00:00", "killed", 0)])
+        self.assertEqual(self.ask("/api/progress")["ingest"]["runs"][-1]["engines"],
+                         [{"name": "Codex", "model": "gpt-toy", "billed": False}])
         with runner.locked(log.with_name("ingest.lock")):           # then it is of the call that goes
             self.assertEqual(self.state(), "running")
             self.assertNotIn("killed", [r["end"] for r in self.ask("/api/progress")["ingest"]["runs"]])
@@ -163,7 +240,8 @@ class Status(unittest.TestCase):
         root, state = self.data / "second-brain", self.data / "jobs/ingest"
         fixtures.write(root / "raw/sources/gdrive/새 문서 (0b0b0b0b).md", "가" * 100)
         with (contextlib.redirect_stdout(io.StringIO()),
-              mock.patch.object(runner, "execute", side_effect=FileNotFoundError("claude"))):
+              mock.patch.object(engines, "open_session",
+                                lambda *_: Session(mock.Mock(side_effect=FileNotFoundError("claude"))))):
             self.assertEqual(runner.main(["--vault", str(root), "--state", str(state)]), 1)
         self.assertTrue((state / runner.CALL).exists())
         last = self.ask("/api/progress")["ingest"]["runs"][-1]
@@ -257,9 +335,9 @@ class Status(unittest.TestCase):
             answer = self.ask("/api/progress", "dev-brain")
             newest = [answer[part]["runs"][-1] for part in ("ingest", "digest")]
             seen.append([(run["end"], "last" in run) for run in newest])
-            return {"rc": 1, "json": None, "stderr": "", "timeout": False}
+            return Result("error")
         with runner.locked(state / "ingest.lock"):
-            runner.run(root, state, (), 2, runner.OVERSIZE, False, look)
+            runner.run(root, state, (), 2, runner.OVERSIZE, False, Session(look))
         runner.log(digest, {**call, "kind": "digest"})
         with runner.locked(state / "ingest.lock"):
             look()

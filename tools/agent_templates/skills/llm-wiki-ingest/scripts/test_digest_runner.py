@@ -1,4 +1,4 @@
-"""python -s -B test_digest_runner.py -- digest_runner's grouping, plan, completion check and state (no claude call)."""
+"""python -s -B test_digest_runner.py -- digest_runner's grouping, plan, completion check and state (no engine call)."""
 import contextlib
 import io
 import json
@@ -11,6 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import digest_runner as D  # noqa: E402
+from engine_types import Result  # noqa: E402
 
 
 def worklog(project, start, end, title="x", related="[]"):
@@ -19,17 +20,17 @@ def worklog(project, start, end, title="x", related="[]"):
 
 
 class Fake:
-    """Stands in for call(): writes the digest with every worklog the prompt lists, unless told otherwise."""
-    OK = {"rc": 0, "json": {"is_error": False, "result": "ok", "total_cost_usd": 0.3}, "stderr": "", "timeout": False}
+    """Stands in for engines.Session: writes the digest with every worklog the prompt lists, unless told otherwise."""
+    engine, model = "codex", "gpt-toy"
 
     def __init__(self, drop=0, stop=False, index=None, touch=()):
         self.prompts, self.drop, self.stop, self.index, self.touch = [], drop, stop, index, touch
 
-    def __call__(self, vault, text):
+    def __call__(self, vault, text, scope):
+        assert scope is D.SCOPES["digest"]
         self.prompts.append(text)
         if self.stop:
-            return {"rc": 1, "json": {"is_error": True, "result": "usage limit reached"}, "stderr": "",
-                    "timeout": False}
+            return Result("limit", engine=self.engine, model=self.model)
         pages, cur = {}, None
         for ln in text.splitlines():
             if "wiki/digests/" in ln:
@@ -50,7 +51,15 @@ class Fake:
             (vault / rel).write_text("changed\n", encoding="utf-8")
         if self.index is not None:
             (vault / "wiki" / "index.md").write_text(self.index, encoding="utf-8")
-        return self.OK
+        return Result("ok", "ok", self.engine, self.model, 0.3)
+
+
+class Noop(Fake):
+    """A call that goes well and writes nothing."""
+
+    def __call__(self, vault, text, scope):
+        self.prompts.append(text)
+        return Result("ok")
 
 
 class DigestTest(unittest.TestCase):
@@ -202,7 +211,10 @@ class DigestTest(unittest.TestCase):
 
     def test_limit_stops_without_counting(self):
         rep, rc = self.go(Fake(stop=True))
-        self.assertEqual((rc, rep["ran"]), (75, 1))
+        self.assertEqual((rc, rep["ran"], rep["engine"], rep["model"]), (75, 1, "codex", "gpt-toy"))
+        rec = json.loads((self.state / "run.log").read_text("utf-8").splitlines()[0])
+        self.assertEqual([rec[k] for k in ("kind", "engine", "model", "outcome", "reason")],
+                         ["digest", "codex", "gpt-toy", "stop", "limit"])
         self.assertEqual(D.load_state(self.state)["digests"]["alpha|2026-01"]["attempts"], 0)
 
     def test_rewritten_index_is_restored(self):
@@ -256,9 +268,8 @@ class DigestTest(unittest.TestCase):
     def test_a_page_written_just_before_is_not_taken_for_this_call(self):
         self.go(project="alpha", month="2026-03")                                # done, page written now
         self.put("c-2026-03-q-작업기록", worklog("alpha", "2026-03-01", "2026-03-04"))   # same stem, new content
-        noop = mock.Mock(return_value=Fake.OK)
         with mock.patch.object(D.R, "touched_lint", return_value={}):
-            rep, _ = D.run(self.root, self.state, "alpha", "2026-03", 1, False, noop)
+            rep, _ = D.run(self.root, self.state, "alpha", "2026-03", 1, False, Noop())
         self.assertEqual((rep["digests_done"], D.load_state(self.state)["digests"]["alpha|2026-03"]["status"]),
                          (0, "pending"))
 
@@ -266,9 +277,8 @@ class DigestTest(unittest.TestCase):
         rep, _ = self.go(Fake(index="# Index\n"), project="alpha", month="2026-03")   # page complete, index damaged
         e = D.load_state(self.state)["digests"]["alpha|2026-03"]
         self.assertEqual((rep["digests_done"], e["status"], "page_ns" in e), (0, "pending", True))
-        noop = mock.Mock(return_value=Fake.OK)                                  # the retry writes nothing
-        with mock.patch.object(D.R, "touched_lint", return_value={}):
-            rep, _ = D.run(self.root, self.state, "alpha", "2026-03", 1, False, noop)
+        with mock.patch.object(D.R, "touched_lint", return_value={}):          # the retry writes nothing
+            rep, _ = D.run(self.root, self.state, "alpha", "2026-03", 1, False, Noop())
         self.assertEqual((rep["digests_done"], D.load_state(self.state)["digests"]["alpha|2026-03"]["status"]),
                          (1, "done"))
 
@@ -290,21 +300,8 @@ class DigestTest(unittest.TestCase):
         self.assertIn("1. Project C:proj", f.prompts[0])
         self.assertIn("part 1 of", f.prompts[1])
 
-    def test_command_narrows_read_and_keeps_the_runner_flags(self):
-        cmd = D.argv("x")
-        allowed = cmd[cmd.index("--allowedTools") + 1:cmd.index("--permission-mode")]
-        self.assertNotIn("Read(./**)", allowed)
-        denied = cmd[cmd.index("--disallowedTools") + 1:cmd.index("--permission-mode")]
-        self.assertEqual(cmd.count("--disallowedTools"), 1)
-        for a in ("Read(./raw/**)", "Edit(./wiki/schedules/**)", "Write(./wiki/overview.md)"):
-            self.assertIn(a, denied)
-        for a in ("Read(./wiki/**)", "Read(./schema.md)", "Write(./wiki/**)", "Edit(./wiki/**)"):
-            self.assertIn(a, allowed)
-        for flag in ("--safe-mode", "--restricted", "--no-session-persistence", "--append-system-prompt-file"):
-            self.assertIn(flag, cmd)
-
     def test_a_run_commits_the_vault_before_its_calls_and_after_each(self):
-        noop = mock.Mock(return_value=Fake.OK)
+        noop = Noop()
         self.go(dry=True)
         self.commit.assert_not_called()
         self.go(noop, limit=0)
@@ -312,7 +309,7 @@ class DigestTest(unittest.TestCase):
         self.commit.side_effect = RuntimeError("git")
         with self.assertRaises(RuntimeError):
             self.go(noop)
-        noop.assert_not_called()                                                 # no call without a commit
+        self.assertEqual(noop.prompts, [])                                       # no call without a commit
         with mock.patch.object(D, "DIGEST_PAGES", 1):                            # four calls
             self.commit.side_effect = [None, None, RuntimeError("git")]
             f = Fake()
@@ -359,6 +356,13 @@ class DigestTest(unittest.TestCase):
             with D.R.locked(ing / "ingest.lock"), contextlib.redirect_stdout(io.StringIO()), \
                     mock.patch.object(D, "run", side_effect=AssertionError("must not run")):
                 self.assertEqual(D.main(args), 75)
+            with contextlib.redirect_stdout(io.StringIO()) as out:                    # no settings of this vault
+                self.assertEqual(D.main(args + ["--engine", "codex"]), 2)
+            self.assertEqual(json.loads(out.getvalue())["reason"], "not-allowed")
+            last = json.loads((self.state / "run.log").read_text("utf-8").splitlines()[-1])
+            self.assertEqual((last["kind"], last["status"], last["engine"]), ("run", "refused", "codex"))
+            self.commit.assert_not_called()
+            self.assertFalse((self.state / "state.json").exists())
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 D.main(args + ["--month", "2026-13", "--dry-run"])
 
@@ -367,6 +371,7 @@ class DigestTest(unittest.TestCase):
         ing = self.root / "ingest-dev"
         run = mock.Mock(return_value=({}, 0))                                   # no call: only where the state goes
         with mock.patch.object(D, "STATE", self.state), mock.patch.object(D, "INGEST_STATE", ing), \
+                mock.patch.object(D.engines, "open_session", return_value=Fake()), \
                 mock.patch.object(D, "run", run), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(D.main(["--vault", str(self.root), "--state", str(own)]), 0)
             self.assertEqual(run.call_args[0][1], own)

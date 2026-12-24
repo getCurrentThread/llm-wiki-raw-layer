@@ -3,8 +3,20 @@
 import {h} from "../dom.js";
 
 const STATUSES = {done: "완료", oversize: "나눠 처리 중", pending: "대기", failed: "실패"};
-const OUTCOMES = {ok: "성공", error: "실패", stop: "한도나 로그인 때문에 멈춤"};
-const ENDS = {running: "실행 중", error: "오류로 끝남", killed: "중단됨", recovered: "중단됨 (마지막 호출은 되돌림)"};
+const OUTCOMES = {                                      // of a call: engine_types.ENDS
+  ok: "성공", error: "실패", timeout: "시간 초과", limit: "사용 한도에 걸려 멈춤",
+  setup: "프로그램이나 모델을 쓸 수 없어 멈춤", signin: "로그인이 풀려 멈춤", key: "API 키가 거부되어 멈춤",
+  billing: "크레딧이 없거나 결제 한도에 걸려 멈춤", overload: "서비스가 붐비거나 오류가 나 멈춤",
+  network: "서비스에 연결하지 못해 멈춤", cap: "정해 둔 비용 한도에 닿아 멈춤", costly: "비용 한도 안에 끝내지 못함",
+  unsafe: "프로그램이 허용된 도구를 벗어나 멈춤",
+  stop: "한도나 로그인 때문에 멈춤"};                       // before a record said which
+const ENDS = {running: "실행 중", error: "오류로 끝남", killed: "중단됨", recovered: "중단됨 (마지막 호출은 되돌림)",
+              refused: "시작하지 않음"};
+const REFUSALS = {                                      // the codes of engines.Refused, else an end of OUTCOMES
+  settings: "엔진 설정 파일을 읽지 못함", unknown: "모르는 엔진", locked: "아직 고를 수 없는 엔진",
+  "not-allowed": "이 위키에 허용하지 않은 엔진", "not-confirmed": "글을 받을 회사를 확인하지 않은 엔진",
+  "no-key": "API 키 파일이 없거나 잘못됨", "no-price": "가격을 모르는 모델",
+  setup: "프로그램이 설치되어 있지 않음", signin: "요금제 계정으로 로그인되어 있지 않음"};
 const EVERY = 10_000;                                   // ms between two looks at a run that goes
 const RUNS = 14;                                        // the server sends no more (status.RUNS)
 const [SLOT, BAR, HEIGHT, LEFT] = [22, 14, 84, 44];     // of a chart, in px
@@ -46,7 +58,8 @@ function screen({state, failed, ingest, digest}, vault) {
   const held = state === "running", last = ingest.runs.at(-1)?.last ?? digest?.runs.at(-1)?.last;
   return h("div", {class: "progress"},
     h("p", {class: "now"}, h("span", {class: held ? "chip busy" : "chip"}, held ? "실행 중" : "실행 중이 아님"),
-      held && (last ? `마지막 호출 ${clock(last.time)}, ${OUTCOMES[last.outcome]}, ${length(last.seconds)}, ${dollars(last.cost_usd ?? 0)}.`
+      held && (last ? `마지막 호출 ${clock(last.time)}, ${OUTCOMES[last.outcome]}, ${length(last.seconds)}, ${
+        spent(last.cost_usd ?? 0, last.cost_usd == null)}.`
         : "아직 끝난 호출이 없습니다."), held && " 10초마다 다시 읽습니다.",
       failure("소스 정리", ingest, "소스"), digest && failure("월간 요약", digest, "요약"),
       failed.filter(name => name !== vault).map(name =>
@@ -72,29 +85,43 @@ function part(title, unit, origin, {statuses, parts, runs}) {
       count(parts.done)}조각을 끝냈습니다.`),
     !runs.length ? h("p", {class: "found"}, "아직 실행 기록이 없습니다.") : [
       runs.some(run => run.calls) ? h("div", {class: "charts"},
-        chart(runs, "실행별 호출", "calls", run => run.calls, count), chart(runs, "실행별 비용", "cost", run => run.cost_usd, dollars))
+        chart(runs, "실행별 호출", "calls", run => run.calls, count), chart(runs, "실행별 비용", "cost", run => run.cost_usd, spent))
         : h("p", {class: "found"}, `최근 실행 ${runs.length}번에는 호출이 없었습니다.`),
-      table(runs, unit)]);
+      bill(runs), table(runs, unit)]);
 }
 
 // ---------- numbers and times
 
 const count = n => n.toLocaleString();
 const dollars = n => `$${n.toFixed(2)}`;
+/** The cost of calls, `unpriced` of which no engine told the cost of. */
+const spent = (usd, unpriced) => !unpriced ? dollars(usd) : usd ? `${dollars(usd)} 이상` : "비용 모름";
 const clock = time => time.slice(5, 16).replace("T", " ");              // 2026-11-20T03:04:09 -> 11-20 03:04
 const length = seconds => seconds < 60 ? `${seconds}초` : seconds < 3600 ? `${Math.floor(seconds / 60)}분 ${seconds % 60}초`
   : `${Math.floor(seconds / 3600)}시간 ${Math.floor(seconds % 3600 / 60)}분`;
 
 function result(run) {
   const outcomes = Object.entries(run.outcomes).map(([outcome, n]) => `${OUTCOMES[outcome]} ${count(n)}`);
-  const end = ENDS[run.end] && ENDS[run.end] + (run.error && ` (${run.error})`);
+  const why = run.end === "refused" && (REFUSALS[run.error] ?? OUTCOMES[run.error]);
+  const end = ENDS[run.end] && ENDS[run.end] + (why ? `: ${why}` : "") + (run.error && ` (${run.error})`);
   return [end, ...outcomes].filter(Boolean).join(", ") || "호출 없음";
 }
 
+/** What the cost of an engine is that runs on a plan. */
+function bill(runs) {
+  const plans = new Set(runs.flatMap(run => run.calls ? run.engines : []).filter(by => !by.billed).map(by => by.name));
+  return plans.size > 0 && h("p", {class: "found"}, `요금제로 쓰는 엔진(${[...plans].join(", ")})의 비용은 청구된 `
+    + "금액이 아니라, 같은 일을 API로 했을 때의 금액입니다.");
+}
+
+/** A run that was refused used no model. */
+const engine = run => run.engines.map(({name, model}) =>
+  run.end === "refused" ? name : `${name} (${model || "모델 기록 없음"})`).join(", ");
+
 function table(runs, unit) {
-  const columns = {"시각": run => clock(run.time), "결과": result, "호출": run => count(run.calls),
+  const columns = {"시각": run => clock(run.time), "결과": result, "엔진": engine, "호출": run => count(run.calls),
                    [`끝낸 ${unit}`]: run => count(run.done), "끝낸 조각": run => count(run.parts),
-                   "비용": run => dollars(run.cost_usd), "걸린 시간": run => length(run.seconds),
+                   "비용": run => spent(run.cost_usd, run.unpriced), "걸린 시간": run => length(run.seconds),
                    "되돌린 파일": run => count(run.restored)};
   return h("div", {class: "table-scroll"}, h("table", {class: "table runs"},
     h("caption", null, `최근 실행 ${runs.length}번`),
@@ -130,7 +157,7 @@ function chart(runs, title, name, value, show) {
   const most = Math.max(...runs.map(value)), top = round(most), right = LEFT + runs.length * SLOT;
   const columns = runs.map((run, i) => {
     const height = Math.max(value(run) / top * HEIGHT, value(run) && 2), x = LEFT + i * SLOT;
-    return svg("g", {}, svg("title", {}, `${clock(run.time)}: ${show(value(run))}`),
+    return svg("g", {}, svg("title", {}, `${clock(run.time)}: ${show(value(run), run.unpriced)}`),
       svg("rect", {class: "hit", x, y: 8, width: SLOT, height: HEIGHT}),
       height > 0 && svg("path", {class: name, d: column(x + (SLOT - BAR) / 2, 8 + HEIGHT, BAR, height)}));
   });

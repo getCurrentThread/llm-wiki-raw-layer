@@ -30,7 +30,8 @@
 .runs { width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
 .runs caption { padding: 0 0 6px; color: var(--muted); text-align: left; }
 .runs :is(th, td) { white-space: nowrap; }
-.runs :is(th, td):nth-child(n + 3) { text-align: right; }
+.runs :is(th, td):nth-child(n + 4) { text-align: right; }
 .runs td:nth-child(2) { width: 100%; min-width: 200px; white-space: normal; }
+.runs td:nth-child(3) { min-width: 130px; white-space: normal; }
 .runs .idle { color: var(--muted); }
 .runs .bad { background: color-mix(in srgb, var(--lost) 14%, var(--bg)); }

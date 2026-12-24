@@ -1,25 +1,29 @@
 r"""Headless ingest into a wiki vault (second-brain, or dev-brain with --vault): new or changed files under raw/sources/
-go to `claude -p`, one call at a time (calls share index.md, log.md and entity pages), small files of one app batched
-into one call. Then hub_sync.py --force places the new pages in hubs (only in a vault that has `*-허브.md` pages) and
-the structural lint checks the pages the run touched. State, rules and scheduling: SKILL.md.
+go to the engine the owner chose for the vault (engines.py; without a choice `claude -p`), one call at a time (calls
+share index.md, log.md and entity pages), small files of one app batched into one call. Then hub_sync.py --force places
+the new pages in hubs (only in a vault that has `*-허브.md` pages) and the structural lint checks the pages the run
+touched. State, rules and scheduling: SKILL.md.
 
-python -s -B ingest_runner.py [--vault DIR] [--state DIR] [--app NAME ...] [--limit N] [--skip-oversize] [--dry-run]
+python -s -B ingest_runner.py [--vault DIR] [--state DIR] [--app NAME ...] [--limit N] [--skip-oversize]
+                              [--engine NAME] [--model NAME] [--dry-run]
   --vault      the vault (default VAULT, second-brain)
   --state      its state folder (default STATE, jobs\ingest); state.json, run.log and the lock live there. hub_sync
                gets jobs\hub-sync for the default state folder and <state>\hub-sync for any other
   --app        only sources under raw/sources/<NAME>/ (repeatable)
   --limit      at most N calls this run (default 1); a batch is one call, a part of an oversize file is one call
   --skip-oversize  run no oversize part: their progress (parts_done) and status stay as they are
-  --dry-run    print the plan (counts, the first --limit batches, the failed files); call nothing, take no lock
+  --engine     for this run only: an engine that engines.py lets the vault use, in place of the one chosen there
+  --model      for this run only: a model of the engine
+  --dry-run    print the plan (counts, the first --limit batches, the failed files, engine and model); call nothing,
+               take no lock, do not ask whether a CLI is signed in
 
 Oversize files (over OVERSIZE characters): split() cuts the file into 1-based inclusive line ranges, at `## ` day
 headings, and inside a day longer than the cap at line boundaries. A call gets "part i of n of <source>, lines A-B"
 and reads that range itself: no copy of the text is written.
 
-Each call: claude.exe -p in the vault with --safe-mode and --restricted, tools Read Write Edit Glob Grep only (no Bash:
-sources are other people's messages), reads inside the vault only, writes under wiki/ only and not to DENIED, no session
-saved (a saved transcript would come back as a claudecode source), SKILL.md as the appended system prompt. No console
-window: the scheduled task runs it with pythonw.
+Each call, whatever the engine: tools that read, search, write and edit files only (no shell: sources are other people's
+messages), reads inside the vault only, writes under wiki/ only and not to DENIED, SKILL.md as the rules, no transcript
+kept (it would come back as a claudecode source), and no console window: the scheduled task runs it with pythonw.
 
 The way back: a run commits the vault to a history outside it before its calls (also when it has none), after each call
 and after hub_sync (commit_vault). A call that damages a page or drops a line of index.md or log.md gets the old file
@@ -27,11 +31,14 @@ back and counts as failed (restore_pages, restore_logs); what it wrote is kept i
 that was killed with its run is checked the same way at the next one (recover), against the history's last commit:
 <state>\call.json says that a call is under way.
 
-After a run of dev-brain (not --dry-run, not busy, not ended in an error) while jobs\project-vaults\registry.json exists: project_vaults.py
-apply, then mirror (plan D: pages move to the project vaults), once the lock is released; the result goes to run.log.
+After a run of dev-brain (not --dry-run, busy, refused or ended in an error) while jobs\project-vaults\registry.json
+exists: project_vaults.py apply, then mirror (plan D: pages move to the project vaults), once the lock is released; the
+result goes to run.log.
 
-Exit codes: 0 done (failures are recorded in state.json) | 75 another run holds the lock, or the run stopped on a
-limit | 1 error (the reason is in run.log; no call is made after a commit that fails).
+Exit codes: 0 done (failures are recorded in state.json) | 75 another run holds the lock, or the run stopped (a limit,
+the sign-in, the service, the cost cap: `reason` of the last call in run.log) | 2 refused: the engine may not be used
+(engines.py), {"status": "refused", "reason": code} on stdout and in run.log, and nothing else is written | 1 error (the
+reason is in run.log; no call is made after a commit that fails).
 """
 import argparse
 import collections
@@ -50,13 +57,13 @@ import traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "llm-wiki-lint" / "scripts"))
 from lint_structural import lint, page_sources  # noqa: E402
+import engines  # noqa: E402  (this folder is on sys.path: it holds this script)
+from vault_tools import DENIED, SCOPES, write  # noqa: E402
 
 DATA = pathlib.Path.home() / "llm-wiki-data"
 VAULT = DATA / "second-brain"
 STATE = DATA / "jobs" / "ingest"
 HUB_STATE = STATE.parent / "hub-sync"
-CLAUDE = pathlib.Path.home() / ".local" / "bin" / "claude.exe"
-SKILL = pathlib.Path(__file__).resolve().parents[1] / "SKILL.md"
 HUB_SYNC = pathlib.Path(__file__).resolve().parent / "hub_sync.py"
 DEV = VAULT.parent / "dev-brain"
 PROJECT_VAULTS = pathlib.Path(__file__).resolve().parent / "project_vaults.py"
@@ -67,19 +74,14 @@ BATCH_CHARS = 24_000     # sources per call: with schema, purpose, overview and 
 BATCH_FILES = 8          # each source still costs a summary page, index and log edits: keep a call short
 OVERSIZE = 60_000        # a call takes at most this much of one file (60k characters already fill a third of a call)
 MAX_ATTEMPTS = 3
-CALL_TIMEOUT = 1800
 GIT_TIMEOUT = 300
-CALL = "call.json"       # in the state folder from before a call until its commit: the call's batch and part (recover)
-DENIED = ("schedules/**", "synthesis/*-허브.md", "overview.md")   # under wiki/: no call writes these
+CALL = "call.json"       # in the state folder from before a call until its commit: its batch, part and engine (recover)
 LOGS = ("index.md", "log.md")
 KEEP_BODY = 0.8          # a call that leaves less of a page's body has damaged the page
 KEEP_OWN = 0.5           # the same for a page made only from sources the call ingests again: it is written anew
 LOCK_AGE = 3600          # a git lock file older than this (GIT_TIMEOUT is less) was left by a git that was killed
 LOG_CAP = 1024 * 1024
 FM = re.compile(r"^---\r?\n(.*?)\r?\n---", re.S)
-# only read when a call failed: a source about rate limits must not stop a run that went well
-STOP = re.compile(r"usage limit|hit your [\w -]*limit|rate.?limit|\b429\b|overloaded|\b529\b|/login|not logged in|log in again|"
-                  r"authenticat|oauth|credit balance|invalid api key", re.I)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -121,22 +123,6 @@ def load_state(state_dir):
     if not isinstance(s, dict) or not isinstance(s.get("files"), dict):
         raise ValueError(f"{p} is not an ingest state")
     return s
-
-
-def write(p, data):
-    """Write the bytes `data` to p in one step: a kill leaves the old file or the new one, never a part of it. Windows
-    refuses that step while another program has p open (the viewer reads a page): when p is still open after a second,
-    it is written in place."""
-    tmp = p.with_name(p.name + ".tmp")
-    tmp.write_bytes(data)
-    for _ in range(10):
-        try:
-            os.replace(tmp, p)
-            return
-        except PermissionError:
-            time.sleep(0.1)
-    tmp.unlink()
-    p.write_bytes(data)
 
 
 def save_state(state_dir, state):
@@ -234,49 +220,6 @@ def prompt(batch, today, part=None):
              "order, following the appended llm-wiki-ingest rules (section \"Headless batch run\"):"]
     lines += [f"{i}. raw/sources/{rel}" for i, rel in enumerate(batch, 1)]
     return "\n".join(lines)
-
-
-def argv(text):
-    """The claude command line for prompt `text`. --restricted already confines the file tools to the vault; Read is
-    scoped too, so a prompt-injected source cannot make the model read a token or key outside it. Claude Code checks
-    a Write against the Edit(path) rules (https://code.claude.com/docs/en/permissions). A list option ends only at the
-    next option."""
-    return [str(CLAUDE), "-p", text, "--model", "sonnet", "--effort", "medium",
-            "--safe-mode", "--restricted", "--tools", "Read,Write,Edit,Glob,Grep",
-            "--allowedTools", "Read(./**)", "Glob", "Grep", "Write(./wiki/**)", "Edit(./wiki/**)",
-            "--disallowedTools", *(f"{tool}(./wiki/{x})" for x in DENIED for tool in ("Write", "Edit")),
-            "--permission-mode", "dontAsk", "--no-session-persistence",
-            "--append-system-prompt-file", str(SKILL), "--output-format", "json"]
-
-
-def call(vault, batch, today, part=None):
-    """Run one headless claude call: {"rc", "json" (or None), "stderr", "timeout"}."""
-    return execute(argv(prompt(batch, today, part)), vault)
-
-
-def execute(cmd, vault):
-    """Run claude command line `cmd` in the vault (digest_runner.py uses it too)."""
-    try:
-        p = subprocess.run(cmd, cwd=vault, stdin=subprocess.DEVNULL, capture_output=True, timeout=CALL_TIMEOUT,
-                           creationflags=NO_WINDOW)
-    except subprocess.TimeoutExpired:
-        return {"rc": None, "json": None, "stderr": "", "timeout": True}
-    out = p.stdout.decode("utf-8", errors="replace")
-    try:
-        j = json.loads(out)
-    except ValueError:
-        j = None
-    return {"rc": p.returncode, "json": j, "stderr": p.stderr.decode("utf-8", errors="replace")[-2000:],
-            "timeout": False}
-
-
-def outcome(r):
-    """"ok", "stop" (a limit or sign-in: leave the files as they were) or "error" (the batch's files failed)."""
-    j = r["json"]
-    if not r["timeout"] and r["rc"] == 0 and isinstance(j, dict) and not j.get("is_error"):
-        return "ok"
-    text = " ".join([str((j or {}).get("result") or ""), r["stderr"]]) if not r["timeout"] else ""
-    return "stop" if STOP.search(text) else "error"
 
 
 # ---------- what a call may not do to the wiki ----------
@@ -414,7 +357,7 @@ def recover(vault, state_dir):
     pages_back = restore_pages(vault, {p: b for p, b in old.items() if is_guarded(vault, p)}, reject_dir,
                                () if killed["part"] else killed["batch"])
     log(state_dir, {"time": datetime.datetime.now().isoformat(timespec="seconds"), "kind": "recover", "restored": logs,
-                    "restored_pages": len(pages_back)})
+                    "restored_pages": len(pages_back), **{k: killed[k] for k in ("engine", "model") if k in killed}})
     mark.unlink()
     return len(logs) + len(pages_back)
 
@@ -436,11 +379,12 @@ def named(vault, before=None):
     return out
 
 
-def run_batch(vault, state, batch, today, reject_dir, runner=call, part=None):
-    """One call for `batch`; updates state. Returns the run.log record. `part` is the 0-based index of the part when
-    the call is one part of the oversize file batch[0]. A call that damaged a page, index.md or log.md gets the old
-    file back (the new text goes to a folder of its own under reject_dir). The sources a damaged page names are not
-    done; none of the batch is when index.md or log.md lost a line, or a damaged page names none of them."""
+def run_batch(vault, state, batch, today, reject_dir, session, part=None):
+    """One call of `session` (engines.Session) for `batch`; updates state. Returns the run.log record. `part` is the
+    0-based index of the part when the call is one part of the oversize file batch[0]. A call that damaged a page,
+    index.md or log.md gets the old file back (the new text goes to a folder of its own under reject_dir). The sources
+    a damaged page names are not done; none of the batch is when index.md or log.md lost a line, or a damaged page names
+    none of them."""
     info = None
     if part is not None:
         e = state["files"][batch[0]]
@@ -450,8 +394,8 @@ def run_batch(vault, state, batch, today, reject_dir, runner=call, part=None):
     # Even a page written or restored a moment ago is no work of this call.
     before = {p.stat().st_mtime_ns for p in (vault / "wiki" / "sources").glob("*.md")}
     start = time.time()
-    r = runner(vault, batch, today, info)
-    result = outcome(r)
+    r = session(vault, prompt(batch, today, info), SCOPES["ingest"])
+    result = r.outcome
     reject_dir /= time.strftime("%Y%m%d-%H%M%S")
     logs = restore_logs(vault, guarded, reject_dir)
     pages_back = restore_pages(vault, kept, reject_dir, () if part else batch)   # a later part adds, it does not rewrite
@@ -477,14 +421,18 @@ def run_batch(vault, state, batch, today, reject_dir, runner=call, part=None):
             e[k] = e.get(k, 0) + 1
             e.update(status="failed" if e[k] >= MAX_ATTEMPTS else "oversize" if info else "pending", at=now)
             failed.append(rel)
-    j = r["json"] if isinstance(r["json"], dict) else {}
     extra = {"part": f"{info['i']}/{info['n']}", "file_done": int(state["files"][batch[0]]["status"] == "done")} \
         if info else {}
     return {**extra, "time": now, "kind": "part" if info else "batch", "outcome": result, "files": len(batch),
             "done": len(done), "not_done": [rel for rel in batch if rel not in done], "restored": logs,
-            "restored_pages": len(pages_back), "rc": r["rc"], "timeout": r["timeout"], "cost_usd": j.get("total_cost_usd"),
-            "turns": j.get("num_turns"), "seconds": round(time.time() - start),
-            "denials": len(j.get("permission_denials") or []), "result": str(j.get("result") or r["stderr"])[:1500]}
+            "restored_pages": len(pages_back), **spent(r), "seconds": round(time.time() - start)}
+
+
+def spent(r):
+    """What a call's record holds of its Result; digest_runner.py uses it too. `reason`: the end, when it is not ok."""
+    return {"engine": r.engine, "model": r.model, "reason": "" if r.end == "ok" else r.end, "rc": r.rc,
+            "timeout": r.end == "timeout", "cost_usd": r.cost_usd, "turns": r.turns, "denials": r.denials,
+            "result": r.text[:1500]}
 
 
 # ---------- after the batches ----------
@@ -580,7 +528,7 @@ def jobs(state, batches, oversize):
                 break
 
 
-def run(vault, state_dir, apps, limit, max_chars, dry, runner=call, skip_oversize=False):
+def run(vault, state_dir, apps, limit, max_chars, dry, session, skip_oversize=False):
     if not dry:
         recover(vault, state_dir)    # before the counts, and before the commit, which would keep a killed call's damage
     state = load_state(state_dir)
@@ -588,7 +536,9 @@ def run(vault, state_dir, apps, limit, max_chars, dry, runner=call, skip_oversiz
     batches = plan(cands)
     oversize = [] if skip_oversize else [o["path"] for o in held_["oversize"]]   # in parts, path order
     parts = [e for r, e in state["files"].items() if "ranges" in e and (not apps or r.split("/")[0] in apps)]
-    summary = {"pending_files": len(cands), "pending_by_app": dict(collections.Counter(r.split("/")[0] for r, _ in cands)),
+    by = {"engine": session.engine, "model": session.model}
+    summary = {**by, "pending_files": len(cands),
+               "pending_by_app": dict(collections.Counter(r.split("/")[0] for r, _ in cands)),
                "batches": len(batches), "done": len(held_["done"]),
                "done_without_page": done_without_page(vault, held_["done"]), "failed": held_["failed"],
                "oversize": {"files": len(parts), "parts": sum(e["parts_total"] for e in parts),
@@ -602,8 +552,8 @@ def run(vault, state_dir, apps, limit, max_chars, dry, runner=call, skip_oversiz
     save_state(state_dir, state)  # new, changed and oversize files recorded before any call
     start, today, rc, records = time.time() - 1, datetime.date.today().isoformat(), 0, []
     for batch, part in itertools.islice(jobs(state, batches, oversize), limit):
-        write(state_dir / CALL, json.dumps({"batch": batch, "part": part}).encode("utf-8"))
-        rec = run_batch(vault, state, batch, today, state_dir / "rejected", runner, part)
+        write(state_dir / CALL, json.dumps({"batch": batch, "part": part, **by}).encode("utf-8"))
+        rec = run_batch(vault, state, batch, today, state_dir / "rejected", session, part)
         save_state(state_dir, state)
         log(state_dir, rec)
         records.append(rec)
@@ -628,6 +578,15 @@ def run(vault, state_dir, apps, limit, max_chars, dry, runner=call, skip_oversiz
     return report, rc
 
 
+def refused(state_dir, no, dry):
+    """(report, exit code) of a run that may not begin (engines.Refused), in run.log too: a scheduled run has no
+    console. digest_runner.py uses it too."""
+    rep = {"status": "refused", "reason": no.code, "engine": no.engine, "text": no.text}
+    if not dry:
+        log(state_dir, {"time": datetime.datetime.now().isoformat(timespec="seconds"), "kind": "run", **rep, "ran": 0})
+    return rep, 2
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--vault", type=pathlib.Path, default=VAULT)
@@ -635,24 +594,32 @@ def main(argv=None):
     ap.add_argument("--app", action="append", default=[])
     ap.add_argument("--limit", type=int, default=1)
     ap.add_argument("--skip-oversize", action="store_true")
+    ap.add_argument("--engine")
+    ap.add_argument("--model")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     if sys.stdout and hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     a.state.mkdir(parents=True, exist_ok=True)
+    by = {}
     try:
         # a dry run writes nothing, so it also runs beside a live run (to look at the progress)
         with (contextlib.nullcontext(True) if a.dry_run else locked(a.state / "ingest.lock")) as got:
             if not got:
                 rep, rc = {"status": "busy", "reason": "another ingest run holds the lock"}, 75
             else:
-                rep, rc = run(a.vault, a.state, set(a.app), max(a.limit, 0), OVERSIZE, a.dry_run,
-                              skip_oversize=a.skip_oversize)
+                opened = engines.choose if a.dry_run else engines.open_session
+                session = opened(a.vault, a.engine, a.model)
+                by = {"engine": session.engine, "model": session.model}
+                rep, rc = run(a.vault, a.state, set(a.app), max(a.limit, 0), OVERSIZE, a.dry_run, session,
+                              a.skip_oversize)
+    except engines.Refused as no:
+        rep, rc = refused(a.state, no, a.dry_run)
     except Exception:  # pythonw has no console: keep the traceback in run.log
-        rep, rc = {"status": "error", "traceback": traceback.format_exc()}, 1
+        rep, rc = {"status": "error", **by, "traceback": traceback.format_exc()}, 1
         log(a.state, dict(rep, time=datetime.datetime.now().isoformat(timespec="seconds"), kind="run"))
     # plan D: after the lock is released (project_vaults.py takes the same lock), as hub_sync after a run
-    if not a.dry_run and rc != 1 and rep.get("status") != "busy" and a.vault.resolve() == DEV.resolve() \
+    if not a.dry_run and rc not in (1, 2) and rep.get("status") != "busy" and a.vault.resolve() == DEV.resolve() \
             and REGISTRY.exists():
         rep["project_vaults"] = project_vaults()
         log(a.state, {"time": datetime.datetime.now().isoformat(timespec="seconds"), "kind": "project_vaults",

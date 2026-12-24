@@ -1,14 +1,17 @@
-r"""Monthly digests in the dev-brain vault: one page per project and month, written by headless `claude -p` calls from
-that month's worklogs (wiki/worklogs/), never from the raw sources, so a call stays small. Rules, state and the
-digest run itself: SKILL.md.
+r"""Monthly digests in the dev-brain vault: one page per project and month, written by headless calls of the engine the
+owner chose for dev-brain (engines.py; without a choice `claude -p`) from that month's worklogs (wiki/worklogs/), never
+from the raw sources, so a call stays small. Rules, state and the digest run itself: SKILL.md.
 
-python -s -B digest_runner.py --vault DIR [--state DIR] [--project P] [--month YYYY-MM] [--limit N] [--dry-run]
+python -s -B digest_runner.py --vault DIR [--state DIR] [--project P] [--month YYYY-MM] [--limit N]
+                              [--engine NAME] [--model NAME] [--dry-run]
   --vault    the vault (dev-brain, or a project vault <folder>\.dev-brain)
   --state    its state folder (default jobs\digest; a project vault uses jobs\digest\<registry id>)
   --project  only this project (the worklogs' frontmatter `project`)
   --month    only this month
   --limit    at most N calls this run (default 1)
-  --dry-run  print counts only (project-months, remaining, expected calls); call nothing, take no lock
+  --engine   for this run only: an engine that engines.py lets the vault use, in place of the one chosen there
+  --model    for this run only: a model of the engine
+  --dry-run  print counts (project-months, remaining, expected calls), engine and model; call nothing, take no lock
 
 A project-month is the worklogs of one `project` whose period_start..period_end overlaps the month (a worklog with no
 project or no valid period is counted as skipped). Its digest is wiki/digests/<project>-<YYYY-MM>-월간-작업요약.md
@@ -21,12 +24,12 @@ status (done, pending, failed), attempts, at, and for parts: parts, parts_done}}
 part 1. A run holds the dev ingest's lock (jobs\ingest-dev\ingest.lock). A call may write only its digest pages, its
 projects' entity pages, index.md and log.md: any other wiki file it changes is put back, with what the call wrote kept
 in <--state>\rejected\<time>\, and a file it creates is moved there (the outcome is "error"; its digests still count
-when complete). The call takes the ingest runner's flags with Read narrowed to wiki/, schema.md and purpose.md, and
-Read(./raw/**) denied. The vault is committed to its history before the calls and after each (ingest_runner.py,
-commit_vault); before that, a dev ingest call that was killed is undone (recover). A killed digest call is not.
+when complete). The call reads wiki/, schema.md and purpose.md only, not raw/. The vault is committed to its history
+before the calls and after each (ingest_runner.py, commit_vault); before that, a dev ingest call that was killed is
+undone (recover). A killed digest call is not.
 
-Exit codes: 0 done | 75 another run holds the lock, or the run stopped on a limit | 1 error (the reason is in run.log;
-no call is made after a commit that fails).
+Exit codes: 0 done | 75 another run holds the lock, or the run stopped | 2 refused, the engine may not be used | 1 error
+(the reason of each is in run.log, as ingest_runner.py says; no call is made after a commit that fails).
 """
 import argparse
 import collections
@@ -41,7 +44,9 @@ import time
 import traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import engines  # noqa: E402
 import ingest_runner as R  # noqa: E402
+from vault_tools import SCOPES  # noqa: E402
 
 STATE = R.STATE.parent / "digest"
 INGEST_STATE = R.STATE.parent / "ingest-dev"   # dev-brain's ingest state: which sessions are only partly ingested
@@ -200,21 +205,6 @@ def prompt(items, today, part, partial_):
     return "\n".join(lines)
 
 
-def argv(text):
-    """The runner's command line with Read narrowed to the wiki and the vault's two rule files, and raw/ denied: reads
-    inside the working folder need no allow rule, so only a deny rule keeps Read (and, best-effort, Grep and Glob)
-    out of raw/sources (https://code.claude.com/docs/en/permissions)."""
-    cmd = R.argv(text)
-    i = cmd.index("Read(./**)")
-    cmd = cmd[:i] + ["Read(./wiki/**)", "Read(./schema.md)", "Read(./purpose.md)"] + cmd[i + 1:]
-    j = cmd.index("--disallowedTools") + 1   # into the runner's list
-    return cmd[:j] + ["Read(./raw/**)"] + cmd[j:]
-
-
-def call(vault, text):
-    return R.execute(argv(text), vault)
-
-
 def due(vault, state, project=None, month=None):
     """(project-months [(project, month, stems, bundle, page name)] still to write, by project then month; counts).
     Takes the failed digests out of `state` whose project-month has no worklog any more: nobody could end that."""
@@ -298,16 +288,17 @@ def undo(vault, items, kept, reject_dir):
     return sum(v is None for v in kept.values()) + len(new)
 
 
-def one(vault, state, items, part, today, runner, partial_, reject_dir):
-    """One call: a pack of project-months, or one part of one; updates state. Returns the run.log record."""
+def one(vault, state, items, part, today, session, partial_, reject_dir):
+    """One call of `session` (engines.Session): a pack of project-months, or one part of one; updates state. Returns the
+    run.log record."""
     es = [entry(state, pr, mo, sha) for pr, mo, _, sha, _ in items]
     guarded = R.guard_logs(vault)
     kept = guard(vault, items)
     pages = {it[4]: vault / "wiki" / "digests" / it[4] for it in items}
     before = {n: (p.stat().st_mtime_ns if p.exists() else None) for n, p in pages.items()}
     start = time.time() - 1
-    r = runner(vault, prompt(items, today, part, partial_))
-    result = R.outcome(r)
+    r = session(vault, prompt(items, today, part, partial_), SCOPES["digest"])
+    result = r.outcome
     reject_dir /= time.strftime("%Y%m%d-%H%M%S")
     damaged = R.restore_logs(vault, guarded, reject_dir)   # a dropped line: the old file is back, the call failed
     outside = undo(vault, items, kept, reject_dir)
@@ -337,17 +328,13 @@ def one(vault, state, items, part, today, runner, partial_, reject_dir):
         elif result != "stop":
             e["attempts"] += 1
             e.update(status="failed" if e["attempts"] >= R.MAX_ATTEMPTS else "pending", at=now)
-    j = r["json"] if isinstance(r["json"], dict) else {}
     return {"time": now, "kind": "digest", "keys": [f"{pr}|{mo}" for pr, mo, *_ in items],
             "part": f"{part['i']}/{part['n']}" if part else None, "part_done": ok_parts,
             "worklogs": len(part["stems"]) if part else sum(len(i[2]) for i in items), "outcome": result, "done": done,
-            "restored": damaged, "outside_writes_undone": outside, "rc": r["rc"],
-            "timeout": r["timeout"],
-            "cost_usd": j.get("total_cost_usd"), "turns": j.get("num_turns"), "seconds": round(time.time() - start),
-            "denials": len(j.get("permission_denials") or []), "result": str(j.get("result") or r["stderr"])[:1500]}
+            "restored": damaged, "outside_writes_undone": outside, **R.spent(r), "seconds": round(time.time() - start)}
 
 
-def run(vault, state_dir, project, month, limit, dry, runner=call, ingest_state=None):
+def run(vault, state_dir, project, month, limit, dry, session, ingest_state=None):
     if ingest_state and not dry:
         R.recover(vault, ingest_state)    # before the plan, which hashes the worklogs, and before the commit
     state = load_state(state_dir)
@@ -357,8 +344,9 @@ def run(vault, state_dir, project, month, limit, dry, runner=call, ingest_state=
     chars = {s: len((vault / "wiki" / "worklogs" / f"{s}.md").read_text(encoding="utf-8", errors="replace"))
              for t in todo for s in t[2]}
     calls = plan(vault, todo, chars, state)
-    summary = {"project_months": n["project_months"], "remaining": len(todo), "done": n["done"],
-               "failed": n["failed"], "skipped_worklogs": n["skipped_worklogs"], "calls_expected": len(calls),
+    summary = {"engine": session.engine, "model": session.model, "project_months": n["project_months"],
+               "remaining": len(todo), "done": n["done"], "failed": n["failed"],
+               "skipped_worklogs": n["skipped_worklogs"], "calls_expected": len(calls),
                "parts_expected": sum(1 for _, p in calls if p), "worklogs_in_remaining": sum(len(t[2]) for t in todo)}
     if dry:
         return dict(summary, dry_run=True, would_run=min(limit, len(calls))), 0
@@ -371,7 +359,7 @@ def run(vault, state_dir, project, month, limit, dry, runner=call, ingest_state=
         key = f"{items[0][0]}|{items[0][1]}"
         if part and key in blocked:   # an earlier part failed in this run: the later ones wait for the next run
             continue
-        rec = one(vault, state, items, part, today, runner, partial_, state_dir / "rejected")
+        rec = one(vault, state, items, part, today, session, partial_, state_dir / "rejected")
         R.save_state(state_dir, state)
         R.log(state_dir, rec)
         records.append(rec)
@@ -397,6 +385,8 @@ def main(argv_=None):
     ap.add_argument("--project")
     ap.add_argument("--month")
     ap.add_argument("--limit", type=int, default=1)
+    ap.add_argument("--engine")
+    ap.add_argument("--model")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv_)
     if a.month and not MONTH.fullmatch(a.month):
@@ -406,6 +396,7 @@ def main(argv_=None):
     if sys.stdout and hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     a.state.mkdir(parents=True, exist_ok=True)
+    by = {}
     try:
         # the dev ingest's lock: a digest run and an ingest run of dev-brain both edit entity pages, index.md, log.md
         INGEST_STATE.mkdir(parents=True, exist_ok=True)
@@ -413,10 +404,14 @@ def main(argv_=None):
             if not got:
                 rep, rc = {"status": "busy", "reason": "a digest or dev ingest run holds the lock"}, 75
             else:
-                rep, rc = run(a.vault, a.state, a.project, a.month, max(a.limit, 0), a.dry_run,
-                              ingest_state=INGEST_STATE)
+                opened = engines.choose if a.dry_run else engines.open_session
+                session = opened(a.vault, a.engine, a.model)
+                by = {"engine": session.engine, "model": session.model}
+                rep, rc = run(a.vault, a.state, a.project, a.month, max(a.limit, 0), a.dry_run, session, INGEST_STATE)
+    except engines.Refused as no:
+        rep, rc = R.refused(a.state, no, a.dry_run)
     except Exception:  # pythonw has no console: keep the traceback in run.log
-        rep, rc = {"status": "error", "traceback": traceback.format_exc()}, 1
+        rep, rc = {"status": "error", **by, "traceback": traceback.format_exc()}, 1
         R.log(a.state, dict(rep, time=datetime.datetime.now().isoformat(timespec="seconds"), kind="run"))
     if sys.stdout:
         print(json.dumps(rep, ensure_ascii=False, indent=1))

@@ -338,7 +338,7 @@ class ProjectVaultsTest(unittest.TestCase):
             self.assertEqual(hashlib.sha256(pathlib.Path(m["to"]).read_bytes()).hexdigest(), m["sha256"])
 
         def remaining(root, state):
-            return P.D.run(root, state, None, None, 9, True)[0]["remaining"]
+            return P.D.run(root, state, None, None, 9, True, P.D.engines.Session("", ""))[0]["remaining"]
         self.assertEqual(remaining(self.repoA / ".dev-brain", P.DIGEST / P.pid(self.repoA)), 0)
         # beta's digest moved with all its worklogs; alpha 2026-01 in repoB and central is written again (counted 2)
         self.assertEqual(remaining(self.repoB / ".dev-brain", P.DIGEST / P.pid(self.repoB)), 1)

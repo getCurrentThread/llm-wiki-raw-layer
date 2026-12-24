@@ -3,8 +3,8 @@
 state.json and the last runs of run.log, both written by ingest_runner.py and, for the monthly digests,
 digest_runner.py. Nothing here writes.
 
-A progress answer holds counts, times and outcomes only. A source path, a digest's key, a call's result and an error's
-message name rooms and people, so none of them is in it."""
+A progress answer holds counts, times, outcomes and the names of engines and models only. A source path, a digest's key,
+a call's result and the message of an error or a refusal name rooms and people, so none of them is in it."""
 import collections
 import contextlib
 import datetime
@@ -12,6 +12,7 @@ import functools
 import json
 import re
 
+import engines
 import ingest_runner as runner
 import lint_structural
 
@@ -100,10 +101,10 @@ def _all_runs(folder, held, goes):
     runs = _kept(_runs, folder / "run.log", goes) or []
     with contextlib.suppress(FileNotFoundError):
         if not held:
-            began = datetime.datetime.fromtimestamp((folder / runner.CALL).stat().st_mtime)
-            began = began.isoformat(timespec="seconds")
+            mark = folder / runner.CALL
+            began = datetime.datetime.fromtimestamp(mark.stat().st_mtime).isoformat(timespec="seconds")
             if not runs or runs[-1]["end"] != "killed" and runs[-1]["time"] < began:
-                return [*runs, _run("killed", [], {"time": began})][-RUNS:]
+                return [*runs, _run("killed", [], {**json.loads(mark.read_bytes()), "time": began})][-RUNS:]
     return runs
 
 
@@ -148,11 +149,11 @@ def _runs(path, mtime_ns, size, goes):
             if ran < len(calls):
                 runs.append(_run("killed", calls[:len(calls) - ran]))
             if ran <= len(calls):               # else its first calls rolled out of the log, and its cost with them
-                runs.append(_run("error" if rec.get("status") == "error" else "ended", calls[len(calls) - ran:], rec))
+                runs.append(_run(rec.get("status", "ended"), calls[len(calls) - ran:], rec))
             calls = []
     if calls and goes:
-        runs.append({**_run("running", calls),
-                     "last": {k: calls[-1][k] for k in ("time", "outcome", "seconds", "cost_usd")}})
+        last = {k: calls[-1][k] for k in ("time", "seconds", "cost_usd")}
+        runs.append({**_run("running", calls), "last": {**last, "outcome": _outcome(calls[-1])}})
     elif calls:
         runs.append(_run("killed", calls))
     return runs[-RUNS:]
@@ -167,22 +168,39 @@ def _records(path):
             yield json.loads(line)
 
 
+def _outcome(call):
+    """How a call ended (engine_types.ENDS), or its outcome alone: the record is from before it said why, or the engine
+    did well and what it wrote was put back."""
+    return call.get("reason") or call["outcome"]
+
+
+def _engines(records):
+    """The engines and models that did the work. A record that names none is from before there was a choice."""
+    found = dict.fromkeys((r.get("engine", engines.DEFAULT), r.get("model", "")) for r in records)
+    rows = {name: engines.ENGINES.get(name) for name, _ in found}
+    return [{"name": rows[name].label if rows[name] else name, "model": model,
+             "billed": bool(rows[name] and rows[name].billed)} for name, model in found if name]
+
+
 def _run(end, calls, last=None):
     """One run for the screen; `last` is the record that ended it. `time` is that of its last call, or of `last` when
     there was none or it is an error; `done` counts finished sources (or digests), `restored` the files put back after a
-    damaging call.
+    damaging call; `error` is the type of an exception, or the code of a refusal (engines.Refused); `unpriced` counts
+    the calls whose cost no engine told, so `cost_usd` leaves them out.
     `failed`: it was cut short, or made calls and none finished anything, as with a sign-in that expired. Calls that
     failed among others are no failed run: their files are tried again."""
     records = [*calls, last] if last else calls
     raised = RAISED.findall((last or {}).get("traceback", ""))
     idle = bool(calls) and not any(c["done"] or c.get("part_done") for c in calls)
     return {"time": (records if end == "error" else calls or records)[-1]["time"], "end": end,
-            "error": raised[-1] if raised else "",
+            "error": raised[-1] if raised else last["reason"] if end == "refused" else "",
+            "engines": _engines(calls or records),
             "failed": end != "running" and (end != "ended" or idle),
-            "calls": len(calls), "outcomes": collections.Counter(c["outcome"] for c in calls),
+            "calls": len(calls), "outcomes": collections.Counter(map(_outcome, calls)),
             "done": sum(c.get("file_done", c["done"]) for c in calls),      # a part ends its file or not
             "parts": sum(c.get("part_done", c["done"] if c["kind"] == "part" else 0) for c in calls),
-            "cost_usd": round(sum(c["cost_usd"] or 0 for c in calls), 4), "seconds": sum(c["seconds"] for c in calls),
+            "cost_usd": round(sum(c["cost_usd"] or 0 for c in calls), 4),
+            "unpriced": sum(c["cost_usd"] is None for c in calls), "seconds": sum(c["seconds"] for c in calls),
             "restored": sum(len(r.get("restored", ())) + r.get("restored_pages", 0) + r.get("outside_writes_undone", 0)
                             for r in records)}
 

@@ -40,14 +40,14 @@ log. One source can touch 10–15 pages.
 ## The runner (`scripts/ingest_runner.py`)
 
 ```
-python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [--state DIR] [--app NAME ...] [--limit N] [--skip-oversize] [--dry-run]
+python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [--state DIR] [--app NAME ...] [--limit N] [--skip-oversize] [--engine NAME] [--model NAME] [--dry-run]
 ```
 
 - `--vault`/`--state`: default second-brain and `jobs\ingest`. For dev-brain pass both:
   `--vault {{DATA}}\dev-brain --state {{DATA}}\jobs\ingest-dev`.
 - `--skip-oversize`: run no oversize part; their progress and status stay as they are.
 - It finds the files under `raw/sources/` (`.md`, `.txt`) that are new or changed since they were done (SHA-256),
-  and sends them to `claude -p` one call at a time: consecutive files of one app, up to 8 files and 24,000
+  and sends them to the vault's engine one call at a time: consecutive files of one app, up to 8 files and 24,000
   characters per call; the apps take turns. `--limit` caps the calls of a run (default 1; a part of an oversize file
   is one call).
 - A file over 60,000 characters is `oversize`: it is ingested in parts, after all the normal files (section
@@ -57,17 +57,18 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [
   once its lock is released and while `jobs\project-vaults\registry.json` exists, it runs `project_vaults.py apply`
   and `mirror`.
 - A source is `done` when a page under `wiki/sources/` written by its call names it in `sources`. Otherwise it
-  stays `pending`, and after 3 calls it is `failed`. A usage or rate limit, an overload or a sign-in failure stops
-  the run and leaves the files as they were (exit 75). To retry a failed file, delete its entry from `state.json`.
+  stays `pending`, and after 3 calls it is `failed`. What is not the source's fault (a limit, the sign-in, the
+  service, the cost cap) stops the run and leaves the files as they were (exit 75). To retry a failed file, delete
+  its entry from `state.json`.
 - `--dry-run` prints the plan (counts by app, the next batches, the failed files, counts for the oversize files,
   `done_without_page`: sources marked done that no page under `wiki/sources/` names, also in a run's `run.log` line)
   and calls nothing. It takes no lock, so it also works while a run goes. Its output and `run.log` hold source
   paths, which name people and rooms: report counts, not paths.
 - State, per vault: `{{DATA}}\jobs\ingest\` (second-brain), `jobs\ingest-dev\` (dev-brain) —
   `state.json` (per source: sha256, status, attempts, at), `run.log` (a JSON line per call and per run: outcome,
-  files done, cost, `restored_pages`, hub placements, lint counts), `rejected\<time>\` (what a call wrote over a page
-  that was put back), `call.json` (there while a call is under way) and `ingest.lock` (held while a run goes; hub-sync
-  waits for the second-brain one).
+  `reason` when it is not ok, engine, model, files done, cost, `restored_pages`, hub placements, lint counts),
+  `rejected\<time>\` (what a call wrote over a page that was put back), `call.json` (there while a call is under way)
+  and `ingest.lock` (held while a run goes; hub-sync waits for the second-brain one).
 - Way back: a run commits `wiki/`, `schema.md` and `purpose.md` before its calls (also when it has none), after each
   call and after hub-sync to a local git history outside the vault, `{{DATA}}\jobs\vault-history\<vault name>.git`. When
   a commit fails it makes no further call and exits 1 (reason in `run.log`).
@@ -85,10 +86,12 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [
   - `\llm-wiki\wiki-ingest`: second-brain, daily 03:00, `--limit 150`. 150 calls (about $50 of usage) leave room in
     the 5-hour usage window for the 06:57 morning brief.
   - `\llm-wiki\wiki-ingest-dev` (optional): dev-brain, daily 02:00, `--skip-oversize --limit 50`.
-- Each call is `claude.exe -p` with the vault as its working folder, `--safe-mode` (no hooks, plugins, CLAUDE.md or
-  skills), `--restricted` (file tools confined to the vault), only Read, Write, Edit, Glob and Grep, `Read(./**)`,
-  writes under `wiki/` only and refused for `wiki/schedules/`, the hub pages and `wiki/overview.md`,
-  `--no-session-persistence`, and this file as the appended system prompt.
+- Engine: Claude Code (`claude -p`) unless the owner chose another for the vault with `scripts/engines.py` (its
+  `--help`; without arguments it lists the engines and what each vault may use). A run whose engine may not be used
+  exits 2 with the reason and never takes another. Only the owner runs `engines.py allow`: it lets a company have the
+  vault's sources and asks for the company's name, so never type or pass the name for them.
+- Each call, by any engine: this file as its rules; it reads inside the vault only, writes under `wiki/` only and not
+  `wiki/schedules/`, the hub pages or `wiki/overview.md`, has no shell, and keeps no transcript.
 
 ## Ingest rules (every source, by the runner or by hand)
 
@@ -189,7 +192,7 @@ In a part call (the prompt says "part i of n of raw/sources/…, lines A-B"):
 ## Digests (dev-brain, `scripts/digest_runner.py`)
 
 ```
-python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\digest_runner.py --vault {{DATA}}\dev-brain [--state DIR] [--project P] [--month YYYY-MM] [--limit N] [--dry-run]
+python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\digest_runner.py --vault {{DATA}}\dev-brain [--state DIR] [--project P] [--month YYYY-MM] [--limit N] [--engine NAME] [--model NAME] [--dry-run]
 ```
 
 - A project vault: `--vault <repo>\.dev-brain --state {{DATA}}\jobs\digest\<id>` (the id is in
@@ -203,8 +206,7 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\digest_runner.py --vault {{DATA}
   `failed`. A worklog whose session is still being ingested in parts is marked `(partial: …)` in the prompt.
 - State `--state`, default `{{DATA}}\jobs\digest\` (`state.json`, `run.log`, `rejected\`). `--dry-run` prints
   counts only (project-months, remaining, expected calls).
-- Each call takes the runner's flags, with `Read` narrowed to `wiki/`, `schema.md` and `purpose.md`, and
-  `Read(./raw/**)` denied (reads inside the vault need no allow rule; the deny also covers Grep and Glob, best-effort).
+- Each call goes to dev-brain's engine and reads `wiki/`, `schema.md` and `purpose.md` only, not `raw/`.
 - A run holds the dev ingest's lock (`jobs\ingest-dev\ingest.lock`): a digest run and a dev-brain ingest run never
   write at once. A call may write only its digest pages, its projects' entity pages (the one named after the
   project, or a non-stub entity its worklogs list in `related:`), `index.md` and `log.md`; any

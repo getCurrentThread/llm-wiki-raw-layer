@@ -1,12 +1,14 @@
 """python -s -B test_ingest_runner.py -- the runner's plan, the split of oversize files, its checks after a call, the
-vault's history and its lock (no claude call)."""
+vault's history, its lock, and a run whose engine may not be used (no call of an engine)."""
 import contextlib
+import dataclasses
 import hashlib
 import io
 import json
 import os
 import pathlib
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,10 +17,36 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import ingest_runner as R  # noqa: E402
+from engine_types import ENDS, Result  # noqa: E402
 
 
 def page(rel):
     return f'---\ntype: source\ntitle: "x"\nsources: {json.dumps([rel], ensure_ascii=False)}\n---\nbody\n'
+
+
+class Session:
+    """Stands in for engines.Session. `fake(vault, batch, today, part)` gets what the prompt asks for."""
+    engine, model = "codex", "gpt-toy"
+
+    def __init__(self, fake):
+        self.fake = fake
+
+    def __call__(self, vault, text, scope):
+        assert scope is R.SCOPES["ingest"]
+        batch, part = re.findall(r"^\d+\. raw/sources/(.+)$", text, re.M), None
+        if m := re.search(r"Ingest part (\d+) of (\d+) of raw/sources/(.+), lines (\d+)-(\d+) ", text):
+            page = re.search(r"summary page is wiki/sources/(.+)\.$", text)
+            batch, part = [m[3]], {k: int(m[i]) for k, i in (("i", 1), ("n", 2), ("a", 4), ("b", 5))}
+            part["page"] = page and page[1]
+        return self.fake(vault, batch, re.search(r"today (\S+)\. ", text)[1], part)
+
+
+BY = {"engine": Session.engine, "model": Session.model}
+
+
+def opened(fake):
+    """R.main opens a session of `fake`: no settings are read and no CLI is asked."""
+    return mock.patch.object(R.engines, "open_session", lambda *_: Session(fake))
 
 
 class Killed(BaseException):
@@ -142,8 +170,7 @@ class SplitTest(unittest.TestCase):
 
 
 class Fake:
-    """Stands in for call(): writes the summary page the way a good call would, unless told otherwise."""
-    OK = {"rc": 0, "json": {"is_error": False, "result": "ok"}, "stderr": "", "timeout": False}
+    """The engine: writes the summary page the way a good call would, unless told otherwise."""
 
     def __init__(self, fail=(), stop=(), rename=()):
         self.calls, self.parts, self.fail, self.stop, self.rename = [], [], set(fail), set(stop), set(rename)
@@ -154,15 +181,14 @@ class Fake:
         self.calls.append(("part", batch[0], part["i"], part["n"]) if part else ("batch", list(batch)))
         self.parts.append(part)
         if key in self.stop:
-            return {"rc": 1, "json": {"is_error": True, "result": "usage limit reached"}, "stderr": "",
-                    "timeout": False}
+            return Result("limit")
         if key not in self.fail:
             for rel in batch:
                 name = rel.replace("/", "-")
                 if part and part["page"]:
                     name = ("dup-" if key in self.rename else "") + part["page"]
                 (src / name).write_text(page(rel), encoding="utf-8")
-        return self.OK
+        return Result("ok")
 
 
 class PartsTest(unittest.TestCase):
@@ -181,7 +207,7 @@ class PartsTest(unittest.TestCase):
         self.v.src(self.SMALL, "tiny")
 
     def go(self, fake, limit=10, dry=False):
-        return R.run(self.v.root, self.state_dir, set(), limit, 100, dry, fake)
+        return R.run(self.v.root, self.state_dir, set(), limit, 100, dry, Session(fake))
 
     def entry(self, rel=None):
         return R.load_state(self.state_dir)["files"][rel or self.BIG]
@@ -310,10 +336,10 @@ class PartsTest(unittest.TestCase):
         before = self.entry()
         self.v.src("c/small/2026-02.md", "new")
         f = Fake()
-        R.run(self.v.root, self.state_dir, set(), 10, 100, False, f, skip_oversize=True)
+        R.run(self.v.root, self.state_dir, set(), 10, 100, False, Session(f), skip_oversize=True)
         self.assertEqual(f.calls, [("batch", ["c/small/2026-02.md"])])
         self.assertEqual(self.entry(), before)                    # status, parts_done, part_attempts as they were
-        rep, _ = R.run(self.v.root, self.state_dir, set(), 10, 100, True, f, skip_oversize=True)
+        rep, _ = R.run(self.v.root, self.state_dir, set(), 10, 100, True, Session(f), skip_oversize=True)
         self.assertEqual((rep["would_run_parts"], rep["oversize"]["parts_done"]), (0, 1))
         f = Fake()
         self.go(f, limit=1)                                       # without the flag the parts go on
@@ -338,7 +364,7 @@ class PartsTest(unittest.TestCase):
         pv = mock.Mock(return_value={"apply": {"rc": 0}, "mirror": {"rc": 0}})
         run = mock.Mock(return_value=({"kind": "run"}, 0))
         with mock.patch.object(R, "DEV", self.v.root), mock.patch.object(R, "REGISTRY", reg), \
-                mock.patch.object(R, "project_vaults", pv), mock.patch.object(R, "run", run), \
+                mock.patch.object(R, "project_vaults", pv), mock.patch.object(R, "run", run), opened(None), \
                 contextlib.redirect_stdout(io.StringIO()):
             R.main(args)
             self.assertEqual(pv.call_count, 0)                        # no registry yet: plan D is off
@@ -351,6 +377,9 @@ class PartsTest(unittest.TestCase):
             with R.locked(self.state_dir / "ingest.lock"):
                 R.main(args)
             self.assertEqual(pv.call_count, 0)                        # busy: another run will do it
+            with mock.patch.object(R.engines, "open_session", side_effect=R.engines.Refused("signin", "")):
+                self.assertEqual(R.main(args), 2)
+            self.assertEqual(pv.call_count, 0)                        # refused: nothing was done
             self.assertEqual(R.main(args), 0)
             self.assertEqual(pv.call_count, 1)
         self.assertIn('"kind": "project_vaults"', (self.state_dir / "run.log").read_text("utf-8"))
@@ -361,14 +390,7 @@ class PartsTest(unittest.TestCase):
             out = R.project_vaults()
         self.assertEqual(out["apply"], {"rc": 1, "error": "JSONDecodeError", "stderr_tail": "RuntimeError: boom"})
 
-    def test_command_scopes_read_and_prompt_names_the_part(self):
-        cmd = R.argv("x")
-        allowed = cmd[cmd.index("--allowedTools") + 1:cmd.index("--permission-mode")]
-        self.assertIn("Read(./**)", allowed)
-        self.assertNotIn("Read", allowed)
-        denied = cmd[cmd.index("--disallowedTools") + 1:cmd.index("--permission-mode")]
-        self.assertEqual(denied, [f"{t}(./wiki/{p})" for p in ("schedules/**", "synthesis/*-허브.md", "overview.md")
-                                  for t in ("Write", "Edit")])      # and no option between: the list is not cut short
+    def test_the_prompt_names_the_part(self):
         p = R.prompt([self.BIG], "2026-11-05", {"i": 2, "n": 5, "a": 10, "b": 20, "page": "p.md"})
         for s in ("part 2 of 5", self.BIG, "lines 10-20", "wiki/sources/p.md"):
             self.assertIn(s, p)
@@ -384,25 +406,24 @@ class BatchTest(unittest.TestCase):
         self.state = {"v": 1, "files": {r: {"sha256": "x", "status": "pending", "attempts": 0} for r in self.batch}}
         self.rejected = self.v.root / "jobs" / "rejected"
 
-    def go(self, runner):
-        return R.run_batch(self.v.root, self.state, self.batch, "2026-11-05", self.rejected, runner)
+    def go(self, fake):
+        return R.run_batch(self.v.root, self.state, self.batch, "2026-11-05", self.rejected, Session(fake))
 
     def kept(self):
         """{path in the vault: bytes} of what the calls lost, and the number of calls that lost something."""
         return ({p.relative_to(d).as_posix(): p.read_bytes() for d in self.rejected.glob("*")
                  for p in d.rglob("*") if p.is_file()}, len(list(self.rejected.glob("*"))))
 
-    def fake(self, result="ok", write=(), index=None, change=None):
-        def runner(vault, batch, today, part=None):
+    def fake(self, end="ok", write=(), index=None, change=None):
+        def fake(vault, batch, today, part=None):
             for p, data in (change or {}).items():
                 p.write_bytes(data) if data is not None else p.unlink()
             for rel in write:
                 (vault / "wiki" / "sources" / f"{rel.replace('/', '-')}").write_text(page(rel), encoding="utf-8")
             if index is not None:
                 (vault / "wiki" / "index.md").write_text(index, encoding="utf-8")
-            j = {"is_error": result != "ok", "result": "done" if result == "ok" else result}
-            return {"rc": 0 if result == "ok" else 1, "json": j, "stderr": "", "timeout": False}
-        return runner
+            return Result(end)
+        return fake
 
     def test_ok_marks_only_named_files(self):
         old = (self.v.root / "wiki" / "index.md").read_text(encoding="utf-8")
@@ -418,7 +439,7 @@ class BatchTest(unittest.TestCase):
         p = self.v.root / "wiki" / "sources" / "previous.md"
         p.write_text(page(rel), encoding="utf-8")
         with mock.patch.object(R.time, "time", return_value=p.stat().st_mtime + 0.1):
-            rec = self.go(self.fake("usage limit"))
+            rec = self.go(self.fake("limit"))
         self.assertEqual((rec["outcome"], rec["done"]), ("stop", 0))
         self.assertEqual(self.state["files"][rel]["status"], "pending")
 
@@ -426,10 +447,10 @@ class BatchTest(unittest.TestCase):
         rel, sources = self.batch[0], self.v.root / "wiki" / "sources"
         (sources / "old.md").write_text(page(rel), encoding="utf-8")
 
-        def runner(*args):
+        def fake(*args):
             (sources / "old.md").rename(sources / "new.md")
-            return self.fake("usage limit")(*args)
-        rec = self.go(runner)
+            return self.fake("limit")(*args)
+        rec = self.go(fake)
         self.assertEqual((rec["outcome"], rec["done"]), ("stop", 0))
         self.assertEqual(self.state["files"][rel]["status"], "pending")
 
@@ -503,7 +524,7 @@ class BatchTest(unittest.TestCase):
                 self.state["files"] = {"m/b.md": {"status": "oversize", "parts_total": 3, "parts_done": part,
                                                   "ranges": [[1, 2], [3, 4], [5, 6]]}}
                 rec = R.run_batch(self.v.root, self.state, self.batch, "2026-11-05", self.rejected,
-                                  self.fake(write=self.batch, change={p: new}), part)
+                                  Session(self.fake(write=self.batch, change={p: new})), part)
                 self.assertEqual(rec["restored_pages"], back)
 
     def test_a_damaged_page_fails_only_the_sources_it_names(self):
@@ -535,22 +556,28 @@ class BatchTest(unittest.TestCase):
         self.assertEqual([p.read_bytes() for p in ps[:3]], [b"rewritten"] * 3)
         self.assertFalse(ps[3].exists())
 
-    def test_limit_stops_without_counting(self):
-        # the second is the subscription's wording, seen live on 2026-11-05
-        for msg in ("Claude AI usage limit reached|1793", "You've hit your 5-hour limit · resets 10:30am (Asia/Seoul)"):
-            with self.subTest(msg=msg):
-                rec = self.go(self.fake(msg))
-                self.assertEqual(rec["outcome"], "stop")
-                self.assertTrue(all(e["attempts"] == 0 for e in self.state["files"].values()))
+    def test_only_a_fault_of_the_batch_costs_its_files_a_try(self):
+        for end in ENDS:
+            with self.subTest(end):
+                self.state["files"] = {r: {"status": "pending", "attempts": 0} for r in self.batch}
+                rec = self.go(self.fake(end))
+                tries = {e["attempts"] for e in self.state["files"].values()}
+                self.assertEqual((rec["outcome"], tries), {"ok": ("ok", {1}), **dict.fromkeys(
+                    ("costly", "timeout", "error"), ("error", {1}))}.get(end, ("stop", {0})))
+
+    def test_a_record_says_which_engine_did_the_work_and_how_it_ended(self):
+        good = Result("ok", "정리했습니다", "openai-api", "gpt-toy-1", 0.25, 7, 2, None)
+        rec = self.go(lambda *_: good)
+        want = {"engine": "openai-api", "model": "gpt-toy-1", "reason": "", "rc": None, "timeout": False,
+                "cost_usd": 0.25, "turns": 7, "denials": 2, "result": "정리했습니다"}
+        self.assertEqual({k: rec[k] for k in want}, want)
+        rec = self.go(lambda *_: Result("timeout", engine="codex", rc=1))
+        self.assertEqual([rec[k] for k in ("reason", "timeout", "rc", "cost_usd")], ["timeout", True, 1, None])
 
     def test_failed_after_max_attempts(self):
         for _ in range(R.MAX_ATTEMPTS):
-            self.go(self.fake("boom"))
+            self.go(self.fake("error"))
         self.assertEqual({e["status"] for e in self.state["files"].values()}, {"failed"})
-
-    def test_timeout_is_an_error(self):
-        self.assertEqual(R.outcome({"rc": None, "json": None, "stderr": "", "timeout": True}), "error")
-        self.assertEqual(R.outcome({"rc": 1, "json": None, "stderr": "Please run /login", "timeout": False}), "stop")
 
 
 class HubSyncTest(unittest.TestCase):
@@ -567,7 +594,7 @@ class HubSyncTest(unittest.TestCase):
 
     def go(self):
         with mock.patch.object(R, "hub_sync", return_value={"rc": 0}) as hs:
-            rep, _ = R.run(self.v.root, self.state_dir, set(), 1, 100, False, Fake())
+            rep, _ = R.run(self.v.root, self.state_dir, set(), 1, 100, False, Session(Fake()))
         return rep, hs
 
     def test_a_vault_without_hub_pages_skips_hub_sync(self):
@@ -608,7 +635,7 @@ class HistoryTest(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def go(self, fake=None, limit=1, dry=False):
-        return R.run(self.v.root, self.state_dir, set(), limit, 100, dry, fake or Fake())
+        return R.run(self.v.root, self.state_dir, set(), limit, 100, dry, Session(fake or Fake()))
 
     def git(self, *args):
         """A git command as the owner gives it: only --git-dir, from another folder, under a config with autocrlf."""
@@ -698,9 +725,11 @@ class HistoryTest(unittest.TestCase):
         return p
 
     def recoveries(self):
-        """(restored, restored_pages) of each recover line of run.log."""
+        """(restored, restored_pages) of each recover line of run.log, which names what the killed call ran on."""
         recs = map(json.loads, (self.state_dir / "run.log").read_text("utf-8").splitlines())
-        return [(r["restored"], r["restored_pages"]) for r in recs if r["kind"] == "recover"]
+        found = [r for r in recs if r["kind"] == "recover"]
+        self.assertEqual([{k: r[k] for k in BY} for r in found], [BY] * len(found))
+        return [(r["restored"], r["restored_pages"]) for r in found]
 
     def test_a_killed_call_is_undone_at_the_next_run(self):
         """Killed in its second call: whatever that call left, the next run starts from the text the first one left."""
@@ -745,7 +774,7 @@ class HistoryTest(unittest.TestCase):
                 with mock.patch.multiple(R, commit_vault=killed_commit, restore_logs=checks), \
                         mock.patch.object(pathlib.Path, "unlink", killed_unlink), self.assertRaises(Killed):
                     self.go(fake, limit=2)
-                self.assertEqual(marks, [{"batch": [f"{x}/small/2026-01.md"], "part": None} for x in "cd"])
+                self.assertEqual(marks, [{"batch": [f"{x}/small/2026-01.md"], "part": None, **BY} for x in "cd"])
                 self.assertTrue(mark.exists())
                 self.go(dry=True)
                 self.assertTrue(mark.exists())                                  # a dry run changes nothing
@@ -759,9 +788,9 @@ class HistoryTest(unittest.TestCase):
 
     def test_a_run_that_ended_leaves_nothing_to_undo(self):
         page = self.entity()
-        for stderr in ("", "boom", "usage limit"):                              # ok, error, stop
-            self.v.src("c/small/2026-01.md", f"text {stderr}")
-            self.go(mock.Mock(return_value={"rc": int(bool(stderr)), "json": {}, "stderr": stderr, "timeout": False}))
+        for end in ("ok", "error", "limit"):
+            self.v.src("c/small/2026-01.md", f"text {end}")
+            self.go(lambda *_, end=end: Result(end))
             self.assertFalse((self.state_dir / "call.json").exists())
         self.entity(body="cut by the owner")
         self.assertEqual(R.recover(self.v.root, self.state_dir), 0)
@@ -771,7 +800,8 @@ class HistoryTest(unittest.TestCase):
 
     def killed(self, part=None):
         """Leave the mark of a call that was killed."""
-        (self.state_dir / "call.json").write_text(json.dumps({"batch": ["c/small/2026-01.md"], "part": part}), "utf-8")
+        (self.state_dir / "call.json").write_text(
+            json.dumps({"batch": ["c/small/2026-01.md"], "part": part, **BY}), "utf-8")
 
     def test_a_run_counts_what_it_recovered(self):
         self.go()
@@ -784,7 +814,7 @@ class HistoryTest(unittest.TestCase):
         def cuts(vault, batch, *a):
             calls.append(batch)
             if len(calls) == 2:
-                return {"rc": 1, "json": {}, "stderr": "usage limit", "timeout": False}
+                return Result("limit")
             page.write_bytes(b"cut")
             return Fake()(vault, batch, *a)
         calls, page = [], self.v.root / "wiki" / "sources" / "d-small-2026-01.md"
@@ -803,7 +833,7 @@ class HistoryTest(unittest.TestCase):
         self.v.src("c/small/2026-01.md", "more text")
         (self.v.root / "wiki" / "sources" / "c-small-2026-01.md").write_bytes(b"cut")
         self.killed()
-        self.go(mock.Mock(return_value={"rc": 1, "json": {}, "stderr": "usage limit", "timeout": False}))
+        self.go(lambda *_: Result("limit"))
         self.assertEqual(self.recoveries(), [([], 1)])
         self.assertEqual(R.load_state(self.state_dir)["files"]["c/small/2026-01.md"]["status"], "pending")
 
@@ -895,7 +925,7 @@ class HistoryTest(unittest.TestCase):
         self.go(limit=0)
         (self.v.root / "wiki" / "log.md").write_text("# Log\nmore\n", encoding="utf-8")
         (self.git_dir / "index.lock").write_bytes(b"")
-        with mock.patch.object(R, "execute", side_effect=AssertionError("must not call")), \
+        with opened(mock.Mock(side_effect=AssertionError("must not call"))), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(R.main(["--vault", str(self.v.root), "--state", str(self.state_dir)]), 1)
         last = json.loads((self.state_dir / "run.log").read_text("utf-8").splitlines()[-1])
@@ -920,6 +950,78 @@ class HistoryTest(unittest.TestCase):
         (self.v.root / ".git").mkdir()
         self.go()
         self.assertFalse(self.git_dir.parent.exists())
+
+
+class RefusedTest(unittest.TestCase):
+    """R.main with the real settings of a toy data folder. A CLI is never asked: the only one here is ready or not."""
+
+    def setUp(self):
+        self.v = Vault("second-brain")
+        self.addCleanup(self.v.tmp.cleanup)
+        self.data = self.v.root.parent
+        self.v.src("c/small/2026-01.md", "tiny")
+        self.state_dir = self.data / "jobs" / "ingest"
+        self.state_dir.mkdir(parents=True)
+        self.ready = self.enterContext(mock.patch.object(R.engines.engine_cli, "ready", return_value=None))
+        self.enterContext(mock.patch.object(R, "touched_lint", return_value={}))
+        self.calls = []
+
+        def call(job):
+            self.calls.append(job)
+            return Session(Fake())(job.vault, job.text, job.scope)
+        rows = {name: dataclasses.replace(row, call=call) for name, row in R.engines.ENGINES.items()}
+        self.enterContext(mock.patch.dict(R.engines.ENGINES, rows))
+
+    def main(self, *more):
+        """(exit code, what R.main prints)"""
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = R.main(["--vault", str(self.v.root), "--state", str(self.state_dir), *more])
+        return rc, json.loads(out.getvalue())
+
+    def files(self):
+        return {p.relative_to(self.data).as_posix(): p.read_bytes() for p in self.data.rglob("*")
+                if p.is_file() and p.name != "ingest.lock"}
+
+    def test_a_refused_run_writes_its_record_and_nothing_else(self):
+        (self.state_dir / "call.json").write_text(json.dumps({"batch": ["c/small/2026-01.md"], "part": None}), "utf-8")
+        settings = self.data / "jobs" / "engines.json"
+        for code, text, engine, more in (("not-allowed", "", "codex", ["--engine", "codex"]),
+                                         ("unknown", "", "gemini", ["--engine", "gemini"]),
+                                         ("locked", "", "agy", ["--engine", "agy"]),
+                                         ("settings", "{", "", []), ("signin", "", "claude-code", [])):
+            with self.subTest(code):
+                settings.unlink(missing_ok=True)
+                if text:
+                    settings.write_text(text, encoding="utf-8")
+                self.ready.return_value = Result("signin", "no") if code == "signin" else None
+                before = self.files()
+                rc, rep = self.main(*more)
+                self.assertEqual((rc, rep["status"], rep["reason"], self.calls), (2, "refused", code, []))
+                after = self.files()
+                new = after.pop("jobs/ingest/run.log")[len(before.pop("jobs/ingest/run.log", b"")):]
+                self.assertEqual(after, before)
+                rec = json.loads(new)                                           # one line
+                self.assertEqual((rec["kind"], rec["status"], rec["reason"], rec["engine"], rec["ran"]),
+                                 ("run", "refused", code, engine, 0))
+                if code != "signin":                                            # a dry run asks no CLI
+                    before = self.files()
+                    self.assertEqual(self.main("--dry-run", *more)[0], 2)
+                    self.assertEqual(self.files(), before)                      # and leaves no record
+        settings.unlink(missing_ok=True)
+        self.ready.return_value = None
+        self.assertEqual((self.main()[0], len(self.calls)), (0, 1))             # the same run, when it may begin
+
+    def test_a_run_and_a_dry_run_name_the_engine_and_the_model(self):
+        self.assertEqual([self.main("--dry-run")[1][k] for k in ("engine", "model")], ["claude-code", "sonnet"])
+        self.ready.assert_not_called()
+        self.main("--model", "opus")
+        call, run = map(json.loads, (self.state_dir / "run.log").read_text("utf-8").splitlines())
+        self.assertEqual([(r["kind"], r["engine"], r["model"]) for r in (call, run)],
+                         [("batch", "claude-code", "opus"), ("run", "claude-code", "opus")])
+        with mock.patch.object(R, "scan", side_effect=OSError):
+            self.assertEqual(self.main()[0], 1)
+        last = json.loads((self.state_dir / "run.log").read_text("utf-8").splitlines()[-1])
+        self.assertEqual((last["status"], last["engine"], last["model"]), ("error", "claude-code", "sonnet"))
 
 
 class LockTest(unittest.TestCase):
