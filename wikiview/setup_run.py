@@ -150,6 +150,7 @@ WHY = [(re.compile(pattern), reason) for pattern, reason in (
     ("no schema.md|wiki project", "vault"), ("skill is not installed", "skills"), ("is there and differs", "differs"),
     ("time limit", "limit"), ("interpreter", "python"),
     ("config.json is already there|config refused|config unreadable|requires", "config"))]
+PIP_DENIED = "check the permissions"        # pip/_internal/commands/install.py, create_os_error_message: EACCES
 ROOM = re.compile(r"chatLogs_[0-9]+\.edb")
 FETCH = {"collector_busy": "busy", "archive_busy": "busy", "source_missing": "desktop_missing",
          "unsupported_cache_schema": "desktop_new", "bad_response": "api_error",
@@ -190,7 +191,8 @@ def newest_block(app):
 
 
 def run_problem(job, app):
-    """Why the app's newest run did not go well. When its fetch step failed inside of it, a sign-in says why."""
+    """Why the app's newest run did not go well. When its fetch step failed inside of it, a sign-in says why. A capture
+    that ends with 2 took nothing up (llm.md 3); any other bad code is of a run that did run."""
     text = newest_block(app)
     if reason := why(text):
         return reason
@@ -200,7 +202,9 @@ def run_problem(job, app):
         except Failed as no:
             return no.reason
         return "errors"
-    return job.refused() if job.app else "refused"
+    if job.app:
+        return job.refused()
+    return "ended" if any(rc not in (0, 2) for _line, _step, rc in last_steps(app)) else "refused"
 
 
 # ---------- the steps
@@ -284,6 +288,13 @@ def log_in(job):
         set_config(job, values)
     said_by_fetch(job, job.app, "--login", given="\n".join(
         [job.ask["login"], job.ask["password"], "".join(job.ask["code"].split()), ""]))
+
+
+def pip(job):
+    _rc, out, err = job.run("-m", "pip", "install", "--disable-pip-version-check", "--no-input",
+                            "--only-binary=:all:", "pycryptodome")
+    if PIP_DENIED in (out + err).lower():
+        raise Failed("all_users")
 
 
 def library(job):
@@ -732,9 +743,8 @@ JOBS = {
     ("look", "kakaotalk"): [FILL, Step("가져올 내용이 있는지 확인하는 중입니다.", needed)],
     "gmail": [FILL, Step("앱 비밀번호를 저장하는 중입니다.", save_password), SIGN_IN],
     "mattermost": [FILL, Step("Mattermost에 로그인하는 중입니다.", log_in), SIGN_IN],
-    "library": [Step("도구를 내려받아 설치하는 중입니다.", command(
-        "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--only-binary=:all:", "pycryptodome",
-        ok=(0, 1, 2)), unless=lambda job: job.seen[job.app].get("library") is True),
+    "library": [Step("도구를 내려받아 설치하는 중입니다.", pip,
+                     unless=lambda job: job.seen[job.app].get("library") is True),
         Step("설치한 도구를 확인하는 중입니다.", library)],
     "key": [Step("카카오톡을 다시 시작하고 열쇠를 찾는 중입니다. 카카오톡이 로그인을 물으면 로그인합니다.", find_key, "6.5.2"),
             FILL],          # with the key the settings are whole
@@ -850,10 +860,12 @@ TEXTS = {
     ("empty", "discord"): "이 PC에 저장된 메시지가 없습니다. Discord 앱에서 모으고 싶은 채널을 몇 개 열어 본 뒤 다시 누릅니다.",
     ("empty", "kakaotalk"): "열 수 있는 대화가 없습니다. 카카오톡에 로그인한 뒤 ‘카카오톡 열쇠’ 단계에서 열쇠를 다시 찾습니다.",
     "library": "카카오톡 대화를 여는 도구를 설치하지 못했습니다. 인터넷 연결을 확인하고 ‘도구 설치’를 다시 누릅니다.",
+    "all_users": "Python 폴더에 쓸 수 없어 도구를 설치하지 못했습니다. Python을 이 PC의 모든 사용자용으로 설치하면 관리자 권한이 있어야 "
+                 "합니다. Claude Code에 ‘카카오톡 도구를 관리자 권한으로 설치’를 부탁합니다.",
     "no_client": "PC용 카카오톡을 찾지 못했습니다. 카카오톡을 설치하고 로그인한 뒤 다시 누릅니다.",
     "no_key": "켜진 카카오톡에서 열쇠를 찾지 못했습니다. 카카오톡에 로그인되어 있는지 확인하고 다시 누릅니다. 다시 켜진 카카오톡이 "
               "로그인을 물으면 바로 로그인합니다.",
-    "disk": "디스크에 빈 공간이 모자라 저장하지 않았습니다. 빈 공간을 12GB 넘게 만들고 다시 누릅니다.",
+    "disk": "디스크에 빈 공간이 모자라 저장하지 않았습니다. 빈 공간을 20GB 넘게 만들고 다시 누릅니다.",
     "busy": "다른 수집이 실행 중이라 멈췄습니다. 몇 분 뒤 다시 누릅니다.",
     "suspect": "전에 모은 글의 일부가 {name}에서 한꺼번에 사라져서, 기록을 지키려고 저장하지 않았습니다. 모은 글은 그대로 있습니다. 계정을 "
                "바꿨다면 처음 계정으로 다시 로그인하고, 아니라면 " + HELP,
@@ -877,6 +889,7 @@ TEXTS = {
     "limit": "예약 실행이 정해진 시간 안에 끝나지 않았습니다. 다시 누릅니다. 계속 같으면 " + HELP,
     "running": "수집이 지금 실행 중입니다. 몇 분 뒤 다시 누릅니다.",
     "refused": "예약 실행이 시작하자마자 멈췄습니다. ‘필요한 프로그램’과 ‘데이터 폴더’ 단계를 확인하고 다시 누릅니다.",
+    "ended": "수집이 실행됐지만 오류로 끝났습니다. 이미 모은 글은 그대로 있습니다. 다시 누릅니다. 계속 같으면 " + HELP,
     "python": "예약에 적힌 Python을 찾지 못했습니다. ‘필요한 프로그램’ 단계에서 Python을 확인하고 예약을 다시 등록합니다.",
     "skills": "위키 정리 도구가 없습니다. ‘정리 도구 설치’ 단계부터 합니다.",
     "changed": "그사이 내용이 바뀌어 시작하지 않았습니다. 바뀐 수를 확인하고 다시 누릅니다.",

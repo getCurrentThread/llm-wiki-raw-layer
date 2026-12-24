@@ -561,6 +561,8 @@ Steps:
    (path missing or relative)` means that step 2 is still to do.
 2. **Live root (scan).** The keys need `pycryptodome` where SYSTEM finds it:
    `& '<PY>' -s -B -c "import Crypto"` exits 0, or with the owner's yes run `& '<PY>' -s -m pip install pycryptodome`.
+   When pip ends with `check the permissions`, `<PY>` is installed for all users: **[human]** the owner runs that command
+   in a terminal opened as administrator. pip's `--user` is no way out: SYSTEM does not see what it installs.
    Then `python -s -B manage.py setup kakaotalk --provision --scan --restart-client`: scans the
    running `KakaoTalk.exe` memory for the root key, restarting the client first so the key is in memory. It can take
    up to 1200 s. Preconditions: the owner is at the machine and has saved or closed anything open in KakaoTalk, since

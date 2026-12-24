@@ -4,6 +4,7 @@ does, what is refused, what the owner reads of each bad end, that no secret is l
 they are: two presses at once, a server that ends, a job that is killed. No task, sign-in, UAC prompt or window."""
 import contextlib
 import datetime
+import errno
 import hashlib
 import io
 import itertools
@@ -162,6 +163,8 @@ class World(Home):
             return self.manage(["", "", "", *argv])
         module, words = argv[1], argv[2:]
         if module == "pip":
+            if self.says.get("pip"):
+                return self.says["pip"].pop(0)
             self.library = True
             return 0, "", ""
         if words[0] == "rooms":
@@ -463,6 +466,20 @@ class TheWay(World):
         self.assertEqual(self.look()["apps"]["kakaotalk"]["need"], "key")
         self.assertIn("--only-binary=:all:", next(argv for argv, _g in self.calls if "pip" in argv))
 
+    def test_a_python_of_all_users_that_pip_may_not_write_to(self):
+        self.set_up("kakaotalk", to="key")
+        self.library, no = False, PermissionError(errno.EACCES, "Permission denied", "C:\\Python\\x")
+        said = ["ERROR: Could not install packages due to an OSError: [Errno 13] Permission denied: 'C:\\Python\\x'\n"
+                "Consider using the `--user` option or check the permissions.\n"]
+        with contextlib.suppress(ImportError):          # and as the pip of this Python says it
+            from pip._internal.commands import install  # noqa: PLC0415
+            said.append(install.create_os_error_message(no, False, False))
+        for err in said:
+            self.says["pip"] = [(1, "", err)]
+            self.ends_with("all_users", "관리자 권한.*부탁합니다", do="library", app="kakaotalk")
+        self.says["pip"] = [(1, "", "ERROR: No matching distribution found for pycryptodome")]
+        self.ends_with("library", "인터넷", do="library", app="kakaotalk")
+
     def test_the_folder_card(self):
         self.now["data_parent"]["acl"] = "readable by another account"
         self.press(do="choose", apps=["discord"])
@@ -548,7 +565,7 @@ class Collecting(World):
             with self.subTest(said=said):
                 self.says["discord"] = [said]
                 self.ends_with(reason, words, do="first", app="discord")
-        for log, reason, words in (("capture busy", "busy", "몇 분 뒤"), ("refused: disk_floor=yes", "disk", "12GB"),
+        for log, reason, words in (("capture busy", "busy", "몇 분 뒤"), ("refused: disk_floor=yes", "disk", "20GB"),
                                    ("capture suspect", "suspect", "한꺼번에")):
             with self.subTest(log=log):
                 self.ends["discord"] = (log, 75)
@@ -877,6 +894,14 @@ class Tasks(World):
         self.done(do="verify")
         self.assertEqual(self.at(), ("wiki", None))
 
+    def test_a_run_that_ended_badly_is_not_one_that_did_not_begin(self):
+        """A capture that takes nothing up ends with 2 (llm.md 3)."""
+        for app, rc, reason, words in (("discord", 2, "refused", "시작하자마자"), ("notion", 1, "ended", "오류로 끝났")):
+            with self.subTest(rc=rc):
+                self.set_up(app, to="register")
+                self.ends[app] = ("", rc)
+                self.ends_with(reason, words, do="register", replace=[])
+
     def test_verify_finds_a_task_that_is_gone_and_a_run_that_failed(self):
         self.set_up("discord", "notion", to="wiki")
         del self.store[self.task("discord")]
@@ -1142,7 +1167,7 @@ class Texts(unittest.TestCase):
         source = "".join(Path(m.__file__).read_text(encoding="utf-8") for m in (setup, setup_run))
         reasons = {*re.findall(r'Failed\("(\w+)"', source), *(reason for _p, reason in setup_run.WHY),
                    *setup_run.FETCH.values(), *setup.FOLDER,
-                   "differs", "disabled", "absent", "unread", "install", "unrun", "no_vault"}
+                   "differs", "disabled", "absent", "unread", "install", "unrun", "refused", "ended", "no_vault"}
         self.assertGreater(len(reasons), 40)
         for reason, app in itertools.product(sorted(reasons), (*setup.APPS, None)):
             with self.subTest(reason=reason, app=app):
