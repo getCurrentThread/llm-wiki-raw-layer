@@ -617,7 +617,8 @@ def main(argv=None):
         rep, rc = refused(a.state, no, a.dry_run)
     except Exception:  # pythonw has no console: keep the traceback in run.log
         rep, rc = {"status": "error", **by, "traceback": traceback.format_exc()}, 1
-        log(a.state, dict(rep, time=datetime.datetime.now().isoformat(timespec="seconds"), kind="run"))
+        if not a.dry_run:
+            log(a.state, dict(rep, time=datetime.datetime.now().isoformat(timespec="seconds"), kind="run"))
     # plan D: after the lock is released (project_vaults.py takes the same lock), as hub_sync after a run
     if not a.dry_run and rc not in (1, 2) and rep.get("status") != "busy" and a.vault.resolve() == DEV.resolve() \
             and REGISTRY.exists():

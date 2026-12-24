@@ -358,6 +358,19 @@ class PartsTest(unittest.TestCase):
                 with mock.patch.object(R, "run", side_effect=AssertionError("must not run")):
                     self.assertEqual(R.main(args), 75)                # the lock lives in --state
 
+    def test_a_dry_run_that_fails_leaves_no_run_in_the_log(self):
+        """The viewer makes one at each look at its screen."""
+        self.state_dir.mkdir(exist_ok=True)
+        (self.state_dir / "state.json").write_text("{", encoding="utf-8")
+        args = ["--vault", str(self.v.root), "--state", str(self.state_dir)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(R.main([*args, "--dry-run"]), 1)
+            self.assertFalse((self.state_dir / "run.log").exists())
+        self.assertIn("JSONDecodeError", json.loads(out.getvalue())["traceback"])
+        with opened(Fake()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(R.main(args), 1)
+        self.assertTrue((self.state_dir / "run.log").exists())
+
     def test_a_dev_brain_run_then_moves_pages_to_the_project_vaults(self):
         args = ["--vault", str(self.v.root), "--state", str(self.state_dir)]
         reg = self.v.root / "registry.json"
