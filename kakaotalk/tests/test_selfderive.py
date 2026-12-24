@@ -7,6 +7,8 @@ import io
 import json
 import shutil
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -129,6 +131,41 @@ class TestDefaults(unittest.TestCase):
             self.assertEqual(cfg["sources"], {"backup_decrypted": str(Path(root) / "backup_decrypted"),
                                               "keystore": "C:\\elsewhere\\keystore.json"})
 
+    def test_a_user_folder_that_is_gone_gives_way_to_the_clients_own(self):
+        with tempfile.TemporaryDirectory() as root:
+            old, new = Path(root, "users", "old"), Path(root, "users", "new")
+            cfg = {"data_root": root, "sources": {"kakao_user_dir": str(old)}}
+            provision.fill_defaults(cfg, users=str(new.parent))
+            self.assertEqual(cfg["sources"]["kakao_user_dir"], str(old))        # no client yet: nothing better to name
+            new.mkdir(parents=True)
+            (new / "appstate.dat").touch()
+            provision.fill_defaults(cfg, users=str(new.parent))
+            self.assertEqual(cfg["sources"]["kakao_user_dir"], str(new))
+            old.mkdir()
+            provision.fill_defaults({**cfg, "sources": {"kakao_user_dir": str(old)}}, users=str(new.parent))
+            self.assertTrue(Path(cfg["sources"]["backup_decrypted"]).is_dir())
+
+    def test_setup_without_pycryptodome_fills_the_defaults_and_names_what_is_missing(self):
+        with tempfile.TemporaryDirectory() as root:
+            user = Path(root, "users", "u")
+            user.mkdir(parents=True)
+            (user / "appstate.dat").touch()
+            code = ("import json, sys\n"
+                    "class Without:\n"
+                    "    def find_spec(self, name, path=None, target=None):\n"
+                    "        if name == 'Crypto':\n"
+                    "            raise ModuleNotFoundError('No module named Crypto', name=name)\n"
+                    "sys.meta_path.insert(0, Without())\n"
+                    "from kakaotalk import provision\n"
+                    "cfg = {'data_root': sys.argv[1], 'sources': {}}\n"
+                    "provision.fill_defaults(cfg, users=sys.argv[1] + '/users')\n"
+                    "print(json.dumps([sorted(cfg['sources']), provision.provision(cfg, print, scan=True)]))\n")
+            p = subprocess.run([sys.executable, "-s", "-B", "-c", code, root], capture_output=True, text=True,
+                               encoding="utf-8", cwd=Path(__file__).resolve().parents[2], check=False)
+            self.assertEqual((p.returncode, p.stderr), (0, ""))
+            sources, attention = json.loads(p.stdout)
+            self.assertEqual(sources, ["backup_decrypted", "kakao_user_dir", "keystore"])
+            self.assertRegex(attention[0], "pycryptodome")
 
 
 class TestKeyScan(unittest.TestCase):

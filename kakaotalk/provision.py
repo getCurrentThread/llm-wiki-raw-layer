@@ -19,11 +19,17 @@ import subprocess
 import time
 from pathlib import Path
 
+from appkit import setup
 from rawlayer.capture import fsio, paths
 
-from . import wincrypt as kd
-from . import keychain
 from . import keystore as kv
+try:
+    from . import wincrypt as kd
+    from . import keychain
+except ModuleNotFoundError as e:        # without pycryptodome the defaults are filled all the same
+    if e.name != "Crypto":
+        raise
+    keychain = None
 
 
 def store_file(udir) -> str | None:
@@ -58,18 +64,15 @@ def default_sources(cfg, users=None) -> dict:
 
 
 def fill_defaults(cfg, users=None, note=None) -> list:
-    """Set the detected defaults for the config's placeholder (or missing) sources, in place; the keys filled."""
+    """Set the detected defaults for the config's unset sources, in place, and create the folder of backup's output;
+    the keys filled. A user directory that is gone counts as unset once the client has another one."""
     defaults = default_sources(cfg, users)
-    src = cfg.setdefault("sources", {})
-    filled = []
-    for key, value in defaults.items():
-        v = src.get(key)
-        if v is None or (isinstance(v, str) and "<" in v and ">" in v):
-            src[key] = value
-            filled.append(key)
-    if filled and note is not None:
-        note(f"default sources set: {', '.join(sorted(filled))}")
-    return filled
+    udir = setup.get(cfg, "sources.kakao_user_dir")
+    if "kakao_user_dir" in defaults and isinstance(udir, str) and not os.path.isdir(udir):
+        cfg["sources"]["kakao_user_dir"] = ""
+    filled = setup.fill(cfg, note or (lambda _msg: None), {f"sources.{k}": v for k, v in defaults.items()},
+                        folders=("sources.backup_decrypted",))
+    return [key.removeprefix("sources.") for key in filled]
 
 
 # ----------------------------------------------------------------- the root
@@ -266,6 +269,8 @@ def provision(cfg, note, restart_client=False, scan=False, root_file=None) -> li
     sp = store_file(udir)
     if sp is None:
         return ["no keystore store in the client user directory (appstate.dat / keystore.bin)"]
+    if keychain is None:
+        return ["pycryptodome is not installed for this Python, and the keys need it"]
 
     # the app's own output dir inside the data root exists from the start (a source path must)
     bak = src.get("backup_decrypted")
