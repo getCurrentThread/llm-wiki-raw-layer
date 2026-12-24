@@ -11,6 +11,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -175,14 +176,15 @@ class World(Home):
 
     def doctor(self, apps):
         """What doctor builds, of the same probes, from the evidence of this home."""
-        out = {}
+        out, data = {}, {**self.now["data_parent"], "locked": B.locked(self.data)}
         for app in apps or setup.APPS:
             p = self.probe(app)
             index = {"state": "ok", "total": self.total[app]} if app in self.total else {"state": "missing"}
             index = {"state": "busy"} if app in self.busy else index
             step, why = B.next_step(app, p, index)
             out[app] = {**p, "index": index, "next": {"step": step, "why": why}}
-        return json.loads(json.dumps({"machine": {**self.now, "pc": self.pc}, "apps": out, "attention": [],
+        here = {**self.now, "data_parent": data, "pc": self.pc}
+        return json.loads(json.dumps({"machine": here, "apps": out, "attention": [],
                                       **({} if apps or not (wiki := B.wiki()[0]) else {"wiki": wiki})}))
 
     def manage(self, argv, **_how):
@@ -444,6 +446,54 @@ class TheWay(World):
         self.assertEqual(sum("elevated" in argv for argv, _given in self.calls), prompts)
         self.done(do="verify")                                  # a gate that passes again names the PC from then on
         self.assertEqual(B.read_checkpoints(paths.data_root("discord"))["5.10"]["pc"], "this")
+
+    def test_a_windows_that_was_installed_again(self):
+        """The data is there, but it is of the account of before, which alone may read it. What the wizard stored and
+        the tasks went with that Windows, and the marks are from before marks named their PC."""
+        apps = ["discord", "gmail", "kakaotalk"]
+        self.set_up(*apps, to="skills")
+        for app in apps:
+            file = paths.data_root(app) / "reports" / B.CHECKPOINT
+            file.write_text(re.sub(r',\s*"pc": "this"', "", file.read_text("utf-8")), encoding="utf-8")
+        shutil.rmtree(setup.folder(self.data))
+        self.store, self.pc, self.installed = {}, "new", self.time().timestamp() + 60
+        self.ahead = 2
+        self.addCleanup(self.icacls, "/reset")
+        self.icacls("/deny", f"*{fsio.token_user_sid()}:(OI)(CI)(RD)")
+        with self.assertRaises(PermissionError):
+            os.listdir(self.data)
+
+        look = self.look()
+        self.assertEqual(look["cards"], [{"card": "programs", "app": None, "state": "done"},
+                                         {"card": "folder", "app": None, "state": "now"}])
+        self.assertEqual((look["now"]["card"], look["folder"]["problem"], look["apps"]), ("folder", "locked", {}))
+        self.assertRegex(look["folder"]["text"], "데이터는 그대로.*지우는 것은 없습니다")
+        self.assertEqual((look["wiki"]["wanted"], look["wiki"]["missing"], look["wiki"]["problem"]), (None, [], ""))
+        calls = len(self.calls)
+        for ask in ({"do": "choose", "apps": ["gmail"]}, {"do": "wiki", "yes": False}, {"do": "make", "app": "gmail"},
+                    {"do": "skip", "card": "make", "app": "gmail"}, {"do": "unskip", "card": "make", "app": "gmail"},
+                    GMAIL, {"do": "register", "replace": []}, {"do": "vault"}, {"do": "skills", "changes": 1},
+                    {"do": "tasks"}, {"do": "engine", "vaults": ["second-brain"], "engine": "codex", "company": "OpenAI"}):
+            with self.subTest(ask=ask):
+                code, answer = self.press(**ask)
+                self.assertEqual((code, answer["error"]), (409, "locked"))
+        self.assertEqual((len(self.calls), setup.folder(self.data).exists()), (calls, False))
+
+        self.assertEqual(self.done(do="protect")["message"], setup_run.DONE["protect"])
+        look = self.look()
+        rows = {(row["card"], row["app"]): row["state"] for row in look["cards"]}
+        self.assertEqual([app for app in look["apps"] if look["apps"][app]["chosen"]], apps)
+        self.assertEqual(look["folder"]["problem"], "")
+        self.assertNotIn("done", (rows["register", None], rows["verify", None]))        # though each app has the mark
+        self.press(do="choose", apps=apps)
+        self.assertEqual(self.at(), ("key", "kakaotalk"))
+        self.done(**KAKAO, replace=True)
+        self.assertEqual(self.at(), ("register", None))
+        self.done(do="register", replace=[])
+        self.assertEqual(sorted(self.store), sorted(rf"\llm-wiki\{app}-capture" for app in apps))
+
+    def icacls(self, *args):
+        subprocess.run([str(conf.system_dir() / "icacls.exe"), str(self.data), *args], check=True, capture_output=True)
 
     def test_what_was_put_off_puts_off_what_needs_it(self):
         self.set_up("discord", to="register")

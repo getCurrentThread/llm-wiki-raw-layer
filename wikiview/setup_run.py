@@ -615,12 +615,13 @@ def settled(job, apps, bad):
 # ---------- the data folder and the wiki
 
 def protect(job):
-    if job.look("claudecode")["machine"]["data_parent"].get("acl", "ok") == "ok":
+    folder = job.look("claudecode")["machine"]["data_parent"]
+    if folder.get("acl", "ok") == "ok" and not folder.get("locked"):
         return False
     out = job.run(BOOT, "protect")[1]
     said = json.loads(out) if out.startswith("{") else {}
     if said.get("acl") != "ok":
-        raise Failed("declined" if said.get("elevated") == "declined" else "acl")
+        raise Failed("declined" if said.get("elevated") == "declined" else "locked" if folder.get("locked") else "acl")
 
 
 def skills(job):

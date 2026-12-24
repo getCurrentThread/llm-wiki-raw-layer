@@ -199,6 +199,7 @@ def folder_problem(report):
     here, checkout, data = report["machine"], report["machine"]["checkout"], report["machine"]["data_parent"]
     found = {"place": not checkout["under_profile"],
              "git": here["git"]["found"] and not checkout["work_tree"] and not checkout["foreign"],
+             "locked": data["exists"] and data["locked"],
              "acl": data["exists"] and data["acl"] != "ok", "search": data["exists"] and data["search"] != "ok",
              "inside": data["exists"] and data["in_work_tree"], "owner": checkout["foreign"]}
     code = next((code for code, wrong in found.items() if wrong), "")
@@ -208,6 +209,8 @@ def folder_problem(report):
 FOLDER = {
     "place": "프로젝트 폴더가 내 사용자 폴더 밖에 있습니다. llm-wiki를 종료하고 폴더를 사용자 폴더 안으로 옮긴 뒤 다시 엽니다.",
     "git": "프로젝트 폴더를 Git으로 받지 않아 수집이 시작되지 않습니다. 사용자 폴더 안에 Git으로 다시 받은 뒤 그 안의 llm-wiki를 엽니다.",
+    "locked": "데이터는 그대로 있지만 전에 쓰던 Windows 계정의 것이라 지금 계정으로는 열 수 없습니다. Windows를 다시 설치했거나 폴더를 다른 "
+              "PC에서 가져오면 이렇게 됩니다. ‘데이터 폴더’ 단계에서 지금 계정도 열 수 있게 고칩니다. 지우는 것은 없습니다.",
     "acl": "데이터 폴더를 이 PC의 다른 계정도 열 수 있거나, 폴더의 권한을 읽지 못했습니다. ‘데이터 폴더’ 단계에서 고칩니다.",
     "search": "Windows 검색이 데이터 폴더를 읽고 있습니다. 색인 옵션에서 데이터 폴더의 체크를 지웁니다.",
     "inside": "데이터 폴더가 다른 Git 폴더 안에 있어 수집이 시작되지 않습니다. 사용자 폴더에 있는 .git 폴더를 다른 곳으로 옮깁니다.",
@@ -217,13 +220,15 @@ FOLDER = {
 
 
 class Facts:
-    """What GET /api/setup knows once, for all cards."""
+    """What GET /api/setup knows once, for all cards. In a data folder that this account may not read all looks as if it
+    were not there, so nothing is said of an app then."""
 
     def __init__(self, site, programs, report):
         self.data, self.programs, self.report = site.data, programs, report
-        self.apps, self.jobs = self.report["apps"], jobs(site.data)
+        self.locked = bool(report["machine"]["data_parent"].get("locked"))
+        self.apps, self.jobs = {} if self.locked else report["apps"], jobs(site.data)
         self.started, self.settings = settings(site.data)
-        self.chosen = self.settings["apps"]
+        self.chosen = [] if self.locked else self.settings["apps"]
         self.at = {app: place(app, self.apps[app]) for app in APPS if app in self.apps}
         self.vaults = site.names()
         self.wanted = self.settings["wiki"]
@@ -293,8 +298,8 @@ def _second(facts, _app):
 CARDS = {
     "programs": Card(Facts.ready, skip=False),
     "apps": Card(lambda facts, _app: bool(facts.chosen), skip=False),
-    "folder": Card(lambda facts, _app: folder_problem(facts.report)[0] not in ("acl", "search", "inside"), key="pc",
-                   skip=False),
+    "folder": Card(lambda facts, _app: not facts.locked and folder_problem(facts.report)[0] not in (
+        "acl", "search", "inside"), key="pc", skip=False),
     "make": Card(_past("make"), key="app", each=True),
     "moved": Card(_past("moved"), ("make",), "app", True,
                   lambda facts, app: bool((facts.apps[app].get("config") or {}).get("moved"))),
@@ -331,9 +336,10 @@ def _order(chosen):
 
 def cards(facts):
     """(the rows of the cards, the one that is next or None). A card that was put off puts off those that need it. Next
-    is the first open one that can be pressed: while an app's job runs, the owner goes on with another app."""
+    is the first open one that can be pressed: while an app's job runs, the owner goes on with another app. Which cards
+    there are after the folder's is not known while it cannot be read."""
     put_off, state = set(facts.settings["skipped"]), {}
-    for name, app in _order(facts.chosen):
+    for name, app in [("programs", None), ("folder", None)] if facts.locked else _order(facts.chosen):
         card = CARDS[name]
         if name == PATH[len(OWN)]:
             facts.live = [app for app in facts.chosen if "skipped" not in [state.get((own, app)) for own in OWN]]
@@ -519,8 +525,9 @@ def _wiki_state(facts):
     problem = ""
     try:
         chosen = engines.load(facts.data)
-    except engines.Refused as no:
-        chosen, problem = {"vaults": {}, "confirmed": {}, "cap_usd": engines.CAP_USD}, bootstrap.mask(no.text)
+    except engines.Refused as no:       # its text is about a file to repair, which nobody may read while it is locked
+        chosen = {"vaults": {}, "confirmed": {}, "cap_usd": engines.CAP_USD}
+        problem = "" if facts.locked else bootstrap.mask(no.text)
     return {"wanted": facts.wanted, "vaults": facts.vaults, "missing": facts.missing,
             "skills": {"changes": facts.changes, "blocked": facts.blocked}, "problem": problem,
             "engines": [{"id": name, "label": e.label, "company": e.company, "country": e.country, "data": e.data,
@@ -774,9 +781,12 @@ ASKS = {
 
 def press(site, _query, body):
     """POST /api/setup {"do", and the fields of ASKS}. 200: done. 202: a job is started. 400: no such request, nothing
-    started or changed. 409: not now, with what the owner reads."""
+    started or changed. 409: not now, with what the owner reads. While the data folder cannot be read, only what makes
+    it readable and a window can be asked for: any other press would go by what looks as if it were not there."""
     given = {name: value for name, value in body.items() if name != "do"}
     ask = ASKS.get(body.get("do")) if isinstance(body.get("do"), str) else None
+    if ask and body["do"] not in ("protect", "open") and not elsewhere(site) and bootstrap.locked(site.data):
+        return _refuse(FOLDER["locked"], "locked")
     if not ask or not ask.fields.keys() <= given.keys() <= ask.fields.keys() | ask.may.keys() \
             or not all({**ask.fields, **ask.may}[name](site, value) for name, value in given.items()):
         return 400, {"error": "request"}
