@@ -152,8 +152,8 @@ def doctor(python, *apps):
 
 
 def _in_doubt(entry):
-    """Whether there is reason to try KakaoTalk's key: it was found on another PC, or the newest run read no talk or ended
-    with 3, and no other was found since. It ends so too when many old talks are gone from the client."""
+    """Whether there is reason to try KakaoTalk's key: it was found on another PC, or the newest run read no talk or
+    ended with 3, and no other was found since. It ends so too when many old talks are gone from the client."""
     found, index = entry["checkpoints"].get("6.5.2", {}).get("at", ""), entry.get("index") or {}
     runs = (entry.get("log") or {}).get("steps") or []
     nothing = index.get("state") in ("ok", "stale") and not index.get("total") or \
@@ -213,7 +213,7 @@ FOLDER = {
     "place": "프로젝트 폴더가 내 사용자 폴더 밖에 있습니다. llm-wiki를 종료하고 폴더를 사용자 폴더 안으로 옮긴 뒤 다시 엽니다.",
     "git": "프로젝트 폴더를 Git으로 받지 않아 수집이 시작되지 않습니다. 사용자 폴더 안에 Git으로 다시 받은 뒤 그 안의 llm-wiki를 엽니다.",
     "locked": "데이터는 그대로 있지만 전에 쓰던 Windows 계정의 것이라 지금 계정으로는 열 수 없습니다. Windows를 다시 설치했거나 폴더를 다른 "
-              "PC에서 가져오면 이렇게 됩니다. ‘데이터 폴더’ 단계에서 지금 계정도 열 수 있게 고칩니다. 지우는 것은 없습니다.",
+              "PC에서 가져오면 이렇게 됩니다. 설정의 ‘데이터 폴더’ 단계에서 지금 계정도 열 수 있게 고칩니다. 지우는 것은 없습니다.",
     "acl": "데이터 폴더를 이 PC의 다른 계정도 열 수 있거나, 폴더의 권한을 읽지 못했습니다. ‘데이터 폴더’ 단계에서 고칩니다.",
     "search": "Windows 검색이 데이터 폴더를 읽고 있습니다. 색인 옵션에서 데이터 폴더의 체크를 지웁니다.",
     "inside": "데이터 폴더가 다른 Git 폴더 안에 있어 수집이 시작되지 않습니다. 사용자 폴더에 있는 .git 폴더를 다른 곳으로 옮깁니다.",

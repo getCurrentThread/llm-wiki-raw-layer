@@ -48,6 +48,13 @@ class Search(Asked):
             {"name": name, "ready": name in ROWS}
             for name in ("claudecode", "discord", "gmail", "kakaotalk", "mattermost", "notion")]}))
 
+    def test_a_data_folder_that_cannot_be_read(self):
+        """After a new Windows the messages are there, and only the rights to them are missing."""
+        with mock.patch.object(messages.bootstrap, "locked", return_value=True):
+            status, body = self.get("/api/messages/apps")
+        self.assertEqual((status, body["error"]), (409, "locked"))
+        self.assertRegex(body["message"], "데이터는 그대로 있지만.*설정의 ‘데이터 폴더’")
+
     def test_who_said_what_when_and_where(self):
         got = self.messages("회의")
         self.assertEqual({shown(row) for row in got["rows"]},

@@ -14,7 +14,9 @@ from rawlayer import registry
 from rawlayer.commands.search import PLACE_KEYS, ask, each, merge, searched
 from rawlayer.core import search as core
 from rawlayer.search import fts
+from tools import bootstrap
 
+from . import setup
 from .find import MARK
 
 SECONDS = 20                # for an app's answer; the app itself waits up to 15 for an index that is being written
@@ -30,6 +32,8 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)      # the server may be 
 
 
 def apps(site, _query, _body):
+    if bootstrap.locked(site.data):         # every app looks as if it had never collected anything then
+        return 409, {"error": "locked", "message": setup.FOLDER["locked"]}
     return 200, {"apps": [{"name": app, "ready": _ready(site, app)} for app in registry.discover()]}
 
 
