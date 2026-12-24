@@ -214,7 +214,9 @@ def needed(job):
 
 
 def sign_in(job):
-    said_by_fetch(job, job.app, "--auth-check")
+    """The archive takes the texts of one account: a sign-in of another one is none for this app."""
+    if said_by_fetch(job, job.app, "--auth-check")[1].get("same_account") is False:
+        raise Failed("account_changed")
 
 
 def adapt(job):
@@ -238,6 +240,9 @@ def secret_file(job):
 
 
 def save_password(job):
+    """The address says whose account it is, so another one than the archive's is not even signed in to."""
+    if archive.same_account(setup.config(job.app)["sources"]["gm_archive"], job.ask["address"].lower()) is False:
+        raise Failed("account_changed")
     file = secret_file(job)
     fsio.atomic_write(file, "".join(job.ask["password"].split()).encode("ascii"))
     set_config(job, {"gm_imap_user": job.ask["address"]})

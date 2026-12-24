@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
+from appkit import archive
 from rawlayer import cli, conf, registry, schedule
 from rawlayer.capture import fsio, paths, precheck
 from rawlayer.capture.config import ConfigError
@@ -602,6 +603,25 @@ class SignIn(World):
         self.assertEqual({k: v[0] for k, v in after.items() if not k.endswith(".prev")},
                          {k: v[0] for k, v in before.items() if not k.endswith(".prev")})
         self.assertEqual(self.at(), ("first", "gmail"))
+
+    def test_another_account_than_the_archives_changes_nothing(self):
+        """Gmail's address says it before any sign-in, Mattermost after one: the archive has the digest of its own."""
+        self.set_up("gmail", "mattermost", to="register")
+        archive.bind(self.config("gmail")["sources"]["gm_archive"], ADDRESS)
+        files = [setup.secret_file("mattermost"), setup_run.held("mattermost")]
+        files[0].write_bytes(b"the session of the archive's account")
+        before, calls = [file.read_bytes() for file in files], len(self.calls)
+        self.ends_with("account_changed", "처음 쓰던 계정으로",
+                       **{**GMAIL, "address": "other@example.com", "password": "x" * 16, "replace": True})
+        self.assertFalse([argv for argv, _given in self.calls[calls:] if "--auth-check" in argv])
+        self.done(**{**GMAIL, "address": ADDRESS.title(), "replace": True})
+        self.says["mattermost"] = [{"status": "authenticated"}, {"status": "authenticated", "same_account": False}]
+        self.ends_with("account_changed", "섞이지 않게",
+                       **{**MATTERMOST, "server": "https://other.planted.example", "replace": True})
+        self.assertEqual([file.read_bytes() for file in files], before)
+        self.says["mattermost"] = [{"status": "authenticated"}, {"status": "authenticated", "same_account": True}]
+        self.done(**{**MATTERMOST, "server": "https://moved.planted.example", "replace": True})
+        self.assertEqual(self.config("mattermost")["mm_url"], "https://moved.planted.example")
 
     def test_the_first_one_that_fails_leaves_no_password(self):
         self.set_up("gmail", to="yours")
