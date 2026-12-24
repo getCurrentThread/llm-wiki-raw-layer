@@ -39,8 +39,9 @@ def progress(site, query, body):
     vault = site.vault(query.get("vault", ""))
     states = {name: ingest(site.data, name) for name in site.names()}   # first: it reads the locks
     held = states[vault.name] == "running"
-    return 200, {"state": states[vault.name], "failed": [name for name, state in states.items() if state == "failed"], **{
-        part: _progress(folder, sources, held and _goes(folder, vault.state / "state.json"), "" if held else _cut(folder))
+    failed = [name for name, state in states.items() if state == "failed"]
+    return 200, {"state": states[vault.name], "failed": failed, **{
+        part: _progress(folder, sources, held, held and _goes(folder, vault.state / "state.json"))
         for part, (folder, sources) in _folders(site.data, vault.name).items()}}
 
 
@@ -68,18 +69,9 @@ def _failed(folder, sources):
     """Whether something in a state folder needs a look: its newest run failed (_run), or an entry has that status: its
     tries are used up, and the runner lets it lie until its file changes."""
     with contextlib.suppress(Exception):    # a file cut off or in use: no screen opens without /api/vaults
-        runs = _kept(_runs, folder / "run.log", False, _cut(folder))
+        runs = _all_runs(folder, False, False)
         return bool(runs and runs[-1]["failed"] or _entries(folder, sources, ("failed",)))
     return False
-
-
-def _cut(folder):
-    """When the call began that a kill cut off, or "": it is in no record, and leaves runner.CALL until the next run.
-    While the lock is held that file is of the call that goes."""
-    with contextlib.suppress(FileNotFoundError):
-        began = (folder / runner.CALL).stat().st_mtime
-        return datetime.datetime.fromtimestamp(began).isoformat(timespec="seconds")
-    return ""
 
 
 def _goes(folder, state):
@@ -91,7 +83,7 @@ def _goes(folder, state):
     return log.exists() and log.stat().st_mtime_ns >= saved
 
 
-def _progress(folder, sources, goes, cut):
+def _progress(folder, sources, held, goes):
     """{"statuses": {status: entries}, "parts": {"files", "total", "done"}, "runs"} of a state folder; `parts` counts
     the entries that go in parts, also those that are done or failed by now."""
     entries = _entries(folder, sources)
@@ -99,7 +91,20 @@ def _progress(folder, sources, goes, cut):
     parts = [(total, e.get("parts_done", 0)) for e in entries if (total := e.get("parts_total") or e.get("parts"))]
     return {"statuses": {status: statuses[status] for status in STATUSES},
             "parts": {"files": len(parts), "total": sum(t for t, _ in parts), "done": sum(d for _, d in parts)},
-            "runs": _kept(_runs, folder / "run.log", goes, cut) or []}
+            "runs": _all_runs(folder, held, goes)}
+
+
+def _all_runs(folder, held, goes):
+    """_runs, and at the end a run that was killed in its first call. No record tells of that one, only runner.CALL, the
+    file that the runner keeps during a call. An error leaves it as well, but logs its own record later than that."""
+    runs = _kept(_runs, folder / "run.log", goes) or []
+    with contextlib.suppress(FileNotFoundError):
+        if not held:
+            began = datetime.datetime.fromtimestamp((folder / runner.CALL).stat().st_mtime)
+            began = began.isoformat(timespec="seconds")
+            if not runs or runs[-1]["end"] != "killed" and runs[-1]["time"] < began:
+                return [*runs, _run("killed", [], {"time": began})][-RUNS:]
+    return runs
 
 
 def _entries(folder, sources, statuses=STATUSES):
@@ -127,11 +132,10 @@ def _read(path, mtime_ns, size):
 
 
 @functools.lru_cache(maxsize=4)
-def _runs(path, mtime_ns, size, goes, cut):
+def _runs(path, mtime_ns, size, goes):
     """The last RUNS runs of run.log, the newest last. A run is the calls before its `run` record. Calls without one
     are of a run that was killed or, at the end of the log when `goes`, of the one that goes now. The log does not say
-    where that one began: calls a killed run left there count as its own until its `run` record tells them apart.
-    `cut` (_cut) is a killed run too, also when no call of it is in the log."""
+    where that one began: calls a killed run left there count as its own until its `run` record tells them apart."""
     runs, calls = [], []
     for rec in _records(path):
         if rec.get("kind") in CALLS:
@@ -149,8 +153,8 @@ def _runs(path, mtime_ns, size, goes, cut):
     if calls and goes:
         runs.append({**_run("running", calls),
                      "last": {k: calls[-1][k] for k in ("time", "outcome", "seconds", "cost_usd")}})
-    elif calls or cut:
-        runs.append(_run("killed", calls, {"time": cut}))
+    elif calls:
+        runs.append(_run("killed", calls))
     return runs[-RUNS:]
 
 
@@ -165,13 +169,15 @@ def _records(path):
 
 def _run(end, calls, last=None):
     """One run for the screen; `last` is the record that ended it. `time` is that of its last call, or of `last` when
-    there was none; `done` counts finished sources (or digests), `restored` the files put back after a damaging call.
+    there was none or it is an error; `done` counts finished sources (or digests), `restored` the files put back after a
+    damaging call.
     `failed`: it was cut short, or made calls and none finished anything, as with a sign-in that expired. Calls that
     failed among others are no failed run: their files are tried again."""
     records = [*calls, last] if last else calls
     raised = RAISED.findall((last or {}).get("traceback", ""))
     idle = bool(calls) and not any(c["done"] or c.get("part_done") for c in calls)
-    return {"time": (calls or records)[-1]["time"], "end": end, "error": raised[-1] if raised else "",
+    return {"time": (records if end == "error" else calls or records)[-1]["time"], "end": end,
+            "error": raised[-1] if raised else "",
             "failed": end != "running" and (end != "ended" or idle),
             "calls": len(calls), "outcomes": collections.Counter(c["outcome"] for c in calls),
             "done": sum(c.get("file_done", c["done"]) for c in calls),      # a part ends its file or not

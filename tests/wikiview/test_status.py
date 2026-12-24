@@ -150,8 +150,29 @@ class Status(unittest.TestCase):
         with runner.locked(log.with_name("ingest.lock")):           # then it is of the call that goes
             self.assertEqual(self.state(), "running")
             self.assertNotIn("killed", [r["end"] for r in self.ask("/api/progress")["ingest"]["runs"]])
+        runner.log(log.parent, {**CALL, "time": "2026-12-02T02:59:00"})             # killed in its second call: one run
+        self.assertEqual([(r["end"], r["calls"]) for r in self.ask("/api/progress")["ingest"]["runs"]],
+                         [("ended", 1), ("killed", 1)])
+        log.unlink()                                                # the first run of all
+        self.assertEqual((self.state(), len(self.ask("/api/progress")["ingest"]["runs"])), ("failed", 1))
         mark.unlink()
         self.assertEqual(self.state(), "")
+
+    def test_a_call_that_raised_is_an_error_not_a_killed_run(self):
+        """The real runner: it leaves the file of the call there, as a kill does."""
+        root, state = self.data / "second-brain", self.data / "jobs/ingest"
+        fixtures.write(root / "raw/sources/gdrive/새 문서 (0b0b0b0b).md", "가" * 100)
+        with (contextlib.redirect_stdout(io.StringIO()),
+              mock.patch.object(runner, "execute", side_effect=FileNotFoundError("claude"))):
+            self.assertEqual(runner.main(["--vault", str(root), "--state", str(state)]), 1)
+        self.assertTrue((state / runner.CALL).exists())
+        last = self.ask("/api/progress")["ingest"]["runs"][-1]
+        self.assertEqual((self.state(), last["end"], last["error"]), ("failed", "error", "FileNotFoundError"))
+        # in the second call, which began after the commit of the first one
+        log = self.write(CALL, {"kind": "run", "status": "error", "traceback": ""})         # 03:00 and 03:01
+        began = datetime.datetime(2026, 12, 1, 3, 0, 30).timestamp()
+        os.utime(log.with_name(runner.CALL), (began, began))
+        self.assertEqual([(r["end"], r["calls"]) for r in self.ask("/api/progress")["ingest"]["runs"]], [("error", 1)])
 
     def test_the_progress_names_the_vaults_that_need_a_look(self):
         self.assertEqual(self.ask("/api/progress")["failed"], ["second-brain", "dev-brain"])
