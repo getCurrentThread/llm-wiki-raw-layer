@@ -129,8 +129,58 @@ class TestKeystoreDerivation(unittest.TestCase):
             self.assertEqual((e["key_hex"], e["header_ok"]), (E.key_for(chat).hex(), True))
         self.assertEqual(h.capture(self.fx, ["edb"]), 0)
         self.assertLessEqual({"kakao:31:msg:1", "kakao:32:msg:3"}, {r["key"] for r in h.records(self.fx)})
-        self.assertTrue(self.derive(b"\x22" * 32))                          # a rotated root: the attention line, an empty keystore
-        self.assertEqual(json.loads(self.fx.keystore.read_text(encoding="utf-8")), {})
+        self.assertTrue(self.derive(b"\x22" * 32))                  # a rotated root: the attention line, the keys stay
+        self.assertEqual(json.loads(self.fx.keystore.read_text(encoding="utf-8")), d)
+
+
+class TestProvisionKeeps(unittest.TestCase):
+    """`setup kakaotalk --provision [--scan]` over a keystore that is there. The client is not running."""
+
+    def setUp(self):
+        self.fx = Fixture()
+        self.addCleanup(shutil.rmtree, self.fx.base, onexc=h._force)
+        self.cfg = {"data_root": str(self.fx.data_root),
+                    "sources": {"kakao_user_dir": str(self.fx.user_dir), "keystore": str(self.fx.keystore)}}
+        for chat in (51, 52, 53, 54):
+            E.place_room(self.fx, chat, [E.msg(chat, 1)], E.key_for(chat))
+        self.found = {}                                             # what the memory of the client gives: {chat: key}
+        for name, value in (("_find_pid", lambda: None), ("scan_memory_keys", self.scan)):
+            self.enterContext(mock.patch.object(wincrypt, name, value))
+
+    def scan(self, targets):
+        by_name = {f"chatLogs_{chat}.edb": key for chat, key in self.found.items()}
+        return {p: by_name[Path(p).name] for p, _ct, _iv in targets if Path(p).name in by_name}, 1
+
+    def provision(self, old, deks, root=ROOT, **how):
+        """The keys of the keystore afterwards, {relpath: (key, header_ok)}; before it `old` was there."""
+        self.fx.keystore.write_text(json.dumps(old), encoding="utf-8")
+        (self.fx.user_dir / "appstate.dat").write_bytes(store(deks))
+        provision.install_root(provision.root_path(self.fx.data_root), root)
+        self.said = provision.provision(self.cfg, lambda _msg: None, **how)
+        now = json.loads(self.fx.keystore.read_text(encoding="utf-8"))
+        return {rel: (e["key_hex"], e["header_ok"]) for rel, e in now.items()}
+
+    @staticmethod
+    def entries(keys, ok=True):
+        return {room(chat): {"chatId": str(chat), "key_hex": key.hex(), "header_ok": ok} for chat, key in keys.items()}
+
+    def test_an_old_key_that_still_opens_its_room_stays(self):
+        old = {**self.entries({51: E.key_for(9), 52: E.key_for(52), 53: E.key_for(53), 99: E.key_for(99)}),
+               **self.entries({54: E.key_for(54)}, ok=None), "chat_data\\chatLogs_55.edb": "no entry"}
+        got = self.provision(old, {room(51): E.key_for(51), room(52): E.key_for(8)})
+        self.assertEqual(got, {room(51): (E.key_for(51).hex(), True),       # the old one opened it no more
+                               room(52): (E.key_for(52).hex(), True),       # the store's does not open it
+                               room(53): (E.key_for(53).hex(), True),       # the store does not know it
+                               room(54): (E.key_for(54).hex(), True)})      # nor this one; no file is there of 99
+        self.assertEqual(self.said, [])
+
+    def test_a_scan_that_finds_some_keys_loses_no_other(self):
+        """Without a live root the client's memory has the keys of the rooms that are open in it alone."""
+        self.found = {52: E.key_for(52)}
+        got = self.provision(self.entries({51: E.key_for(51), 52: E.key_for(9)}), {room(51): E.key_for(51)},
+                             root=b"\x22" * 32, scan=True)
+        self.assertEqual(got, {room(51): (E.key_for(51).hex(), True), room(52): (E.key_for(52).hex(), True)})
+        self.assertRegex(" ".join(self.said), "2 of 4")
 
 
 class TestCaptureUnwraps(unittest.TestCase):
