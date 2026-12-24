@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""The commands over the wiki vaults: `search wiki` (SEARCH) and `view` (VIEW)."""
+"""The commands over the wiki vaults: `search wiki` (SEARCH), `view` (VIEW) and `app` (APP)."""
 import argparse
 import contextlib
 import itertools
@@ -36,6 +36,16 @@ is now at the next request. The browser's history keeps the names of the pages o
 browser that syncs its history sends them along; a private window keeps none. Ctrl+C ends it.
 
 Exit codes: 0 ended by Ctrl+C | 2 refused (usage, no vault in the data folder) | 75 the port is taken | 1 error."""
+APP = """python -s -B manage.py app [--data DIR]
+
+The viewer without a terminal, what llm-wiki.exe starts (tools/build_exe.py): a window of its own and an icon beside
+the clock. Closing the window ends nothing: a click on the icon, or another start, brings it back. The icon's menu ends
+the app. There is one app per data folder, which needs no vault yet. Its server is `view`'s, on port 8766 or any free
+one, and the address of its window opens it only once. What the window keeps (sizes, history) and a log of starts, ends
+and errors are in %LOCALAPPDATA%\\llm-wiki. It does not run elevated.
+
+Exit codes: 0 ended by the menu, or shown by the app that already runs | 3 refused or an error, told in a message box |
+2 usage."""
 
 
 def search_wiki(argv):
@@ -99,10 +109,22 @@ def _lines(env):
                       *(" | ".join(r[k] for k in ("updated", "vault", "title", "path", "snippet")) for r in rows)])
 
 
+def app(argv):
+    from wikiview import app as viewer  # noqa: PLC0415 -- it needs Windows
+    s.setup_stdio()
+    p = _parser("app", APP)
+    _data_option(p)
+    return viewer.main(p.parse_args(argv).data)
+
+
+def _parser(name, text):
+    return argparse.ArgumentParser(prog=f"manage.py {name}", description=text.partition("\n\n")[2],
+                                   formatter_class=argparse.RawDescriptionHelpFormatter)
+
+
 def view(argv):
     s.setup_stdio()
-    p = argparse.ArgumentParser(prog="manage.py view", description=VIEW.partition("\n\n")[2],
-                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = _parser("view", VIEW)
     p.add_argument("--port", type=int, default=8765, help="0 takes any free one (default 8765)")
     p.add_argument("--no-open", action="store_true", help="only print the address")
     _data_option(p)

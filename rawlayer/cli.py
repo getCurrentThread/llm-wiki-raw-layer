@@ -44,6 +44,11 @@ def wants_json(argv):
 
 
 # ---- the bodies: each imports its module when it runs, so a command loads only what it needs
+def app(_app, argv):
+    from .commands import wiki  # noqa: PLC0415
+    return wiki.app(argv)
+
+
 def capture(app, argv):
     from .commands import capture  # noqa: PLC0415
     return capture.main([app] + argv)
@@ -104,6 +109,8 @@ def view(app, argv):
 
 
 COMMANDS = {
+    "app": Command(app, "the viewer in a window of its own with an icon beside the clock, no terminal: what "
+                   "llm-wiki.exe starts", "[--data DIR]"),
     "capture": Command(capture, "the capture+index pipeline: the scheduled task's body and a manual run (logged in "
                        "task.log)", "[--origins a,b] [--rebuild-index] [--config CFG]", "required", True),
     "check": Command(check, "the apps keep the app contract and keep clear of each other (origins, source keys, "
