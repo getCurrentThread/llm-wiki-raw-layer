@@ -10,8 +10,8 @@ with the next press, and one with nothing left to do writes nothing.
 
 The file holds the texts of this module and numbers. What a child prints is only looked through for the lines this
 module knows (WHY), and a secret goes from the request to a child's stdin or into its file, nowhere else. While a job
-replaces a credential, a keystore or a config, the old one lies beside it (Job.keep): a job that fails puts it back, and
-after one that was stopped the app's next job does.
+replaces a credential or a keystore, the old one lies beside it (Job.keep): a job that fails puts it back, and after one
+that was stopped the app's next job asks whether what is there now is good (settle).
 
 Three more words, for what must not stand on a command line or needs an app or a library in its process:
   rooms <app>      {name of a room: how many rooms `collect` takes it for} as JSON, the one with the newest text first
@@ -63,7 +63,7 @@ class Job:
         self.file, self.ask, self.what = file, ask, ask["do"]
         self.app = ask.get("app") or (self.what if self.what in APPS else None)
         self.replace = ask.get("replace")
-        self.seen, self.whole = {}, False
+        self.seen, self.whole, self.was = {}, False, {}
         self.told = {"what": self.what, "app": self.app, "state": "running", "step": "시작하는 중입니다.",
                      "at": f"{setup._now():%Y-%m-%dT%H:%M:%SZ}", "seconds": 0, "counts": {}, "reason": "",
                      "message": "", "apps": {}, "differs": {}}
@@ -109,35 +109,97 @@ class Job:
                                      "--python", sys.executable, "--dry-run")[2]
         return why(said or "") or "error"
 
-    def keep(self, file):
-        """Lay aside what the file is now, before the job replaces it: until accept() or put_back()."""
-        file.parent.mkdir(parents=True, exist_ok=True)
-        fsio.atomic_write(setup.kept(file), file.read_bytes() if file.is_file() else b"")
+    def keep(self, file, *names):
+        """Lay aside what the file is now, of a config the values of `names`, before the job replaces it: until accept()
+        or put_back(). What a stopped job laid aside and nobody could ask about stays there."""
+        if names:
+            now = fsio.read_json(file)
+            was = json.dumps({name: now.get(name) for name in names}).encode()
+        else:
+            was = file.read_bytes() if file.is_file() else b""
+        self.was[file] = was
+        if not setup.kept(file).is_file():
+            file.parent.mkdir(parents=True, exist_ok=True)
+            fsio.atomic_write(setup.kept(file), was)
 
 
 def held(app):
     return registry.default_config(app)
 
 
-def aside(app):
-    """[(file, what it was)] of the app's files that a job laid aside."""
-    files = [file for file in (held(app), setup.secret_file(app)) if file] if app else []
-    return [(file, old) for file in files if (old := setup.kept(file)).is_file()]
+def back(file, was):
+    """The file is again what it `was` (setup.kept)."""
+    if file.name == "config.json":
+        bootstrap.write_config(file, setup.undone(fsio.read_json(file), json.loads(was)))
+    elif not was:
+        file.unlink(missing_ok=True)
+    elif not file.is_file() or file.read_bytes() != was:
+        fsio.atomic_write(file, was)
 
 
-def put_back(app):
-    for file, old in aside(app):
-        was = old.read_bytes()
-        if not was:
-            file.unlink(missing_ok=True)
-        elif not file.is_file() or file.read_bytes() != was:
-            fsio.atomic_write(file, was)
-        old.unlink()
+def put_back(job):
+    """A job that failed leaves its files as it found them."""
+    for file, was in job.was.items():
+        back(file, was)
+    in_question(job.app)
 
 
-def accept(app):
-    for _file, old in aside(app):
-        old.unlink()
+def accept(job):
+    """What passed the gate is no longer in question."""
+    files, job.was = job.was, {}
+    for file in files:
+        setup.kept(file).unlink(missing_ok=True)
+
+
+def in_question(app):
+    """The app's files that a job has changed and neither accepted nor put back. Of one that is as it was nothing stays
+    aside."""
+    found = setup.aside(app) if app else []
+    for file, same in found:
+        if same:
+            setup.kept(file).unlink(missing_ok=True)
+    return [file for file, same in found if not same]
+
+
+def settle(job):
+    """What a stopped job left is asked, not thrown away: the owner or an agent may have put it right since. What is good
+    stays, of what is refused the one from before comes back, and without an answer nothing changes. A new sign-in needs
+    no answer to that."""
+    files = in_question(job.app)
+    if not files:
+        return
+    job.write(step="멈춘 작업이 남긴 것을 확인하는 중입니다.")
+    entry = job.look(job.app)["apps"][job.app]
+    if setup.place(job.app, {**entry, "cut": False}) <= PATH.index("yours") or entry.get("library") is False:
+        return                                  # there is nothing whole to ask, or nothing to ask it with
+    try:
+        good = is_good(job)
+    except Failed:
+        if job.what in APPS:
+            return
+        raise
+    for file in files:
+        old = setup.kept(file)
+        if not good:
+            back(file, old.read_bytes())
+        elif not setup.fetches(job.app):
+            also(job.app, entries(old))
+        old.unlink(missing_ok=True)
+    if job.what in APPS:
+        job.replace = True                      # the server let it through while that was in question
+
+
+def is_good(job):
+    """Whether the credential that is there opens what it is for; Failed when that cannot be said now."""
+    if not setup.fetches(job.app):
+        return opens(job.app)
+    try:
+        sign_in(job)
+    except Failed as no:
+        if no.reason in ("auth_required", "auth_failed", "account_changed", "mfa_required"):
+            return False
+        raise
+    return True
 
 
 # ---------- what a command said
@@ -269,12 +331,12 @@ def save_password(job):
         raise Failed("account_changed")
     file = secret_file(job)
     fsio.atomic_write(file, "".join(job.ask["password"].split()).encode("ascii"))
+    job.keep(held(job.app), "gm_imap_user")
     set_config(job, {"gm_imap_user": job.ask["address"]})
 
 
 def set_config(job, values):
     """Values that nobody else should read, a room or an address: they go in by stdin."""
-    job.keep(held(job.app))
     job.done(BOOT, "config", "set", job.app, "-", given=json.dumps(values), ok=(0, 3))      # 3: more is to fill in
 
 
@@ -286,6 +348,7 @@ def log_in(job):
     if "mm_exclude_patterns" in placeholders(setup.config(job.app)):
         values["mm_exclude_patterns"] = []
     if values:
+        job.keep(held(job.app), *values)
         set_config(job, values)
     said_by_fetch(job, job.app, "--login", given="\n".join(
         [job.ask["login"], job.ask["password"], "".join(job.ask["code"].split()), ""]))
@@ -317,19 +380,26 @@ def find_key(job):
     file = setup.secret_file(job.app)
     if rc not in (0, 3) or not file or fsio.snap(file) == was or not setup.holds(file):
         raise Failed(why(out + err) or "no_key")
-    from kakaotalk import provision  # noqa: PLC0415 -- of this app alone
-    folder, now = client(job.app), entries(file)
-    stay = {rel: {**entry, "header_ok": True} for rel, entry in old.items()
-            if not opened(now, rel) and fits(folder, rel, entry)}
-    if stay:
-        now |= stay
-        provision.write_keystore(str(file), now)
-    rooms = [p.name for p in folder.glob("chat_data/*.edb") if ROOM.fullmatch(p.name)]
+    now = also(job.app, old)
+    rooms = [p.name for p in client(job.app).glob("chat_data/*.edb") if ROOM.fullmatch(p.name)]
     keys = sum(opened(now, f"chat_data\\{name}") for name in rooms)
     if rooms and not keys:
         raise Failed("no_key")
     job.count(keys=keys, rooms=len(rooms))
     job.seen[job.app]["checkpoints"].pop("6.5.2", None)     # a new key, a new mark
+
+
+def also(app, old):
+    """What the keystore holds, once each key of the `old` one that still opens its room is in it too."""
+    from kakaotalk import provision  # noqa: PLC0415 -- of this app alone
+    file, folder = setup.secret_file(app), client(app)
+    now = entries(file)
+    stay = {rel: {**entry, "header_ok": True} for rel, entry in old.items()
+            if not opened(now, rel) and fits(folder, rel, entry)}
+    if stay:
+        now |= stay
+        provision.write_keystore(str(file), now)
+    return now
 
 
 def client(app):
@@ -720,12 +790,21 @@ def recount(job):
 
 
 def send(job):
-    """llm.md 13.4 to 13.6 set the config, count, then export. Here the choice is stored last: that the config names a
-    vault is what says that the app was sent (setup.sent), and after an export that failed it must not. Until then the
-    rooms and the month go to `collect` as arguments. With nothing to send yet the choice is all there is to do. That of
-    an earlier one stays, unless the owner replaces it (setup._may_send)."""
+    """llm.md 13.4 to 13.6 set the config, count, then export. Here the choice is stored last (choice): that the config
+    names a vault is what says that the app was sent (setup.sent), and after an export that failed it must not. Until
+    then the rooms and the month go to `collect` as arguments."""
     if job.told["counts"]["files"]:
         collect(job)
+
+
+def all_sent(job):
+    if collect(job, "--dry-run").get("written") != 0:
+        raise Failed("unsent")
+
+
+def choice(job):
+    """With nothing to send yet it is all there is to do. That of an earlier sending stays, unless the owner replaces it
+    (setup._may_send)."""
     before = setup.config(job.app).get(wiki_key(job.app, "project"))
     if before and not job.replace:
         return
@@ -733,11 +812,6 @@ def send(job):
     if not before:
         values["project"] = str(data() / APPS[job.app].vault)
     set_config(job, {wiki_key(job.app, name): value for name, value in values.items()})
-
-
-def all_sent(job):
-    if numbers(job.done("manage.py", "collect", job.app, "--dry-run")[1]).get("written") != 0:
-        raise Failed("unsent")
 
 
 # ---------- the jobs
@@ -775,7 +849,7 @@ JOBS = {
     "tasks": [Step("위키 예약을 등록하는 중입니다.", tasks)],
     "count": [Step("보낼 파일을 세는 중입니다.", count)],
     "send": [Step("보낼 파일을 다시 세는 중입니다.", recount), Step("위키로 보내는 중입니다.", send),
-             Step("모두 보냈는지 확인하는 중입니다.", all_sent)],
+             Step("모두 보냈는지 확인하는 중입니다.", all_sent), Step("고른 범위를 저장하는 중입니다.", choice)],
 }
 # The card of PATH that a job is for: with a later one next there is nothing to do, with an earlier one that comes first
 CARD = {"make": "make", "moved": "moved", "look": "yours", "gmail": "yours", "mattermost": "yours", "library": "key",
@@ -786,16 +860,15 @@ GIVEN = ("look", "gmail", "mattermost")     # these are pressed again on purpose
 def work(job):
     """Run the job to its end, which its file then tells."""
     try:
-        put_back(job.app)               # a job that was stopped could not
+        settle(job)
         already = steps(job)
-        accept(job.app)
         job.write(state="done", message=ALREADY if already else done_text(job))
     except Exception as e:  # noqa: BLE001 -- nobody sees a traceback; the type and place of an error hold no text
         reason = e.reason if isinstance(e, Failed) else "error"
         if not isinstance(e, Failed):
             job.told["fault"] = fault(e)
-        with contextlib.suppress(OSError):      # then the next job does it
-            put_back(job.app)
+        with contextlib.suppress(OSError, ValueError):      # then the next job asks
+            put_back(job)
         each = " ".join(f"{APPS[app].name}: {text(why, app)}" for app, why in getattr(e, "apps", {}).items())
         job.write(state="failed", reason=reason, message=each or text(reason, job.app, job.ask.get("engine")))
 
@@ -818,7 +891,7 @@ def steps(job):
             went.append(step.run(job))
             if step.mark and went[-1] is not False:
                 job.mark(job.app, step.mark)
-                accept(job.app)         # what passed the gate is no longer in question
+                accept(job)
     return went == [False]
 
 

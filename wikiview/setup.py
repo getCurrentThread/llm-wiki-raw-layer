@@ -77,22 +77,42 @@ def fetches(app):
 
 
 def kept(file):
-    """Beside a file that a job replaces: what it was, empty when there was none. It goes when the job ends. After one
-    that was stopped it is still there: the app's next job puts it back before all else, so the file counts as that."""
+    """Beside a file that a job replaces: what it was, empty when there was none, and of a config only the values that
+    the job sets, null for one it did not have. It goes when the job ends. After one that was stopped it is still there
+    until the app's next job has asked which of the two is good (setup_run.settle)."""
     return file.with_name(file.name + ".before")
 
 
-def _stands(file):
-    return old if os.path.isfile(old := kept(file)) else file
+def aside(app):
+    """[(file, whether it is as it was)] of the app's files that a job laid aside."""
+    files = (registry.default_config(app), secret_file(app))
+    return [(file, _as_it_was(file)) for file in files if file and os.path.isfile(kept(file))]
 
 
-def config(app):
-    """The app's config.json, {} when it is not there or cannot be read."""
+def _as_it_was(file):
+    if file.name == "config.json":
+        return undone(held := _json(file), _json(kept(file))) == held
+    return (file.read_bytes() if file.is_file() else b"") == kept(file).read_bytes()
+
+
+def undone(held, was):
+    """A config with the values that a job set as they were."""
+    return {name: value for name, value in {**held, **was}.items() if value is not None or name not in was}
+
+
+def _json(file):
     try:
-        found = fsio.read_json(_stands(registry.default_config(app)))
+        found = fsio.read_json(file)
     except (OSError, ValueError):
         return {}
     return found if isinstance(found, dict) else {}
+
+
+def config(app):
+    """The app's config.json, {} when it is not there or cannot be read. What a stopped sign-in set in it does not count
+    until that was asked."""
+    file = registry.default_config(app)
+    return undone(_json(file), _json(kept(file)))
 
 
 def secret_file(app):
@@ -110,8 +130,9 @@ def holds(file):
 
 
 def has_secret(app):
+    """Whether there is one that is replaced only when asked for: what a stopped job left is none yet."""
     file = secret_file(app)
-    return bool(file and holds(_stands(file)))
+    return bool(file and holds(old if os.path.isfile(old := kept(file)) else file))
 
 
 def _unset(app, option):
@@ -136,19 +157,26 @@ def child(python, argv, given="", timeout=LIMIT):
 def doctor(python, *apps):
     """The report of doctor, of these apps alone when any is named; ValueError when it gave none. The marks that hold on
     one Windows only, of the task and of KakaoTalk's key, are left out when another one made them, and `came` says that
-    some mark of the app is of another one. `cut`: a job that was to replace its credential has not ended well.
-    `shut`: KakaoTalk's key that is there opens no room."""
+    some mark of the app is of another one. `cut`: a job that was to replace its sign-in was stopped, and the one that is
+    there was not asked since. `shut`: KakaoTalk's key that is there opens no room."""
     report = json.loads(child(python, ["tools/bootstrap.py", "doctor", "--json",
                                        *(x for app in apps for x in ("--app", app))])[1])
     for app, entry in report["apps"].items():
         marks = entry.get("checkpoints") or {}
         others = {gate for gate, mark in marks.items() if not bootstrap.of_this_pc(mark)}
-        entry["came"], entry["cut"] = bool(others), bool((file := secret_file(app)) and os.path.isfile(kept(file)))
+        entry["came"], stopped = bool(others), _stopped(app)
         entry["checkpoints"] = {gate: mark for gate, mark in marks.items()
                                 if not (gate in others and gate in (*bootstrap.ON_THIS_PC, "6.5.2"))}
-        entry["shut"] = not fetches(app) and _in_doubt(entry) and \
+        entry["cut"] = fetches(app) and stopped
+        entry["shut"] = not fetches(app) and (stopped or _in_doubt(entry)) and \
             child(python, ["-m", "wikiview.setup_run", "opens", app])[1].strip() != "true"
     return report
+
+
+def _stopped(app):
+    with contextlib.suppress(OSError):          # a job that ends now takes them away
+        return not all(same for _file, same in aside(app))
+    return False
 
 
 def _in_doubt(entry):
@@ -177,7 +205,7 @@ def place(app, entry):
     elif held.get("moved"):
         card = "moved"
     elif entry["cut"]:
-        card = "yours" if fetches(app) else "key"
+        card = "yours"
     elif step == "6.5.2" or general not in ("5.1", "5.3") and entry["shut"]:
         card = "key"
     elif step == "8":

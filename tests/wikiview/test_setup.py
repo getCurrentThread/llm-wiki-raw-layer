@@ -250,9 +250,37 @@ class World(Home):
     def go(self, **ask):
         """What the job of a press left in its file. Whatever its end, no second copy of a secret stays."""
         self.assertEqual(self.press(**ask), (202, {"started": True}))
-        self.assertEqual([*self.data.rglob("*.before")], [])
+        self.assertEqual(self.aside(), [])
         key = setup.ASKS[ask["do"]].key
         return setup.running(self.site, {}, None)[1]["jobs"][ask["app"] if key == "app" else key]
+
+    def killed(self, nth, after, **ask):
+        """Whether the job of a press was killed at its nth command, before that or after it."""
+        count = itertools.count(1)
+        return self.killed_at(lambda _argv: next(count) == nth, after, **ask)
+
+    def killed_at(self, which, after=True, **ask):
+        """The same at the command that has this word."""
+        def child(python, argv, given="", timeout=None):
+            now = which(argv) if callable(which) else which in argv
+            if now and not after:
+                raise Killed
+            answer = self.child(python, argv, given, timeout)
+            if now:
+                raise Killed
+            return answer
+        with mock.patch.object(setup, "child", child):
+            try:
+                self.press(**ask)
+            except Killed:
+                return True
+        return False
+
+    def credential(self, app):
+        """What a sign-in or a search for the key replaces."""
+        file, held = setup.secret_file(app), self.config(app)
+        return file.read_bytes() if file.is_file() else None, [
+            held.get(name) for name in ("gm_imap_user", "mm_url", "mm_exclude_patterns")]
 
     def ends_with(self, reason, says, **ask):
         """The job fails for this reason, and what the owner reads has these words."""
@@ -305,6 +333,19 @@ class World(Home):
         """The files are counted, and then that many are sent."""
         files = self.done(do="count", **some)["counts"]["files"]
         return self.done(do="send", files=files, **some, **dict(replace))
+
+    def aside(self):
+        return [*self.data.rglob("*.before")]
+
+    def copied(self):
+        """What makes this home again what it is now."""
+        copy = Path(self.enterContext(tempfile.TemporaryDirectory()), "home")
+        shutil.copytree(self.home, copy)
+
+        def again():
+            shutil.rmtree(self.home)
+            shutil.copytree(copy, self.home)
+        return again
 
     def marks(self, app):
         return set(B.read_checkpoints(paths.data_root(app)))
@@ -754,58 +795,106 @@ class SignIn(World):
         self.assertEqual(self.config("mattermost")["mm_url"], "https://moved.planted.example")
 
     def test_a_sign_in_that_is_stopped(self):
-        """Killed before and after each command of its job. Until the new one passed its gate the one from before counts:
-        it is back with the next press, whichever that is, and the same press goes on without a word about replacing."""
-        other = {"gmail": {**GMAIL, "password": "x" * 16}, "mattermost": MATTERMOST, "kakaotalk": KAKAO}
-        for app, (first, after) in itertools.product(other, ((True, False), (True, True), (False, False), (False, True))):
-            for nth in range(1, 10):
-                with self.subTest(app=app, first=first, after=after, nth=nth):
-                    fresh = World()
-                    fresh.setUp()
-                    try:
-                        if not self.stopped(fresh, app, other[app], first, after, nth):
+        """Killed before and after each command of its job. The next press, another one or the same, asks what is there
+        now: what is good stays, of what is refused the one from before comes back, and without an answer nothing
+        changes. The same press goes on then without a word about replacing."""
+        for app, first in itertools.product(("gmail", "mattermost", "kakaotalk"), (True, False)):
+            pc = World()
+            pc.setUp()
+            self.addCleanup(pc.doCleanups)
+            pc.set_up(app, to="register" if not first else "key" if app == "kakaotalk" else "yours")
+            if not first:
+                setup.secret_file(app).write_bytes(b'{"one": "from before"}')
+            pc.key = json.dumps({"new": {"key_hex": "0b" * 32}}).encode()
+            again, seen = pc.copied(), []
+            for after in (True, False):
+                for nth in range(1, 10):
+                    again()
+                    with self.subTest(app=app, first=first, after=after, nth=nth):
+                        if not self.stopped(pc, app, first, after, nth, seen):
                             break
-                    finally:
-                        fresh.doCleanups()
-            else:
-                self.fail("a job of more commands than were looked at")
+                else:
+                    self.fail("a job of more commands than were looked at")
 
-    def stopped(self, pc, app, ask, first, after, nth):
-        """Whether the job has an nth command. `first`: there was no credential before."""
-        card = "key" if app == "kakaotalk" else "yours"
-        pc.set_up(app, to=card if first else "register")
-        at, child, calls, was = pc.at(), setup.child, itertools.count(1), None if first else b'{"one": "from before"}'
-        if was:
-            setup.secret_file(app).write_bytes(was)
-
-        def killed(python, argv, given="", timeout=None):
-            if (now := next(calls)) == nth and not after:
-                raise Killed
-            answer = child(python, argv, given, timeout)
-            if now == nth:
-                raise Killed
-            return answer
-        pc.key = b'{"b": {"x": 1}}'
-        with mock.patch.object(setup, "child", killed):
-            try:
-                setup.press(pc.site, {}, {**ask, **({} if first else {"replace": True})})
-            except Killed:
-                pass
-            else:
-                return False
-        passed = app == "kakaotalk" and "defaults" in pc.calls[-1][0]       # which comes after the gate of the key
-        self.assertEqual(pc.look()["jobs"][app]["message"], setup.STOPPED)
-        if first and setup.has_secret(app):
-            self.assertEqual(pc.at(), ("first", app))
+    def stopped(self, pc, app, first, after, nth, seen):
+        """Whether the job has an nth command. `first`: there was no credential before. `seen`: what stops left that
+        were looked at."""
+        ask = {"gmail": {**GMAIL, "password": "x" * 16}, "mattermost": {**MATTERMOST, "server": SERVER + "/new"},
+               "kakaotalk": KAKAO}[app] | ({} if first else {"replace": True})
+        at, before = pc.at(), pc.credential(app)
+        if not pc.killed(nth, after, **ask):
+            return False
+        look, left = pc.look(), pc.credential(app)
+        self.assertEqual(look["jobs"][app]["message"], setup.STOPPED)
+        if (now := (left, pc.marks(app), [p.read_bytes() for p in pc.aside()])) in seen:
             return True
-        if after and not passed:                            # another press than the one that was stopped
-            pc.go(do="library" if app == "kakaotalk" else "look", app=app)
-            self.assertEqual(setup.secret_file(app).read_bytes() if setup.has_secret(app) else None, was)
-        self.assertEqual(setup.has_secret(app), not first)
-        pc.done(**ask, **({} if first else {"replace": True}))
-        self.assertTrue(setup.has_secret(app))
-        self.assertEqual(pc.at(), ("first", app) if first else at)
+        seen.append(now)
+        whole = look["apps"][app]["step"] not in ("5.3", "6.1.3", "6.4")        # else there is nothing to ask of it yet
+        asked, again = left != before and whole and pc.aside(), pc.copied()
+        for answer, same in itertools.product(("good", "refused", "silent") if asked else ("good",), (False, True)):
+            if (app, answer, same) == ("kakaotalk", "silent", True):
+                continue                                                        # its card has the tool for the key first
+            with self.subTest(answer=answer, same=same):
+                again()
+                pc.opening = {"0b" * 32} if answer == "good" else set()
+                pc.library = (app, answer) != ("kakaotalk", "silent")
+                pc.says[app] = [] if answer == "good" else [
+                    {"status": "auth_required" if answer == "refused" else "transport_error"}]
+                if not same:
+                    pc.press(do="library" if app == "kakaotalk" else "look", app=app)
+                    self.assertEqual(pc.credential(app), before if answer == "refused" else left)
+                    self.assertEqual(bool(pc.aside()), left != before and (answer == "silent" or not whole))
+                    pc.library = True
+                if not first or pc.aside() or pc.at() == at:
+                    pc.done(**ask)
+                self.assertEqual(pc.aside(), [])
+                self.assertEqual((setup.has_secret(app), pc.at()), (True, ("first", app) if first else at))
         return True
+
+    def test_a_key_that_was_put_right_after_a_stopped_search_stays(self):
+        """By hand, as llm.md 6.5 says it. A key of before that still opens its room goes on beside the new ones."""
+        for first in (True, False):
+            with self.subTest(first=first):
+                pc = World()
+                pc.setUp()
+                self.addCleanup(pc.doCleanups)
+                pc.set_up("kakaotalk", to="key" if first else "register")
+                old, new = ({f"chat_data\\chatLogs_{n}.edb": {"key_hex": key * 32, "header_ok": True}}
+                            for n, key in ((1, "0a"), (2, "0b")))
+                file, pc.opening = setup.secret_file("kakaotalk"), {"0a" * 32, "0b" * 32}
+                if not first:
+                    file.write_text(json.dumps(old), encoding="utf-8")
+                self.assertTrue(pc.killed_at("--scan", **KAKAO, **({} if first else {"replace": True})))
+                file.write_text(json.dumps(new), encoding="utf-8")
+                self.assertEqual(pc.at(), ("first", "kakaotalk") if first else ("register", None))
+                pc.done(do="library", app="kakaotalk")
+                self.assertEqual(json.loads(file.read_text("utf-8")), new if first else {**old, **new})
+
+    def test_only_what_the_stopped_sign_in_had_set_comes_back(self):
+        """Not the config as a whole: an agent may have changed another value since."""
+        self.set_up("mattermost", to="register")
+        self.assertTrue(self.killed_at("--login", **{**MATTERMOST, "server": SERVER + "/new", "replace": True}))
+        self.command("config", "set", "mattermost", "mm_exclude_patterns", '["one"]')
+        held = self.config("mattermost")
+        self.assertEqual(held["mm_url"], SERVER + "/new")
+        self.says["mattermost"] = [{"status": "auth_required"}]
+        self.done(do="look", app="mattermost")
+        self.assertEqual(self.config("mattermost"), {**held, "mm_url": SERVER})
+
+    def test_an_address_that_never_answers_can_be_put_right(self):
+        """After a stop every press asks the one that is there. The sign-in with another address does not wait for it."""
+        self.set_up("mattermost", to="register")
+        self.assertTrue(self.killed_at("--login", **{**MATTERMOST, "server": SERVER + "/wrong", "replace": True}))
+        there, no = self.credential("mattermost"), [{"status": "transport_error"}]
+        for ask in ({"do": "look", "app": "mattermost"}, {"do": "count", "app": "mattermost", "since": None, "rooms": None},
+                    {**MATTERMOST, "server": SERVER + "/also-wrong", "replace": True}):
+            self.says["mattermost"] = no * 2
+            self.assertEqual(self.press(**ask)[0], 202)
+            self.assertEqual(self.look()["jobs"]["mattermost"]["reason"], "transport_error")
+            self.assertEqual((self.credential("mattermost"), self.at()), (there, ("yours", "mattermost")))
+        self.says["mattermost"] = no[:]
+        self.done(**MATTERMOST, replace=True)
+        self.assertEqual((self.config("mattermost")["mm_url"], self.at()), (SERVER, ("register", None)))
 
     def test_the_first_one_that_fails_leaves_no_password(self):
         self.set_up("gmail", to="yours")
@@ -1175,6 +1264,25 @@ class Wiki(World):
         look = self.look()
         self.assertEqual((look["apps"]["discord"]["sent"], look["apps"]["discord"]["step"], look["now"]["card"]),
                          (True, "8", "tasks"))
+
+    def test_a_sending_that_is_stopped(self):
+        """The choice is stored last, by one command, so nothing is laid aside and nothing has to come back."""
+        some = {"app": "gmail", "since": "2026-11", "rooms": None}
+        self.set_up("gmail", to="send")
+        files, again = self.done(do="count", **some)["counts"]["files"], self.copied()
+        for nth in range(1, 9):
+            again()
+            self.files = {}
+            if not self.killed(nth, True, do="send", files=files, **some):
+                break
+            with self.subTest(nth=nth):
+                stored = "set" in self.calls[-1][0]
+                self.assertEqual((self.look()["apps"]["gmail"]["sent"], self.aside()), (stored, []))
+                self.command("config", "set", "gmail", "gm_exclude_labels", '["SPAM"]')
+                self.send(**some)
+                held = self.config("gmail")
+                self.assertEqual((held["gm_exclude_labels"], held["gm_wiki_since"]), (["SPAM"], "2026-11"))
+        self.assertTrue(stored)
 
     def test_rooms_of_one_name(self):
         self.set_up("discord", to="send")
