@@ -10,7 +10,7 @@ import random
 import shutil
 import unittest
 from collections import Counter
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import BaseHandler
 from urllib.response import addinfourl
@@ -438,6 +438,55 @@ class TestHttp(unittest.TestCase):
             self.assertFalse(path.exists())
             with self.assertRaisesRegex(FetchError, "unsafe_token_path"):
                 token("relative-token.txt")
+
+
+class TestLogin(Base):
+    """`python -m mattermost.fetch --login` at a terminal and with the answers piped in, against a server that wants a
+    code from one account."""
+
+    def setUp(self):
+        super().setUp()
+        self.token = self.fx.base / "token.txt"
+        self.fx.write_config(mm_url=URL, mm_token_file=str(self.token))
+        self.sent = []
+
+    def server(self, req, timeout=None):
+        body = json.loads(req.data)
+        self.sent.append(body)
+        if (body["login_id"], body["password"]) not in (("plain", " 비밀 pw"), ("careful", " 비밀 pw")):
+            raise http_error(401, b'{"id": "api.user.login.invalid_credentials_email_username"}')
+        if body["login_id"] == "careful" and body.get("token") != "123456":
+            raise http_error(401, b'{"id": "mfa.validate_token.authenticate.app_error"}')
+        return answer({"id": ME}, {"Token": "session-token"})
+
+    def login(self, stdin):
+        out, err = io.StringIO(), io.StringIO()
+        with patch("rawlayer.capture.precheck.check"), patch.object(fetch, "_OPEN", self.server), \
+                patch("sys.stdin", stdin), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = fetch.main(["--login", "--config", str(self.fx.config_path)])
+        self.assertNotRegex(out.getvalue() + err.getvalue(), "비밀|123456|careful|session-token")
+        return rc, json.loads(out.getvalue())["status"]
+
+    def test_answers_from_a_pipe(self):
+        cases = (("plain\n 비밀 pw\n\n", (0, "auth_ready"), 1), ("plain\r\n 비밀 pw\r\n", (0, "auth_ready"), 1),
+                 ("careful\n 비밀 pw\n123456\n", (0, "auth_ready"), 2), ("careful\n 비밀 pw\n\n", (2, "mfa_required"), 1),
+                 ("careful\n 비밀 pw", (2, "mfa_required"), 1), ("careful\n 비밀 pw\n000000", (2, "auth_failed"), 2),
+                 ("careful\nwrong\n123456", (2, "auth_failed"), 1), ("plain", (2, "auth_required"), 0),
+                 ("", (2, "auth_required"), 0))
+        for text, want, requests in cases:
+            with self.subTest(text):
+                self.sent.clear()
+                stdin = io.TextIOWrapper(io.BytesIO(text.encode("utf-8")), encoding="cp949")    # whatever the code page
+                self.assertEqual((self.login(stdin), len(self.sent)), (want, requests))
+                self.assertEqual(self.token.exists(), want[0] == 0)
+                self.token.unlink(missing_ok=True)
+
+    def test_at_a_terminal_it_asks(self):
+        typed = iter(["careful", "123456"])
+        with patch("builtins.input", lambda prompt: next(typed)), \
+                patch("getpass.getpass", lambda prompt: " 비밀 pw"):
+            self.assertEqual(self.login(Mock(isatty=lambda: True)), (0, "auth_ready"))
+        self.assertEqual(self.token.read_text(encoding="ascii"), "session-token\n")
 
 
 class TestApp(Base):

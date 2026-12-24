@@ -499,7 +499,9 @@ Values (5.1 fills the token file):
 `python -s -B -m mattermost.fetch --login --config <CFG>`
 It asks for the login id, the password (not shown) and, when the account uses one, an MFA code. It keeps only the
 session token in `mm_token_file` and prints `"status": "auth_ready"`; the password is never stored. Repeated failed
-sign-ins can lock the account: after one `auth_failed`, stop and ask. A personal access token, where the server
+sign-ins can lock the account: after one `auth_failed`, stop and ask. `mfa_required` comes only when a program pipes
+the answers in, as `llm-wiki.exe` does: the account wants a code and none was given. Never pipe them in yourself (rule
+5). A personal access token, where the server
 allows one, can go into the token file instead (the 7.4 token file handshake); it does not expire.
 `MM_TOKEN` takes precedence over the file whenever it is set, and SYSTEM does not see user variables: start the
 5.4 and 5.5 commands with `$env:MM_TOKEN = $null;` in the same command.

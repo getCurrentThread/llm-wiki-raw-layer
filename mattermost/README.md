@@ -9,7 +9,8 @@ fetch step are in the code: `mattermost/origins.py`, the docstring of `mattermos
 - Capture reads the archive directory read-only. `mm_sync: true` is the only opt-in that makes capture fetch.
 - The token and spec files live under `<DATA_PARENT>`; `MM_TOKEN` takes precedence over `mm_token_file`. Never print
   them.
-- `--login` keeps only the session token; a 401 later means the session expired: sign in again.
+- `--login` keeps only the session token; a 401 later means the session expired: sign in again. A program pipes the
+  answers in: `answers` in `mattermost/fetch.py`.
 - Never put the server host name or `mm_exclude_patterns` values in the repository (config.json only).
 - Edits and deletions of posts already archived are not fetched again.
 - mattertok 0.1.0, the archiver `fetch.py` was ported from, is in git history only: `git checkout bee1809 -- mattermost/contrib`.

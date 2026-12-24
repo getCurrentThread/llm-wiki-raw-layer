@@ -208,6 +208,24 @@ class MattermostClient:
         return self.users.get(user_id)
 
 
+def answers(stdin):
+    """(ask, secret) for login(): at a terminal the prompts, else what a program pipes in as UTF-8, a line each: the
+    login id, the password and the MFA code. When the server wants a code and the pipe holds none, the sign-in ends as
+    mfa_required after that one request: the program asks for the code and starts again."""
+    if stdin.isatty():
+        return input, getpass.getpass
+    lines = [ln.rstrip("\r") for ln in stdin.buffer.read().decode("utf-8-sig").split("\n")]
+    name, password, code = (lines + ["", "", ""])[:3]
+    given = iter((name, code.strip() or None))
+
+    def ask(_prompt):
+        answer = next(given)
+        if answer is None:
+            raise FetchError("mfa_required")
+        return answer
+    return ask, lambda _prompt: password
+
+
 def login(url, token_file, opener=_OPEN, ask=input, secret=getpass.getpass):
     """Sign in with a login id and password once and keep only the session token (mattertok's login). The
     password is never stored; Mattermost returns the token in the `Token` response header."""
@@ -713,8 +731,9 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     from appkit.archive import main as archive_main
     return archive_main("mattermost", sync_config, argv, extra=(
-        "--login", "one-time sign-in: asks for the login id, password and MFA code, keeps only the session token",
-        lambda cfg: login(cfg.mm_url, cfg.mm_token_file)))
+        "--login", "one-time sign-in: asks for the login id, password and MFA code (or reads them from a pipe, a line "
+        "each), keeps only the session token",
+        lambda cfg: login(cfg.mm_url, cfg.mm_token_file, _OPEN, *answers(sys.stdin))))
 
 
 if __name__ == "__main__":
