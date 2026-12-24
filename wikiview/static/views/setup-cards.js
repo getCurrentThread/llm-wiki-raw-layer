@@ -195,7 +195,7 @@ export const TASK = {current: "이미 등록되어 있습니다", differs: "내�
 const FIELDS = {command: "실행할 Python", arguments: "실행할 내용", working_directory: "프로젝트 폴더", start: "실행 시각",
                 interval: "실행 간격", time_limit: "제한 시간", user: "실행하는 계정"};
 /** The apps whose task was left alone. */
-const strangers = c => (ripe(c.state).ready ?? []).filter(app => c.state.apps[app].replace === "task");
+const strangers = c => (ripe(c.state).ready ?? []).filter(app => ["differs", "disabled"].includes(c.state.apps[app].task));
 /** What such a task has of its own. */
 function unlike(c, app) {
   if (taskOf(c, app) === "disabled") return "꺼 둔 예약입니다. 새로 등록하면 다시 켜집니다.";

@@ -490,12 +490,10 @@ def _app(facts, app):
     last = steps[-1]["at"] if steps else None
     task = _other_task(facts, app) or {True: "registered", False: "absent"}.get(entry.get("task", {}).get("registered"),
                                                                            "unknown")
-    option, secret = APPS[app].secret
     return {"chosen": app in facts.chosen, "configured": bool(held.get("exists")), "step": entry["next"]["step"],
             "why": entry["next"]["why"], "need": need(app, entry), "total": (entry.get("index") or {}).get("total"),
-            "replace": "task" if task in ("differs", "disabled") else
-            secret if (held.get("files") or {}).get(option) == "there" else "",
-            "task": task, "differs": facts.jobs["pc"]["differs"].get(app, []) if task == "differs" else [],
+            "replace": APPS[app].secret[1] if has_secret(app) else "", "task": task,
+            "differs": facts.jobs["pc"]["differs"].get(app, []) if task == "differs" else [],
             "checked": entry["checkpoints"].get("5.10", {}).get("at"), "last_run": last,
             "quiet_days": max(0, (_now() - moment(last)).days) if last else 0, "sent": sent(app)}
 

@@ -336,8 +336,8 @@ tell([steps, posts]);""", nothing=nothing, some=some)
         did not tell of nobody says that it is missing."""
         told = {"discord": "current", "gmail": "unread", "notion": "differs", "mattermost": "disabled"}
         state = setup_state(*(f"all:{app} done" for app in told), "first:claudecode", "register now", apps={
-            "notion": {"replace": "task", "task": "differs", "differs": ["command", "duration"]},
-            "mattermost": {"replace": "task", "task": "disabled"}}, jobs={"pc": {
+            "notion": {"task": "differs", "differs": ["command", "duration"]},
+            "mattermost": {"replace": "token", "task": "disabled"}}, jobs={"pc": {
                 "what": "register", "app": None, "state": "failed", "reason": "differs", "apps": told,
                 "message": "이미 있는 예약은 그대로 두었습니다."}})
         before, asked, posts = self.done(state, "register", """

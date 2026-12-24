@@ -851,7 +851,8 @@ class Tasks(World):
         self.assertEqual({app: self.store[self.task(app)] for app in kept}, kept)
         self.assertEqual([{"5.8", "5.9"} <= self.marks(app) for app in apps], [True, True, True, False, False])
         entries = self.look()["apps"]
-        self.assertEqual([entries[app]["replace"] for app in ("gmail", "mattermost")], ["task", "task"])
+        self.assertEqual([entries[app]["replace"] for app in ("discord", "gmail", "mattermost")],
+                         ["", "password", "token"])            # the secret, whatever became of the task
         self.assertEqual((entries["gmail"]["task"], entries["gmail"]["differs"], entries["mattermost"]["task"]),
                          ("differs", ["time_limit"], "disabled"))
         self.assertEqual(self.at(), ("register", None))
