@@ -91,27 +91,19 @@ class Pc(unittest.TestCase):
     def on_path(self, key, *folders):
         self.registry.keys[key] = {"Path": ";".join(str(self.disk / folder) for folder in folders)}
 
-    def ask(self, data=None):
-        site = server.Site(data or self.disk)
-        self.addCleanup(site.close)
-        status, answer = machine.machine(site, {}, None)
-        self.assertEqual(status, 200)
-        return answer
-
     def states(self):
-        return {p["id"]: (p["state"], p["version"]) for p in self.ask()["programs"]}
+        return {p["id"]: (p["state"], p["version"]) for p in machine.machine()}
 
 
 class Programs(Pc):
     def test_nothing_is_there(self):
-        answer = self.ask()
-        self.assertEqual([(p["id"], p["name"], p["state"], p["version"]) for p in answer["programs"]], [
+        programs = machine.machine()
+        self.assertEqual([(p["id"], p["name"], p["state"], p["version"]) for p in programs], [
             ("python", "Python", "missing", None), ("git", "Git", "missing", None),
             ("pwsh", "PowerShell", "missing", None), ("claude", "Claude Code", "missing", None)])
-        for program in answer["programs"]:
+        for program in programs:
             self.assertTrue(program["why"] and program["how"])
             self.assertRegex(program["url"], "^https://")
-        self.assertEqual(answer["vaults"], [])
 
     def test_all_is_there(self):
         self.python("3.14.11")
@@ -121,11 +113,11 @@ class Programs(Pc):
         self.on_path(MACHINE, "git", "ps")
         self.assertEqual(self.states(), {"python": ("ok", "3.14.11"), "git": ("ok", "2.56.1"),
                                          "pwsh": ("ok", "7.7.1"), "claude": ("ok", "2.1.358")})
-        self.assertNotIn(str(self.disk), json.dumps(self.ask()).replace("\\\\", "\\"))
+        self.assertNotIn(str(self.disk), json.dumps(machine.machine()).replace("\\\\", "\\"))
 
     def test_what_will_not_do(self):
         """An old Python and PowerShell, and a Git that only this user's PATH has: the answer says that of it."""
-        missing = {p["id"]: p["how"] for p in self.ask()["programs"]}
+        missing = {p["id"]: p["how"] for p in machine.machine()}
         self.python("3.11.9")
         self.program("git/git.exe", "git version 2.56.1.windows.2\n")
         self.program("ps/pwsh.exe", "7.2.24\r\n")
@@ -134,7 +126,7 @@ class Programs(Pc):
         states = self.states()
         self.assertEqual([states[id] for id in ("python", "git", "pwsh")],
                          [("old", "3.11.9"), ("old", "2.56.1"), ("old", "7.2.24")])
-        old = {p["id"]: p["how"] for p in self.ask()["programs"]}
+        old = {p["id"]: p["how"] for p in machine.machine()}
         self.assertIn("PATH", old["git"])
         self.assertNotEqual(old["git"], missing["git"])
 
@@ -195,18 +187,11 @@ class NoVault(Pc):
         with urlopen(Request(f"http://{httpd.hosts[0]}{path}", headers={"X-Wiki-Token": httpd.token})) as answer:
             return json.load(answer)
 
-    def test_the_routes(self):
-        httpd = self.serve()
-        self.assertEqual(self.get(httpd, "/api/vaults"), {"vaults": []})
-        answer = self.get(httpd, "/api/machine")
-        self.assertEqual((len(answer["programs"]), answer["vaults"]), (4, []))
-
     def test_a_vault_that_is_set_up_later(self):
         """opens without a new start of the server, which reads only the vaults of its start ahead."""
         httpd = self.serve()
         self.assertEqual(self.get(httpd, "/api/vaults"), {"vaults": []})
         fixtures.make(self.data)
-        self.assertEqual(self.get(httpd, "/api/machine")["vaults"], ["second-brain", "dev-brain"])
         self.assertEqual([(v["name"], v["ready"]) for v in self.get(httpd, "/api/vaults")["vaults"]],
                          [("second-brain", True), ("dev-brain", True)])
         self.assertTrue(self.get(httpd, "/api/tree?vault=second-brain")["pages"])

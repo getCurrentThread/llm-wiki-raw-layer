@@ -70,7 +70,7 @@ class World(Home):
         for where, name, value in (
                 (setup, "child", self.child), (setup, "_begin", self.begin), (setup_run, "POLL", 0),
                 (machine, "python", lambda: (sys.executable, (3, 14))),
-                (machine, "machine", lambda *_a: (200, {"programs": list(OK)})),
+                (machine, "machine", lambda: list(OK)),
                 (setup, "_now", self.time), (B, "_now", lambda: f"{self.time():%Y-%m-%dT%H:%M:%SZ}"),
                 (B, "pc", lambda: self.pc), (B, "_of_windows", lambda _key, _name: self.installed),
                 (B, "importable", lambda _module: self.library), (B, "_run", self.manage),
@@ -1270,7 +1270,7 @@ class Process(unittest.TestCase):
         for where, name, value in ((paths, "DATA_PARENT", self.data), (ingest, "outside", outside),
                                    (schedule, "elevated", lambda: False),
                                    (machine, "python", lambda: (sys.executable, (3, 14))),
-                                   (machine, "machine", lambda *_a: (200, {"programs": list(OK)}))):
+                                   (machine, "machine", lambda: list(OK))):
             self.enterContext(mock.patch.object(where, name, value))
         self.site = server.Site(self.data)
         self.addCleanup(self.finish)

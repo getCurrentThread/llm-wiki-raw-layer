@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""GET /api/machine: which of the programs the project needs this PC has, and which vaults. Each answer is looked up
-anew: the owner installs a program and asks again. It names no path.
+"""Which of the programs the project needs this PC has, for the setup. Each answer is looked up anew: the owner installs
+a program and asks again. It names no path.
 
 The Python that runs the viewer can be the one in RUNTIME, which llm-wiki.exe brings for itself. The scheduled tasks and
 the skills start an installed one, so only that counts here."""
@@ -30,10 +30,9 @@ class Program(NamedTuple):
     again: str = ""     # the same where the one that is there will not do
 
 
-def machine(site, _query, _body):
+def machine():
     with ThreadPoolExecutor(len(PROGRAMS)) as pool:
-        found = pool.map(lambda program: program.find(), PROGRAMS)
-        return 200, {"programs": [_row(*pair) for pair in zip(PROGRAMS, found)], "vaults": site.names()}
+        return [_row(*pair) for pair in zip(PROGRAMS, pool.map(lambda program: program.find(), PROGRAMS))]
 
 
 def _row(program, found):
@@ -136,4 +135,3 @@ PROGRAMS = (
             "https://code.claude.com/docs/ko/setup",
             "PowerShell에 `irm https://claude.ai/install.ps1 | iex`를 붙여 넣어 설치하고, 새 창에서 `claude`를 실행해 로그인합니다."),
 )
-ROUTES = {("GET", "/api/machine"): machine}

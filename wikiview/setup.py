@@ -470,12 +470,12 @@ def _refuse(text, error="refused"):
 def look(site, _query, _body):
     """GET /api/setup."""
     if elsewhere(site):
-        return 200, {"elsewhere": True, "programs": machine.machine(site, None, None)[1]["programs"]}
+        return 200, {"elsewhere": True, "programs": machine.machine()}
     with ThreadPoolExecutor(1) as pool:
-        programs = pool.submit(machine.machine, site, None, None)
+        programs = pool.submit(machine.machine)
         # without an installed Python the one of this process says what is there; the card `programs` stays open
         report = doctor(machine.python()[0] or ingest._python("python.exe"))
-        facts = Facts(site, programs.result()[1]["programs"], report)
+        facts = Facts(site, programs.result(), report)
     rows, now = cards(facts)
     code, text = folder_problem(report)
     return 200, {"elsewhere": False, "started": facts.started, "now": now and dict(zip(("card", "app"), now)),

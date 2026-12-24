@@ -29,9 +29,9 @@ from rawlayer import collect
 from rawlayer.capture.publicout import fault
 from rawlayer.core.search import Fail
 
-from . import edit, find, graph, ingest, machine, messages, setup, sources, status, vault
+from . import edit, find, graph, ingest, messages, setup, sources, status, vault
 
-FEATURES = (sources, edit, graph, status, ingest, messages, machine, setup)
+FEATURES = (sources, edit, graph, status, ingest, messages, setup)
 STATIC = Path(__file__).with_name("static")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
