@@ -399,7 +399,7 @@ await open("send:kakaotalk");
 tell([steps, posts, card()]);""", rooms=ROOMS)
         self.assertEqual([label for label, _text in steps], ["파일 9개 보내기", "파일 수 세기", "보내기"])
         self.assertIn("이번 달 글 4개는 빠집니다", steps[0][1])
-        self.assertRegex(steps[2][1], "Discord의 파일 2개를 위키로 보낼까요.*Anthropic\\(미국\\)")
+        self.assertRegex(steps[2][1], "(?s)Discord의 파일 2개를 위키로 보낼까요.*Anthropic\\(미국\\)")
         chosen = {"app": "discord", "since": "2026-10", "rooms": ["잡담"]}
         self.assertEqual(posts, [{"do": "count", **chosen, "rooms": None}, {"do": "count", **chosen},
                                  {"do": "send", **chosen, "files": 2}])
@@ -432,10 +432,58 @@ await count(2);
 await press("바꾸고 보내기");
 tell([asked, posts]);""", rooms=ROOMS)
         for files, text in zip((9, 2), asked, strict=True):
-            self.assertRegex(text, f"저장된 선택을 이번 것으로 바꾸고 파일 {files}개를 보낼까요")
+            self.assertRegex(text, f"저장된 범위를 이번 것으로 바꾸고 파일 {files}개를 보낼까요")
         self.assertEqual([(body["do"], body["rooms"], body.get("replace")) for body in posts], [
             ("count", None, None), ("send", None, None), ("count", ["잡담"], None), ("send", ["잡담"], None),
             ("send", ["잡담"], True)])
+
+    def test_rooms_of_the_same_name(self):
+        """go together, and may be another person's talk: that is said beside the name and once more before it is
+        sent."""
+        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
+        listed, asked = self.done(setup_state("send:kakaotalk now", wiki=wiki), "send:kakaotalk", """
+const listed = [...root.querySelectorAll(".scroll .tick")].map(tick => tick.innerText);
+answer = body => {
+  state.jobs = job(body.do, body.app, "done", {counts: {files: 2, held: 0}});
+  return {started: true};
+};
+pick("잡담");
+pick("질문");
+await press("파일 수 세기");
+await wait(1500);
+await press("파일 2개 보내기");
+tell([listed, root.querySelector(".confirm").innerText]);""", rooms=ROOMS | {"same": {"공지": 3, "잡담": 2}})
+        self.assertRegex(listed[0], "(?s)공지.*이름이 같은 대화방 3개를 함께 보냅니다")
+        self.assertEqual(listed[2], "질문")
+        self.assertRegex(asked, "서로 다른 대화방도 함께 보냅니다: 잡담\\(2개\\)")
+
+    def test_a_choice_with_nothing_to_send_yet(self):
+        """is kept. What the server no longer counts the same way is counted once more."""
+        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
+        texts, posts = self.done(setup_state("send:gmail now", wiki=wiki), "send:gmail", """
+const texts = [], why = "아직 보낼 글이 없습니다.";
+answer = body => {
+  if (posts.length === 2) return {error: "changed", message: "그사이 내용이 바뀌었습니다."};
+  if (body.do === "send") state.cards[0].state = "done";
+  state.jobs = job(body.do, body.app, "done", {message: why, counts: {files: 0, held: 4}});
+  return {started: true};
+};
+for (const _twice of [1, 2]) {
+  await press("파일 수 세기");
+  await wait(1500);
+  texts.push(card());
+  await press("이 범위로 정하기");
+  await wait(1500);
+  texts.push(card());
+}
+tell([texts, posts]);""", rooms={"rooms": [], "chosen": [], "since": ""})
+        for text, says in zip(texts, ("아직 보낼 글이 없습니다", "내용이 바뀌었습니다", "아직 보낼 글이 없습니다", "아직 보낼 글이 없습니다"),
+                              strict=True):
+            self.assertIn(says, text)
+        self.assertIn("파일 수 세기", texts[1])
+        self.assertIn("끝난 단계", texts[3])
+        self.assertEqual([(body["do"], body.get("files")) for body in posts],
+                         [("count", None), ("send", 0), ("count", None), ("send", 0)])
 
     def test_a_skill_that_was_changed_by_hand(self):
         """keeps the others from being installed: the card names it, and asks for nothing that would fail."""

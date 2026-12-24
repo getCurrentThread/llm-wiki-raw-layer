@@ -145,6 +145,7 @@ function mount(root, ctx) {
     if (refused) {
       const {error} = refused.body ?? {}, choice = error === "replace" && card.picked?.(c);
       if (error === "replace") c.refused = choice || true;
+      if (error === "changed") c.kept.asked = null;     // what was counted is no longer so
       if (choice) return ask(true);
       note = error === "request" ? REFUSED : refused.message;
       if (secrets.length) shown.card = null;            // the fields that were emptied come back

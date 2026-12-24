@@ -96,7 +96,8 @@ export const DONE = "M5 12.5l4.5 4.5L19 7";
 const code = text => text.split("`").map((part, i) => i % 2 ? h("code", null, part) : part);
 const LATER = ["claude"];                               // nothing before the wiki needs it
 const lacking = state => state.programs.filter(row => row.state !== "ok" && !LATER.includes(row.id));
-const PLACE = {place: "프로젝트 폴더를 옮겨야 합니다", git: "프로젝트 폴더를 Git으로 다시 받아야 합니다"};
+const PLACE = {place: "프로젝트 폴더를 옮겨야 합니다", git: "프로젝트 폴더를 Git으로 다시 받아야 합니다",
+               owner: "프로젝트 폴더가 다른 Windows 계정의 것입니다"};
 
 // ---------- the owner's part of each app: `need` of its entry
 
@@ -210,14 +211,18 @@ export const ripe = state => Object.groupBy(chosen(state), app => {
   return own.some(card => card.state === "skipped") ? "skipped" : own.some(open) ? "waiting" : "ready";
 });
 
+/** What the last job of the card said at its good end, when it was this one. */
+const told = (c, what) => c.job?.what === what && c.job.state === "done" && c.job.message;
 /** KakaoTalk was read, with a key that opens nothing. */
 const nothing = c => c.app === "kakaotalk" && c.info.total === 0;
 const found = c => c.info.total > 0 && h("p", null,
   h("strong", null, `검색할 수 있는 ${unit(c.app)} ${count(c.info.total)}개`), "가 있습니다. ",
   h("a", {class: "wikilink", href: `#/${c.ctx.vault}/messages/`}, "메시지 화면에서 찾아보기"));
 
+const kindOf = c => ({kakaotalk: "대화방", notion: "문서", claudecode: "대화"}[c.app] ?? "채널");
+
 function rooms(c) {
-  const kind = {kakaotalk: "대화방", notion: "문서", claudecode: "대화"}[c.app] ?? "채널", {kept} = c;
+  const kind = kindOf(c), {kept} = c;
   const box = h("div", {class: "rooms"}, h("p", {role: "status"}, `${kind} 목록을 읽는 중입니다.`));
   c.ctx.api.get("/api/setup/rooms", {app: c.app}).then(got => {
     kept.since ??= got.since ?? "";
@@ -225,6 +230,7 @@ function rooms(c) {
     kept.rooms ??= new Set(got.chosen);
     kept.some ??= got.chosen.length > 0 || c.app === "kakaotalk";
     kept.known = got.rooms.length;
+    kept.same = got.same ?? {};
     if (!kept.known) kept.some = false;                 // the mails are one stream
     draw(got.rooms);
     c.changed();
@@ -259,7 +265,7 @@ function rooms(c) {
           kept.rooms[event.target.checked ? "add" : "delete"](room);
           say();
           c.changed();
-        }}, room)));
+        }}, room, alike(c, room) && h("small", null, `이름이 같은 ${kind} ${alike(c, room)}개를 함께 보냅니다`))));
     const some = h("div", {class: "some", hidden: !kept.some}, filter, list, total);
     const pick = value => {
       kept.some = value;
@@ -272,7 +278,7 @@ function rooms(c) {
     say();
     box.replaceChildren(...c.app === "kakaotalk" ? [h("p", null, "보낼 대화방을 하나씩 고릅니다. 고르지 않은 대화방은 이 PC에만 남습니다.")]
       : [which(false, `모든 ${kind}`, `앞으로 새로 생기는 ${kind}도 함께 보냅니다`),
-         which(true, `고른 ${kind}만`, `나머지 ${kind}은 이 PC에만 남습니다`)], some);
+         which(true, `고른 ${kind}만`, "나머지는 이 PC에만 남습니다")], some);
   }
   return [h("div", {class: "field"}, h("label", {for: "setup-since"},
               c.app === "notion" ? "언제부터 바뀐 문서를 보낼까요?" : "언제부터의 글을 보낼까요?"), month,
@@ -282,6 +288,8 @@ function rooms(c) {
 
 const choice = ({since, some, rooms}) => ({since: since || null, rooms: some ? [...rooms].sort() : null});
 const picked = c => JSON.stringify(choice(c.kept));
+/** How many rooms have this name, when it is more than one: what is sent is told by the name alone. */
+const alike = (c, room) => c.kept.same?.[room] > 1 && c.kept.same[room];
 /** The number of files that was counted for what is chosen now, or null. */
 const counted = c =>
   c.job?.what === "count" && c.job.state === "done" && c.kept.asked === picked(c) ? c.job.counts : null;
@@ -473,7 +481,7 @@ export const CARDS = {
     body: c => c.info.need === "library" ? {do: "library", app: c.app}
       : {do: "key", app: c.app, confirm: "restart", ...held(c) ? {replace: true} : {}},
     jobs: ["library", "key"], wants: nothing, again: () => "열쇠 다시 찾기",
-    done: () => ["카카오톡 대화를 여는 열쇠가 있습니다.", "다른 PC에서 데이터를 옮겨 왔거나 카카오톡에 다시 로그인한 뒤로 새 대화가 모이지 않으면 "
+    done: c => [told(c, "key") || "카카오톡 대화를 여는 열쇠가 있습니다.", "다른 PC에서 데이터를 옮겨 왔거나 카카오톡에 다시 로그인한 뒤로 새 대화가 모이지 않으면 "
       + "열쇠를 다시 찾습니다."]},
 
   first: {
@@ -590,7 +598,7 @@ export const CARDS = {
       : [opener(c, c.kept.engine === "codex" ? "codex-signin" : "claude-signin", "로그인 창 열기")],
     jobs: ["signin"], skip: "나중에", again: () => "엔진 바꾸기", wants: c => c.wiki.problem,
     done: c => [...c.wiki.vaults.map(vault => `${vault}: ${engineOf(c.wiki, vault)?.label ?? "아직 고르지 않음"}`),
-                c.job?.state === "done" && c.job.message]},
+                told(c, "signin")]},
 
   send: {
     step: c => `${c.name} 보내기`,
@@ -600,26 +608,30 @@ export const CARDS = {
       + "개인지 세어 봅니다."],
     warn: c => [`여기서 보낸 글은 다음 위키 정리 때 ${receiver(c)}에 그대로 보냅니다. 다른 사람이 쓴 글도 들어 있습니다.`],
     form: c => ({nodes: rooms(c), body() {
-      const files = counted(c)?.files;
-      return {do: files ? "send" : "count", app: c.app, ...choice(c.kept), ...files ? {files} : {},
-              ...files && c.refused === picked(c) ? {replace: true} : {}};
+      const {files} = counted(c) ?? {}, count = {app: c.app, ...choice(c.kept)};
+      return files === undefined ? {do: "count", ...count}
+        : {do: "send", ...count, files, ...c.refused === picked(c) ? {replace: true} : {}};
     }}),
     picked, after: c => { c.kept.asked = picked(c); },
-    press: c => counted(c)?.files ? `파일 ${count(counted(c).files)}개 보내기` : "파일 수 세기",
-    ready: c => c.kept.known !== undefined && !(c.kept.some && !c.kept.rooms.size) && counted(c)?.files !== 0,
+    press: c => !counted(c) ? "파일 수 세기" : counted(c).files ? `파일 ${count(counted(c).files)}개 보내기` : "이 범위로 정하기",
+    ready: c => c.kept.known !== undefined && !(c.kept.some && !c.kept.rooms.size),
     result: c => counted(c) && [
       counted(c).files ? `파일 ${count(counted(c).files)}개를 보내게 됩니다. 파일이 많을수록 위키 정리에 시간과 사용량이 더 듭니다.`
-        : c.job.message,
+        : `${c.job.message} 지금 범위를 정해 두고, 보낼 글이 생기면 여기서 보냅니다.`,
       counted(c).held > 0 && `이번 달 글 ${count(counted(c).held)}개는 빠집니다.`],
     ask(c) {
-      const files = counted(c)?.files, then = `다음 위키 정리 때 ${receiver(c)}에 보냅니다.`;
-      return files && (c.refused === picked(c)
-        ? [`전에 보낼 때와 다르게 골랐습니다. 저장된 선택을 이번 것으로 바꾸고 파일 ${count(files)}개를 보낼까요?`, "바꾸고 보내기",
-           `${then} 전에 보낸 글은 위키에 그대로 남습니다.`]
-        : [`${c.name}의 파일 ${count(files)}개를 위키로 보낼까요? ${then}`, "보내기"]);
+      if (!counted(c)) return false;
+      const {files} = counted(c), other = c.refused === picked(c);
+      const twins = c.kept.some ? [...c.kept.rooms].filter(room => alike(c, room)) : [];
+      const more = [files > 0 && `다음 위키 정리 때 ${receiver(c)}에 보냅니다.`, twins.length > 0
+        && `이름이 같으면 서로 다른 ${kindOf(c)}도 함께 보냅니다: ${
+          twins.map(room => `${room}(${alike(c, room)}개)`).join(", ")}`, other && "전에 보낸 글은 위키에 그대로 남습니다."];
+      return other ? [`전에 정한 범위와 다릅니다. 저장된 범위를 이번 것으로 바꾸${
+          files ? `고 파일 ${count(files)}개를 보낼` : ""}까요?`, files ? "바꾸고 보내기" : "바꾸기", ...more]
+        : files > 0 && [`${c.name}의 파일 ${count(files)}개를 위키로 보낼까요?`, "보내기", ...more];
     },
     jobs: ["count", "send"], skip: "이 앱은 보내지 않기", again: () => "다시 골라서 보내기",
-    done: c => [`${c.name}의 글을 위키로 보냈습니다. 다음 위키 정리 때 읽습니다.`]},
+    done: c => [told(c, "send") || "보낼 범위를 정해 두었습니다. 그 뒤에 모인 글은 여기서 다시 보냅니다."]},
 
   tasks: {
     step: "위키 예약",
