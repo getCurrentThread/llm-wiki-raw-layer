@@ -7,9 +7,9 @@ command's `--help` is its documentation. Data lives outside the repository.
 - A change is done when `python -s -B manage.py test` and `python -s -B manage.py check` pass.
 - Run `capture`, `collect`, `images`, `schedule` or an `admin.py` only when the owner asks.
 - Answers hold no private message text, names, contacts or credentials unless the owner asks.
-- `collect` sends private data out (to the wiki vault, whose ingest sends it to an LLM), `images` sends pictures to
-  Claude, `collect --prune` deletes: only on an explicit yes. An `admin.py` writes outward (posts, channels, messages):
-  first its read-only step (`plan`, `check`) or `--dry-run`.
+- `collect` sends private data out (to the wiki vault, whose ingest sends it to the LLM the owner chose), `images`
+  sends pictures to Claude, `collect --prune` deletes: only on an explicit yes. An `admin.py` writes outward (posts,
+  channels, messages): first its read-only step (`plan`, `check`) or `--dry-run`.
 - Setup, health and recovery follow `llm.md`, read whole first; start with `python -s -B tools/bootstrap.py doctor`
   and edit a config only with its `config set` / `config defaults`, which print no values.
 - Never ask for a token or password in chat, and never print or read back a token file, client JSON, `.env` or

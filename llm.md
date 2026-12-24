@@ -835,17 +835,19 @@ Dense retrieval (`manage.py embed`, `search --hybrid`) was removed on 2026-12-05
 The wiki layer on top of the ledgers is the wiki vault `<DATA_PARENT>\second-brain`, an Obsidian vault: Markdown
 pages under `wiki\`, built from the sources under `raw\sources\`. No app watches the folder. The owner's Claude Code
 skill `llm-wiki-ingest` (installed by section 11 into `<HOME>\.claude\skills\`) ingests new or changed sources with
-headless `claude -p` calls, run by its `scripts\ingest_runner.py`.
+headless calls of the engine the owner chose for the vault (Claude Code, `claude -p`, until they choose another), run by
+its `scripts\ingest_runner.py`.
 `python -s -B manage.py collect <app>` (the pipeline's third step: source, fetch, archive, capture, ledger and index,
 collect, the vault's `raw\sources\`, headless ingest, wiki pages) renders an app's index as Markdown sources under
 `<DATA_PARENT>\second-brain\raw\sources\<app>\`. Which apps export, with which prefix and layout: the `wiki` of each
 app's row in `config/apps.py` (`rawlayer/registry.py`); the files: the docstring of `rawlayer/collect.py`. KakaoTalk only
 when the owner asks for it (AGENTS.md). The sources hold plaintext like the index, so the project stays
-under `<DATA_PARENT>`. Ingest sends the sources' text to Claude, under the owner's Claude Code sign-in: private
-messages leave the machine. That choice is the owner's. The command prints counts only; run it only when the
-owner asks. It refuses to run as LocalSystem (exit 2, nothing read or written), so it can never be a SYSTEM task.
+under `<DATA_PARENT>`. Ingest sends the sources' text to the company of the vault's engine (13.12), by default to
+Anthropic under the owner's Claude Code sign-in: private messages leave the machine. That choice is the owner's. The
+command prints counts only; run it only when the owner asks. It refuses to run as LocalSystem (exit 2, nothing read or
+written), so it can never be a SYSTEM task.
 
-**13.1 Ingest tooling (owner).** Claude Code is installed and signed in under the owner's account, and the
+**13.1 Ingest tooling (owner).** Claude Code, or the engine of 13.12, is ready under the owner's account, and the
 `llm-wiki-ingest` skill sits in `<HOME>\.claude\skills\` (section 11) with its `scripts\ingest_runner.py` (its docstring and the
 skill's `SKILL.md` are the manual). Gate: `python -s -B '<HOME>\.claude\skills\llm-wiki-ingest\scripts\ingest_runner.py' --dry-run`
 exits 0. Look only at its counts (`pending_files`, `pending_by_app`, `batches`, `done`): the plan also lists source
@@ -874,7 +876,8 @@ Gate: exit 0.
 
 **13.5 Count.** Run `python -s -B manage.py collect <app> --dry-run`. Gate: exit 0 and a line
 `collect: <app> dry-run files=N written=N unchanged=N held=N filtered=N redacted=N orphans=N` (the counts:
-`rawlayer/collect.py`). Show the owner the counts before the first run: every file ingested costs Claude usage.
+`rawlayer/collect.py`). Show the owner the counts before the first run: every file ingested costs usage of the engine's
+plan, or money.
 
 **13.6 Export.** Run `python -s -B manage.py collect <app>`.
 
@@ -939,12 +942,20 @@ foreach ($t in $tasks) {
 ```
 Gate: `Get-ScheduledTask -TaskPath '\llm-wiki\' -TaskName hub-sync,morning-brief,schedule-refresh,wiki-ingest` lists four
 tasks, and after its first time each has `LastTaskResult` 0 in `Get-ScheduledTaskInfo` (75 from `wiki-ingest`: another run held
-the lock, or a usage limit). The task `wiki-ingest-dev`, the ingest of dev-brain, is optional and off by the owner's
-choice: do not register it. Without it `project_vaults.py apply` and `mirror` run only after a dev-brain ingest started by
-hand, or by hand themselves (the `llm-wiki-ingest` skill, "Project vaults").
+the lock, or a limit; 2: its engine may not be used, 13.12). The task `wiki-ingest-dev`, the ingest of dev-brain, is
+optional and off by the owner's choice: do not register it. Without it `project_vaults.py apply` and `mirror` run only
+after a dev-brain ingest started by hand, or by hand themselves (the `llm-wiki-ingest` skill, "Project vaults").
 
 **13.11 The viewer.** `python -s -B manage.py view` opens the vaults in the browser until Ctrl+C. The address it prints
 holds a key made at each start: whoever has it can read the vaults, so leave it out of reports. Obsidian may stay open
 beside it: a page changed there is shown anew when the viewer's window gets the focus. Gate: the browser shows the overview
 page, and the menu above the page list names every vault the machine has. Exit 75: the port is taken, by another viewer as
 a rule; `--port N` takes another one.
+
+**13.12 The engine (optional, the owner's choice).** `engines.py` beside the runner says which engine may ingest a vault:
+Claude Code and Codex use the sign-in of their CLI, the Claude and OpenAI APIs a key and money, up to a cap per run. Its
+docstring is the manual. The owner runs `engines.py allow --vault <vault> <engine>` themselves, reads which company gets
+what and how it may use it, and types the company's name: never type or pass it for them. Then `engines.py use` puts the
+engine in use. The key of an API engine is a file the owner makes, `<DATA_PARENT>\keys\<engine>.txt`. Gate:
+`python -s -B '<HOME>\.claude\skills\llm-wiki-ingest\scripts\engines.py'` exits 0, and below the vault's line stands no
+refusal. A run whose engine may not be used exits 2, the reason in `run.log`; it never takes another engine.

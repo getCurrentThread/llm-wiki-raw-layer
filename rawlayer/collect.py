@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Feeds an app's raw ledger to the wiki vault (llm.md 13): renders the app's search index as Markdown sources under
-<project>/raw/sources/<app>/, which the vault's headless ingest (claude -p, outside this repository) turns into wiki
-pages. Standard library only; the index is read as `search` reads it, through the app's search APP
-(chunk_units: each container's units, without deleted, system or empty rows).
+<project>/raw/sources/<app>/, which the vault's headless ingest (the llm-wiki-ingest skill) turns into wiki pages.
+Standard library only; the index is read as `search` reads it, through the app's search APP (chunk_units: each
+container's units, without deleted, system or empty rows).
 
 An app opts in with wiki = (prefix, layout) in its row of config/apps.py; the layout says what the containers of
 its index are, and so what the files are:
