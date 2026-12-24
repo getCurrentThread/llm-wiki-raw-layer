@@ -1,8 +1,8 @@
 // Ranked search over the vault's pages: it answers while the reader types; the arrow keys choose and Enter opens.
-import {h, icon, TYPES, typeIcon, typeName} from "../dom.js";
+import {h, TYPES, typeIcon, typeName} from "../dom.js";
+import {counted, marked, refusal, searchBox} from "../results.js";
 
 const LIMIT = 50;
-const [START, END] = ["\ue010", "\ue011"];              // around a match in a snippet (find.MARK)
 let type = "";                                          // the filter stays while the reader goes to a page and back
 
 function mount(root, ctx) {
@@ -71,13 +71,13 @@ function mount(root, ctx) {
     wait();
     ctx.api.get("/api/search", {vault: ctx.vault, q: query, type, limit: LIMIT}).then(answer => {
       if (call !== asked) return;
-      const {total, rows: {length}} = answer, more = total > length ? `${total}개 가운데 ${length}개` : `${total}개`;
+      const {total} = answer, more = counted(total, answer.rows.length);
       count.textContent = !total ? "찾은 페이지가 없습니다."
         : answer.relaxed ? `모든 낱말이 있는 페이지는 없어서 일부만 있는 페이지를 찾았습니다: ${more}` : `찾은 페이지 ${more}`;
       draw(answer.rows, titleMarks(answer.normalized_query ?? query));
     }).catch(error => {
       if (call !== asked) return;
-      count.textContent = error.body?.error === "query" ? `이 검색어는 읽을 수 없습니다 (${error.message})` : error.message;
+      count.textContent = refusal(error);
       draw([], null);
     });
   }
@@ -99,9 +99,7 @@ function mount(root, ctx) {
     event.preventDefault();
   });
 
-  root.replaceChildren(h("div", {class: "search"},
-    h("label", {class: "search-box"}, icon("M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14M16 16l5 5", 18), input),
-    filters, count, list));
+  root.replaceChildren(h("div", {class: "search"}, searchBox(input), filters, count, list));
   drawFilters();
   ask();
   input.select();
@@ -113,12 +111,6 @@ function mount(root, ctx) {
 
 /** The text without the marks a reader need not see: [[ ]] and the page in [[page|name]], **, ` and #. */
 const bare = text => text.replace(/\[\[(?:[^\]|]*\|)?|\]\]|\*\*|`|(?<!\S)#{1,6} /g, "");
-
-const marked = snippet => snippet.split(START).flatMap((part, i) => {
-  if (!i) return part;
-  const [match, rest] = part.split(END);
-  return [h("mark", null, match), rest];
-});
 
 /** A title comes without marks: mark the words of the query in it, those of the query as it was matched. */
 function titleMarks(query) {

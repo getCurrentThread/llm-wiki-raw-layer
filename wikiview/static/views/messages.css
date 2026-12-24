@@ -1,0 +1,21 @@
+.messages .options {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: 0 0 12px; color: var(--muted);
+  font-size: 13px;
+}
+.messages .options .filters { margin: 0; }
+.messages .options label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.messages [type="checkbox"] { margin: 0; accent-color: var(--accent); }
+.messages [type="date"] {
+  padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg);
+}
+.messages .found { display: grid; gap: 2px; }
+.messages .filters small { font-size: 11px; font-variant-numeric: tabular-nums; opacity: .75; }
+.messages [aria-busy] { opacity: .45; }
+.messages .empty { padding-top: 10vh; }
+.messages .result:hover { background: none; }
+.messages time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.messages .said { white-space: pre-wrap; }
+.messages .near { margin: 3px 0; color: var(--muted); font-size: 13px; }
+.messages .near :is(time, b) { margin-right: 7px; }
+.messages .near b { font-weight: 600; }
+.messages .near + .said, .messages .said:has(+ .near) { padding-left: 9px; border-left: 2px solid var(--accent); }

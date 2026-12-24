@@ -8,6 +8,7 @@ const VIEWS = {
   wiki: ["위키", "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"],
   sources: ["출처", "M3 6h6l2 2h10v3M3 6v13h15l3-8H6l-3 8"],
   search: ["검색", "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14M16 16l5 5"],
+  messages: ["메시지", "M4 5h16v11H11l-5 4v-4H4zM8 9h8M8 12h5"],
   graph: ["그래프", "M9.5 3h5v5h-5zM3 16h5v5H3zM16 16h5v5h-5zM12 8v4M5.5 16v-4h13v4"],
   lint: ["점검", "M8 4H5v17h14V4h-3M8 3h8v4H8zM8.5 14l2.5 2.5 4.5-5"],
   progress: ["진행", "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18M12 7v5l3.5 2"],
