@@ -171,11 +171,14 @@ def _old_key(entry):
 
 
 def folder_problem(report):
-    """(code, what the owner reads) of what keeps the project or its data folder from being used, ("", "") without."""
-    checkout, data = report["machine"]["checkout"], report["machine"]["data_parent"]
-    found = {"place": not checkout["under_profile"], "git": not checkout["work_tree"],
+    """(code, what the owner reads) of what keeps the project or its data folder from being used, ("", "") without.
+    "owner" alone keeps nothing from it: every git command of a collection trusts the folder (rawlayer.capture.precheck,
+    rawlayer.core.capture), and only what updates the project does not."""
+    here, checkout, data = report["machine"], report["machine"]["checkout"], report["machine"]["data_parent"]
+    found = {"place": not checkout["under_profile"],
+             "git": here["git"]["found"] and not checkout["work_tree"] and not checkout["foreign"],
              "acl": data["exists"] and data["acl"] != "ok", "search": data["exists"] and data["search"] != "ok",
-             "inside": data["exists"] and data["in_work_tree"]}
+             "inside": data["exists"] and data["in_work_tree"], "owner": checkout["foreign"]}
     code = next((code for code, wrong in found.items() if wrong), "")
     return code, FOLDER.get(code, "")
 
@@ -186,6 +189,8 @@ FOLDER = {
     "acl": "데이터 폴더를 이 PC의 다른 계정도 열 수 있거나, 폴더의 권한을 읽지 못했습니다. ‘데이터 폴더’ 단계에서 고칩니다.",
     "search": "Windows 검색이 데이터 폴더를 읽고 있습니다. 색인 옵션에서 데이터 폴더의 체크를 지웁니다.",
     "inside": "데이터 폴더가 다른 Git 폴더 안에 있어 수집이 시작되지 않습니다. 사용자 폴더에 있는 .git 폴더를 다른 곳으로 옮깁니다.",
+    "owner": "프로젝트 폴더가 다른 Windows 계정의 것으로 되어 있습니다. Windows를 다시 설치했거나 폴더를 복사해 오면 이렇게 됩니다. 수집은 "
+             "그대로 되지만 Git이 새 버전을 받지 않습니다. Claude Code에 ‘프로젝트 폴더를 Git이 믿는 폴더로 등록’을 부탁합니다.",
 }
 
 
@@ -213,7 +218,8 @@ class Facts:
     def ready(self, app):
         """Python, Git, PowerShell, and the project in its place."""
         return (all(p["state"] == "ok" for p in self.programs if p["id"] != "claude")
-                and not any(re.match(r"machine (0\.1|0\.2|4):", line) for line in self.report["attention"]))
+                and folder_problem(self.report)[0] != "git"
+                and not any(re.match(r"machine 0\.[12]:", line) for line in self.report["attention"]))
 
 
 def missing_vaults(data, apps):
@@ -258,7 +264,8 @@ def _second(facts, _app):
 CARDS = {
     "programs": Card(Facts.ready, skip=False),
     "apps": Card(lambda facts, _app: bool(facts.chosen), skip=False),
-    "folder": Card(lambda facts, _app: folder_problem(facts.report)[0] in ("", "place", "git"), key="pc", skip=False),
+    "folder": Card(lambda facts, _app: folder_problem(facts.report)[0] not in ("acl", "search", "inside"), key="pc",
+                   skip=False),
     "make": Card(_past("make"), key="app", each=True),
     "moved": Card(_past("moved"), ("make",), "app", True,
                   lambda facts, app: bool((facts.apps[app].get("config") or {}).get("moved"))),

@@ -8,6 +8,8 @@ import itertools
 import json
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,7 +18,7 @@ from unittest import mock
 
 from config.apps import APPS
 from rawlayer import conf, registry, schedule
-from rawlayer.capture import paths
+from rawlayer.capture import paths, precheck
 from rawlayer.commands.setup import config_for, placeholders
 from rawlayer.registry import Option, boolean, text
 from tools import bootstrap as B
@@ -381,6 +383,25 @@ class Pc(Home):
         self.assertEqual((gates["5.8"].get("pc"), gates["5.8"]["rc"], "pc" in gates["5.9"]), (this, 0, False))
         self.assertEqual(this is not None, os.name == "nt")
         self.assertEqual([B.of_this_pc(gates[gate]) for gate in ("5.8", "5.9")], [True, True])
+
+    def test_a_checkout_of_another_account(self):
+        """git answers nothing about it but where it is told to trust the folder, as capture tells it."""
+        repo = self.home / "checkout"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+        self.enterContext(mock.patch.object(B, "PROJECT", repo))
+        for env, checkout, problem in (
+                ({}, {"work_tree": True, "foreign": False}, None),
+                ({"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}, {"work_tree": False, "foreign": True}, "another account")):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                m, problems = B.machine()
+                self.assertEqual({k: m["checkout"][k] for k in checkout}, checkout)
+                said = [text for step, text in problems if step == "4"]
+                self.assertEqual(len(said), bool(problem))
+                self.assertIn(problem or "", "".join(said))
+        self.assertTrue(precheck.in_work_tree(repo))
+        shutil.rmtree(repo / ".git", onexc=lambda _do, path, _e: (os.chmod(path, 0o700), os.unlink(path)))
+        self.assertEqual({k: B.machine()[0]["checkout"][k] for k in ("work_tree", "foreign")},
+                         {"work_tree": False, "foreign": False})
 
 
 class Kakaotalk(Home):

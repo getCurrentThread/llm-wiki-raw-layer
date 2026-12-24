@@ -56,7 +56,7 @@ class World(Home):
         self.store, self.never, self.last, self.ends = {}, set(), {}, {}
         self.admin, self.prompt, self.precheck, self.library, self.key = False, "done", None, True, b'{"a": {}}'
         self.pc, self.installed, self.talks, self.ahead, self.busy = "this", None, 7, 0, False
-        self.now = {"checkout": {"under_profile": True, "work_tree": True},
+        self.now = {"git": {"found": True}, "checkout": {"under_profile": True, "work_tree": True, "foreign": False},
                     "data_parent": {"exists": True, "acl": "ok", "search": "ok", "in_work_tree": False}}
         for where, name, value in (
                 (setup, "child", self.child), (setup, "_begin", self.begin), (setup_run, "POLL", 0),
@@ -466,6 +466,21 @@ class TheWay(World):
         self.assertEqual(self.look()["folder"]["problem"], "search")
         self.now["checkout"]["under_profile"] = False
         self.assertRegex(self.look()["folder"]["text"], "사용자 폴더 안으로")
+
+    def test_the_project_folder_and_git(self):
+        """Without Git its card says so, not the folder's. Of a folder of another account nothing has to wait."""
+        self.press(do="choose", apps=["discord"])
+        for git, checkout, problem, ready in (
+                (False, {"work_tree": False, "foreign": False}, "", True),
+                (True, {"work_tree": False, "foreign": False}, "git", False),
+                (True, {"work_tree": False, "foreign": True}, "owner", True)):
+            with self.subTest(problem=problem):
+                self.now["git"]["found"] = git
+                self.now["checkout"].update(checkout)
+                look = self.look()
+                self.assertEqual((look["folder"]["problem"], look["now"]["card"]),
+                                 (problem, "make" if ready else "programs"))
+        self.assertRegex(look["folder"]["text"], "수집은 그대로 되지만.*부탁합니다")
 
 
 class Collecting(World):

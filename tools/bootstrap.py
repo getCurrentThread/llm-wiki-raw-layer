@@ -360,12 +360,20 @@ def machine():
             (os.name != "nt" or conf.profile_sid(home) is not None)
     except Exception:  # noqa: BLE001
         co["under_profile"] = False
-    rc, out, _ = _run([git, "-C", str(PROJECT), "rev-parse", "--is-inside-work-tree"], timeout=30) if git \
-        else (None, "", "")
-    co["work_tree"] = rc == 0 and out.strip() == "true"
+
+    def work_tree(*trust):
+        rc, out, _ = _run([git, *trust, "-C", str(PROJECT), "rev-parse", "--is-inside-work-tree"], timeout=30)
+        return rc == 0 and out.strip() == "true"
+    co["work_tree"] = bool(git) and work_tree()
+    # git refuses the folder of another Windows account (after a new Windows, or a copy that kept the owner) wherever it
+    # is not told to trust it; capture, its precheck and `check` tell it
+    co["foreign"] = bool(git) and not co["work_tree"] and work_tree("-c", "safe.directory=*")
     if not co["under_profile"]:
         problems.append(("0.1", "the checkout is not under the owner's profile: every SYSTEM run would fail"))
-    if not co["work_tree"]:
+    if co["foreign"]:
+        problems.append(("4", "the checkout belongs to another account of Windows: captures run, but git refuses to "
+                              "update it until the owner lets it: git config --global --add safe.directory <PROJECT>"))
+    elif not co["work_tree"]:
         problems.append(("4", "the checkout is not a git work tree (getting the code: clone it with git)"))
     m["checkout"] = co
     rc, out, err = _run(_manage("check"), timeout=300)
@@ -752,7 +760,7 @@ def _print_doctor(r):
          f"{ {True: 'yes', False: 'NO', None: 'unknown'}[git['machine_path']] }")
     _out(f"  pwsh: {pw['version'] or 'NOT FOUND'}{'' if pw['ok'] else ' (7.3 or newer needed)'}")
     _out(f"  checkout: {'under the profile' if co['under_profile'] else 'NOT under the profile'}, "
-         f"{'git work tree' if co['work_tree'] else 'NOT a git work tree'}")
+         f"{'git work tree' if co['work_tree'] else 'of ANOTHER ACCOUNT' if co['foreign'] else 'NOT a git work tree'}")
     _out(f"  manage.py check: rc={m['check']['rc']}  " + " | ".join(m["check"]["lines"]))
     if dp["exists"]:
         _out(f"  data parent: there; ACL {dp['acl']}; Windows Search {dp['search']}"

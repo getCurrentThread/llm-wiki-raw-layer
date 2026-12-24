@@ -170,7 +170,10 @@ into a folder under the owner's profile that no sync client (OneDrive and the li
 from git, and the SYSTEM task finds `<DATA_PARENT>` through the profile that holds the checkout (0.1). An existing
 checkout is never moved, re-cloned or updated (`git pull`) unless the owner asks: every task names its path, and
 rule 7 applies to code updates too.
-Gate: `git -C '<PROJECT>' rev-parse --is-inside-work-tree` prints `true`.
+Gate: `git -C '<PROJECT>' rev-parse --is-inside-work-tree` prints `true`. `detected dubious ownership` instead (doctor:
+`belongs to another account`) means that the folder is from an earlier Windows or another PC. Captures run, for they tell
+git to trust it; `git pull` does not, until the owner agrees to
+`git config --global --add safe.directory '<PROJECT>'`.
 
 **Doctor.** `python -s -B '<PROJECT>\tools\bootstrap.py' doctor` runs from any folder, needs no elevation, and reads and
 stats only: no lock, no file content, masked paths.
