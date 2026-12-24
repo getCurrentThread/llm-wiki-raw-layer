@@ -32,10 +32,8 @@ import sys
 import time
 import traceback
 
-import yaml
-
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "llm-wiki-lint" / "scripts"))
-from lint_structural import CODE, LINK, base, norm  # noqa: E402
+from lint_structural import CODE, LINK, base, frontmatter, frontmatter_error, norm  # noqa: E402
 from ingest_runner import held, log  # noqa: E402  (this folder is on sys.path: it holds this script)
 
 DATA = pathlib.Path.home() / "llm-wiki-data"
@@ -83,12 +81,7 @@ class Wiki:
         for k, p in self.paths.items():
             t = p.read_bytes().decode("utf-8", errors="replace")
             self.raw[k] = t
-            m = FM.match(t)
-            try:
-                fm = yaml.safe_load(m.group(1)) if m else {}
-            except yaml.YAMLError:
-                fm = {}
-            self.fm[k] = fm if isinstance(fm, dict) else {}
+            self.fm[k] = {} if frontmatter_error(t) else frontmatter(t)
         self.hubs = {k for k in self.paths if k.startswith("synthesis/")
                      and ("hub" in self.tags(k) or base(k).endswith("허브"))}
         self.super = {self.resolve(x) for x in cfg["super_nodes"]} - {None}

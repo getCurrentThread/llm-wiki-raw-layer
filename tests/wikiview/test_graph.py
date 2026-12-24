@@ -20,6 +20,8 @@ from unittest import mock
 from tests.wikiview import fixtures
 from wikiview import graph, vault
 
+import hub_sync
+
 REPO = Path(__file__).resolve().parents[2]
 VIEW = REPO / "wikiview/static/views/graph.js"
 LAYOUT = REPO / "wikiview/static/views/graph-layout.js"
@@ -209,10 +211,6 @@ class Toy(unittest.TestCase):
 
     def test_hubs_are_those_of_hub_sync(self):
         """The schedule page with the tag `hub` is none."""
-        try:
-            import hub_sync
-        except ImportError:
-            self.skipTest("hub_sync.py needs PyYAML")
         wiki = hub_sync.Wiki(self.vault.root, hub_sync.DEFAULT_CONFIG)
         hubs = {node["key"] for node in self.graph["nodes"] if node["hub"]}
         self.assertEqual(hubs, wiki.hubs)

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """tools/build_exe.py: which download it takes, that a build which fails leaves the runtime that was there, what the
 real exe and the shortcut give Python, and what a pack may carry. Nothing is downloaded and no window is shown."""
+import ast
 import contextlib
 import ctypes
 import hashlib
@@ -19,6 +20,7 @@ from tools import build_exe as B
 from wikiview import app
 
 BASE = Path(sys.base_prefix)
+STARTED = ("rawlayer", "wikiview", "appkit", "config", "tools")     # the folders of what the app runs and starts
 CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 
 
@@ -31,6 +33,21 @@ def package():
         for name, data in (("python314.dll", b"dll"), ("python314._pth", b"."), ("python314.zip", library.getvalue())):
             z.writestr(name, data)
     return out.getvalue()
+
+
+class Imports(unittest.TestCase):
+    def test_the_standard_library_is_enough(self):
+        """The runtime has no other package: an ingest started from the screen ended without its hub_sync over one.
+        Crypto is for a kakaotalk capture, which the app does not start."""
+        files = [p for folder in STARTED for p in (B.HOME / folder).rglob("*.py")]
+        known = {*sys.stdlib_module_names, *STARTED, *(p.stem for p in files), "kakaotalk", "Crypto"}
+        asked = {}
+        for path in files:
+            for node in ast.walk(ast.parse(path.read_bytes())):
+                names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                    [node.module] if isinstance(node, ast.ImportFrom) and not node.level else []
+                asked.update((name.partition(".")[0], path.name) for name in names)
+        self.assertEqual({name: file for name, file in asked.items() if name not in known}, {})
 
 
 class Build(unittest.TestCase):
