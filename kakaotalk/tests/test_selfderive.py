@@ -19,8 +19,9 @@ from unittest import mock
 
 from Crypto.Cipher import AES
 
-from rawlayer.capture import canon
+from rawlayer.capture import canon, fsio
 from kakaotalk import keychain, keystore, provision, wincrypt
+from kakaotalk.readers import edb as src_kakao_edb
 from kakaotalk.tests import edbfix as E
 from kakaotalk.tests.fixtures import Fixture
 from tests.core import appfix as h
@@ -200,6 +201,19 @@ class TestCaptureUnwraps(unittest.TestCase):
         self.root.write_text(ROOT.hex(), encoding="ascii")
         # SYSTEM's own profile has no client
         self.enterContext(mock.patch.dict(os.environ, LOCALAPPDATA=str(self.fx.base / "system")))
+        self.enterContext(mock.patch.object(src_kakao_edb, "RETRY_SLEEP", 0))
+
+    def client_dbs(self):
+        """The chat list and the user database, their keys in the client's store alone: their relpaths."""
+        dbs = {"chat_data\\chatListInfo.edb": "CREATE TABLE chatRoomList(chatId INTEGER, chatRoomTitle TEXT);"
+                                              "INSERT INTO chatRoomList VALUES (41, 'one room');",
+               "TalkUserDB.edb": "CREATE TABLE talkUser(userId INTEGER, nickName TEXT);"
+                                 "INSERT INTO talkUser VALUES (7, 'Alpha');"}
+        for n, (rel, sql) in enumerate(dbs.items(), 1):
+            E.place_db(self.fx.user_dir / rel, sql, E.key_for(n))
+            self.deks[rel] = E.key_for(n)
+        self.appstate.write_bytes(store(self.deks))
+        return list(dbs)
 
     def capture(self):
         """(exit code, the rooms' statuses in the order of their chats, the messages recorded so far)."""
@@ -234,14 +248,7 @@ class TestCaptureUnwraps(unittest.TestCase):
 
     def test_the_titles_and_the_names_are_read(self):
         """The chat list and the user database, without an entry and with one that does not open them."""
-        dbs = {"chat_data\\chatListInfo.edb": "CREATE TABLE chatRoomList(chatId INTEGER, chatRoomTitle TEXT);"
-                                              "INSERT INTO chatRoomList VALUES (41, 'one room');",
-               "TalkUserDB.edb": "CREATE TABLE talkUser(userId INTEGER, nickName TEXT);"
-                                 "INSERT INTO talkUser VALUES (7, 'Alpha');"}
-        for n, (rel, sql) in enumerate(dbs.items(), 1):
-            E.place_db(self.fx.user_dir / rel, sql, E.key_for(n))
-            self.deks[rel] = E.key_for(n)
-        self.appstate.write_bytes(store(self.deks))
+        dbs = self.client_dbs()
         kept = json.loads(self.fx.keystore.read_text(encoding="utf-8"))
         for wrong in (False, True):
             with self.subTest(wrong=wrong):
@@ -253,6 +260,43 @@ class TestCaptureUnwraps(unittest.TestCase):
         recs = h.by_key(h.records(self.fx))
         self.assertEqual((recs["kakao:41"][-1]["derived"], recs["kakao:42:msg:1"][-1]["derived"]),
                          ({"title": "one room"}, {"sender": "Alpha"}))
+
+    def torn(self, name, part, times=2):
+        """The client is writing this file: for so many reads only this part of it is there, the rest is zeros."""
+        real, left = fsio.read_shared, [name] * times
+
+        def read(path, limit=None, retries=6):
+            data = real(path, limit, retries)
+            if left and Path(path).name == name:
+                left.pop()
+                return data[:int(len(data) * part)].ljust(len(data), b"\0")
+            return data
+        return mock.patch.object(fsio, "read_shared", read)
+
+    def test_a_file_that_is_half_written_for_a_moment_costs_no_name(self):
+        """The names are part of the messages' records: a run that has none records every message again, and so does the
+        next one that has them."""
+        names = [Path(rel).name for rel in self.client_dbs()]
+        self.assertEqual(self.capture()[1]["counts"]["put"], 12)
+        # of the store with only its end missing all is read but the last key, that of the user database
+        for name, part in (("appstate.dat", 0.5), ("appstate.dat", 0.98), *((name, 0.5) for name in names)):
+            with self.subTest(name, part=part), self.torn(name, part):
+                rc, edb, _msgs = self.capture()
+                self.assertEqual((rc, edb["counts"]["put"], edb["notes"].get("titled"), edb["notes"].get("named")),
+                                 (0, 0, 1, 1))
+
+    def test_the_rooms_that_no_key_opens_do_not_wait(self):
+        """A client can have hundreds of them."""
+        chats = range(43, 53)
+        for chat in chats:
+            E.place_room(self.fx, chat, [E.msg(chat, 1)], E.key_for(chat))
+        for what, data in (("no store", b"not a store"),
+                           ("another file's key", store({room(chat): E.key_for(99) for chat in chats}))):
+            self.appstate.write_bytes(data)
+            with self.subTest(what), mock.patch.object(src_kakao_edb, "time") as time:
+                rc, edb, _msgs = self.capture()
+                self.assertEqual((rc, set(self.statuses(edb, *chats))), (0, {"no_key"}))
+                time.sleep.assert_not_called()
 
     def test_without_a_live_root_or_a_store_the_room_has_no_key(self):
         """As a room without a key always read, whatever is where the root and the store should be."""
