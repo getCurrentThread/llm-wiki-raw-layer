@@ -56,6 +56,16 @@ class NextStep(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(B.next_step("gmail", p, idx)[0], want)
 
+    def test_the_gates_of_another_windows_count_for_nothing(self):
+        """The 5.10 that came with copied data says nothing of this Windows' task; one recorded before `pc` does."""
+        genesis = {"at": "t", "pc": "elsewhere"}                # of the data, not of the PC: it counts anywhere
+        for of, step in (({"pc": "here"}, "8"), ({}, "8"), ({"pc": "elsewhere"}, "5.7")):
+            with self.subTest(of), mock.patch.object(B, "pc", return_value="here"):
+                over = {"task": {"registered": "unknown"},
+                        "checkpoints": {"genesis_complete": genesis, "5.10": {"at": "t", **of}}}
+                self.assertEqual(B.next_step("gmail", probe(**over), OK_INDEX)[0], step)
+                self.assertEqual(B.next_step("gmail", probe(sync=False, **over), OK_INDEX)[0], "6.1.6")
+
     def test_every_step_and_gate_is_in_llm_md(self):
         doc = (B.PROJECT / "llm.md").read_text(encoding="utf-8")
         for g in B.GATES:
@@ -342,6 +352,20 @@ class Moved(Home):
                 self.assertEqual(self.config("notion"), before)
 
 
+class Pc(Home):
+    def test_a_mark_and_doctors_machine_block_name_the_same_windows(self):
+        self.write("gmail", self.made("gmail"))
+        with mock.patch.object(B, "_run", return_value=(0, "", "")), \
+                mock.patch.object(B, "in_scope_apps", return_value=([], [])):
+            this = json.loads(self.command("doctor", "--json")[1])["machine"]["pc"]
+        self.assertEqual(self.command("checkpoint", "mark", "gmail", "5.8", "--field", "rc=0")[0], 0)
+        with mock.patch.object(B, "pc", return_value=None):         # it cannot be read
+            self.assertEqual(self.command("checkpoint", "mark", "gmail", "5.9")[0], 0)
+        gates = B.read_checkpoints(paths.data_root("gmail"))
+        self.assertEqual((gates["5.8"].get("pc"), gates["5.8"]["rc"], "pc" in gates["5.9"]), (this, 0, False))
+        self.assertEqual(this is not None, os.name == "nt")
+
+
 class Kakaotalk(Home):
     """kakaotalk is an app like the others: its steps, one after the other as a PC is set up (llm.md 6.5)."""
 
@@ -368,8 +392,11 @@ class Kakaotalk(Home):
         self.assertEqual(self.step({"state": "ok", "total": 0}), "6.5.4")
         self.assertEqual(self.step(missing, library=False), "6.5.2")
         self.assertEqual(self.step(OK_INDEX), "5.7")                    # it has no sync to turn on
-        self.assertEqual(self.command("checkpoint", "mark", app, "5.10", "--field", "total=10")[0], 0)
-        self.assertEqual(self.step(OK_INDEX), "8")
+        with mock.patch.object(B, "pc", return_value="here"):
+            self.assertEqual(self.command("checkpoint", "mark", app, "5.10", "--field", "total=10")[0], 0)
+            self.assertEqual(self.step(OK_INDEX), "8")
+        with mock.patch.object(B, "pc", return_value="another"):
+            self.assertEqual(self.step(OK_INDEX), "5.7")
 
     def test_its_keystore_is_a_file_and_its_user_folder_a_folder(self):
         self.write("kakaotalk", self.made("kakaotalk"))

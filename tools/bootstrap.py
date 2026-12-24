@@ -12,6 +12,7 @@ Exit codes: 0 ok / ready | 3 needs attention | 2 refused or usage | 1 error."""
 import argparse
 import concurrent.futures
 import datetime
+import hashlib
 import importlib
 import json
 import os
@@ -31,6 +32,7 @@ CHECKPOINT = "bootstrap.json"
 PROBE_TIMEOUT = 300
 PYTHON = (3, 12)            # the oldest one the project runs on
 MACHINE_ENV = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"      # in HKLM
+MACHINE_GUID = r"SOFTWARE\Microsoft\Cryptography"        # in HKLM
 # gmail's card has its own steps for the genesis (6.1.5) and turning sync on (6.1.6), kakaotalk's for setup and the
 # first capture
 CARD_STEPS = {"gmail": {"5.5": "6.1.5", "5.6": "6.1.6"}, "kakaotalk": {"5.1": "6.5.1", "5.5": "6.5.4"}}
@@ -40,6 +42,7 @@ GATES = ("5.1", "5.2", "5.3", "5.4", "5.5", "genesis_complete", "5.6", "5.7", "5
          "6.1.1", "6.1.2", "6.1.3", "6.1.4", "6.1.5", "6.1.6", "6.1.7",
          "6.2", "6.2.1", "6.2.2", "6.2.3", "6.3", "6.3.1", "6.3.2", "6.3.3", "6.4", "6.4.1", "6.4.2", "6.4.3", "6.4.4",
          "6.5.1", "6.5.2", "6.5.3", "6.5.4", "6.5.5", "6.5.6", "6.6", "6.6.1", "6.6.2", "6.6.3", "8")
+ON_THIS_PC = ("5.8", "5.9", "5.10")         # gates of the scheduled task, which a new Windows does not have
 FIELDS = ("rc", "head_seq", "total", "errors", "limited", "messages_written", "posts_written", "channels", "pages",
           "excluded", "unavailable", "differing_rows")
 # What each app needs before its first collection (llm.md section 6): (key, kind, step, why).
@@ -243,6 +246,20 @@ def _now():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def pc():
+    """A short hash that names this installation of Windows (MachineGuid, new at each one), or None when it cannot be
+    read: `checkpoint mark` records it, doctor gives it as machine.pc, and a gate of ON_THIS_PC counts when it has
+    none or the same."""
+    try:
+        import winreg  # noqa: PLC0415
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, MACHINE_GUID, 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+            guid = winreg.QueryValueEx(k, "MachineGuid")[0]
+    except (ImportError, OSError):
+        return None
+    return hashlib.sha256(str(guid).encode("utf-8")).hexdigest()[:12]
+
+
 # ---------------------------------------------------------------------------------------------------- machine
 
 def _machine_path_has(name):
@@ -295,7 +312,7 @@ def machine():
     from rawlayer import conf, schedule  # noqa: PLC0415
     from rawlayer.capture import paths, precheck  # noqa: PLC0415
     problems = []
-    m = {}
+    m = {"pc": pc()}
     exe = sys.executable
     py = {"version": ".".join(map(str, sys.version_info[:3])), "executable": exe,
           "flags_ok": bool(sys.flags.no_user_site and sys.flags.dont_write_bytecode)}
@@ -545,7 +562,9 @@ def _next_step(app, p, idx):
         return "5.3", f"config refused ({c.get('refused')})"
     if unmet:
         return unmet
-    cps = p.get("checkpoints") or {}
+    this = pc()
+    cps = {g: e for g, e in (p.get("checkpoints") or {}).items()
+           if not (g in ON_THIS_PC and this and e.get("pc", this) != this)}
     idx = idx or {}
     synced = c.get("sync_key") is not None          # it has a fetch step, which collects first and then in each run
     state = idx.get("state")
@@ -578,8 +597,8 @@ def _next_step(app, p, idx):
     # task.log cannot tell the task's runs from manual ones (a manual capture and --capture write the same blocks): without
     # elevation only a recorded 5.10 says the task was installed and ran
     if registered == "unknown" and "5.10" not in cps:
-        return "5.7", ("the task cannot be read without elevation and no 5.10 checkpoint is recorded: check it "
-                       "elevated (8 step 2, 7.2), then record 5.10; if it is missing, install it (5.7, 5.8)")
+        return "5.7", ("the task cannot be read without elevation and no 5.10 checkpoint of this Windows is recorded: "
+                       "check it elevated (8 step 2, 7.2), then record 5.10; if it is missing, install it (5.7, 5.8)")
     if registered is True:
         if task.get("enabled") is False:
             return "5.7", ("the task is disabled (paused by hand in Task Scheduler): ask the owner; to resume it, "
@@ -1087,6 +1106,8 @@ def checkpoint(a_):
         if a_.gate not in GATES:
             raise Refused(f"not a gate: one of {', '.join(GATES)}")
         entry = {"at": _now()}
+        if this := pc():
+            entry["pc"] = this
         entry.update(dict(_field(x) for x in a_.field or []))
         gates[a_.gate] = entry
     else:

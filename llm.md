@@ -215,6 +215,10 @@ and `--help` give the commands and what they print (never a config value). Run i
   the card names without a step. Fields are integers or booleans: `rc`, `head_seq`, `total`, `errors`, `limited`,
   `messages_written`, `posts_written`, `channels`, `pages`, `excluded`, `unavailable`, `differing_rows`.
 
+  A mark also names the Windows it was made on (`pc`, a hash that doctor's `machine` block has too). On another PC, or
+  after Windows was installed again, doctor leaves out the `5.8`, `5.9` and `5.10` that came with the data: the task
+  they stand for is not there.
+
 **5.1 Setup.** `python -s -B manage.py setup <app>` creates `<DATA_PARENT>` when it is missing and writes `<CFG>` (the
 docstring of `rawlayer/commands/setup.py` lists what it fills and checks).
 The app card lists what stays for you to fill.
