@@ -213,7 +213,8 @@ def _manage(*args):
 
 
 def is_placeholder(v):
-    return isinstance(v, str) and "<" in v and ">" in v
+    """A <...> of config.example.json. "=" and a whole label (rawlayer/collect.py) is none, whatever the label holds."""
+    return isinstance(v, str) and not v.startswith("=") and "<" in v and ">" in v
 
 
 def path_state(v, kind="any"):

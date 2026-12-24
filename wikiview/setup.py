@@ -760,8 +760,7 @@ ASKS = {
     "signin": Ask({"engine": _one_of([name for name, e in engines.ENGINES.items() if not e.billed])}, key="pc"),
     "tasks": Ask({}, key="pc"),
     "count": Ask(_SEND, key="app", now=_may_send),
-    "send": Ask({**_SEND, "files": lambda site, value: _number(site, value) and value > 0}, {"replace": _yes}, "app",
-                _may_send),
+    "send": Ask({**_SEND, "files": _number}, {"replace": _yes}, "app", _may_send),
 }
 
 

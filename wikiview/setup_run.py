@@ -683,9 +683,12 @@ def recount(job):
 
 
 def send(job):
-    """The settings are kept after it: that they are there is what says that the app was sent. Those of an earlier one
-    stay, unless the owner replaces them (setup._may_send)."""
-    collect(job)
+    """llm.md 13.4 to 13.6 set the config, count, then export. Here the choice is stored last: that the config names a
+    vault is what says that the app was sent (setup.sent), and after an export that failed it must not. Until then the
+    rooms and the month go to `collect` as arguments. With nothing to send yet the choice is all there is to do. That of
+    an earlier one stays, unless the owner replaces it (setup._may_send)."""
+    if job.told["counts"]["files"]:
+        collect(job)
     before = setup.config(job.app).get(wiki_key(job.app, "project"))
     if before and not job.replace:
         return
@@ -885,12 +888,11 @@ def text(reason, app=None, engine=None):
 
 def done_text(job):
     counts = job.told["counts"]
-    if job.what == "count" and not counts["files"]:
-        if counts["there"]:
-            return "새로 보낼 글이 없습니다. 고른 글은 이미 모두 보냈습니다."
-        if counts["held"]:
-            return "아직 보낼 글이 없습니다. 끝난 달의 글만 보내므로, 이번 달 글은 다음 달에 보낼 수 있습니다."
-        return "보낼 글이 없습니다. 더 앞선 달부터 고릅니다."
+    if job.what in ("count", "send") and not counts["files"]:
+        said = "새로 보낼 글이 없습니다. 고른 글은 이미 모두 보냈습니다." if counts["there"] else \
+            "아직 보낼 글이 없습니다. 끝난 달의 글만 보내므로, 이번 달 글은 다음 달에 보낼 수 있습니다." if counts["held"] else \
+            "보낼 글이 없습니다. 더 앞선 달부터 고릅니다."
+        return said + " 고른 범위는 저장했습니다." * (job.what == "send")
     if job.what == "key" and counts["rooms"]:
         return "카카오톡 대화방 {rooms}개를 모두 열 수 있습니다.".format(**counts) if counts["keys"] == counts["rooms"] else (
             "카카오톡 대화방 {rooms}개 가운데 {keys}개를 열 수 있습니다. 나머지는 열쇠를 다시 찾을 때, 카카오톡이 다시 켜지면 그 대화방을 "

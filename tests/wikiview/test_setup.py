@@ -1017,6 +1017,21 @@ class Wiki(World):
         self.done(**{**send, "rooms": ROOMS[::-1]})                                     # the same ones
         self.assertEqual(self.press(**send)[1]["error"], "changed")                     # it was for one sending
 
+    def test_a_choice_with_nothing_to_send_yet(self):
+        """It is kept, and with it the card is done: also a room whose name looks like a value to fill in."""
+        self.rooms = {"<새 방>": 1}
+        self.set_up("discord", to="send")
+        self.files["discord"] = {"written": 0, "held": 3, "unchanged": 0}
+        job = self.send(app="discord", since="2026-11", rooms=["<새 방>"])
+        self.assertRegex(job["message"], "다음 달에 보낼 수 있습니다.*저장했습니다")
+        exports = [json.loads(given) for argv, given in self.calls if "manage" in argv]
+        self.assertEqual({"--dry-run" in argv for argv in exports}, {True})
+        self.assertEqual((self.config("discord")["dc_wiki_include"], self.config("discord")["dc_wiki_since"]),
+                         (["=<새 방>"], "2026-11"))
+        look = self.look()
+        self.assertEqual((look["apps"]["discord"]["sent"], look["apps"]["discord"]["step"], look["now"]["card"]),
+                         (True, "8", "tasks"))
+
     def test_rooms_of_one_name(self):
         self.set_up("discord", to="send")
         self.rooms = {"Team": 2, "team": 2, "독서 모임": 1}
@@ -1072,8 +1087,8 @@ class Requests(World):
             {**GMAIL, "app": "gmail"}, {**MATTERMOST, "server": "http://chat.example"},
             {**MATTERMOST, "server": "https://chat.example/?q=1"}, {**MATTERMOST, "login": ""},
             {**MATTERMOST, "password": "a\nb"}, {**MATTERMOST, "code": "12345"}, {**MATTERMOST, "server": ""},
-            {**send, "since": "2026-13"}, {**send, "since": "2026"}, {**send, "since": ""}, {**send, "files": 0},
-            {**send, "files": "2"}, {**send, "rooms": []}, {**send, "rooms": ["no such room"]},
+            {**send, "since": "2026-13"}, {**send, "since": "2026"}, {**send, "since": ""}, {**send, "files": -1},
+            {**send, "files": "2"}, {**send, "files": True}, {**send, "rooms": []}, {**send, "rooms": ["no such room"]},
             {**send, "rooms": [ROOMS[0], ROOMS[0]]}, {**send, "rooms": [1]}, {**send, "app": "kakaotalk"},
             {"do": "count", "app": "discord", "since": None, "rooms": ["=" + ROOMS[0]]}]
         with mock.patch.object(setup, "_begin", side_effect=AssertionError), \

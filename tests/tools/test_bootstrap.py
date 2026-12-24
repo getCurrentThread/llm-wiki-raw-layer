@@ -20,7 +20,7 @@ from config.apps import APPS
 from rawlayer import conf, registry, schedule
 from rawlayer.capture import paths, precheck
 from rawlayer.commands.setup import config_for, placeholders
-from rawlayer.registry import Option, boolean, text
+from rawlayer.registry import Option, boolean, identifiers, text
 from tools import bootstrap as B
 
 SECRET = "s3cr3t-Value-That-Must-Not-Print"
@@ -246,6 +246,15 @@ class ConfigCommands(unittest.TestCase):
                 self.assertEqual(rc, 2, err)
                 self.assertIn("refused", err)
                 self.assertEqual(self.path.read_bytes(), before)
+
+    def test_a_whole_label_is_no_placeholder(self):
+        """A room or a session is named by "=" and its label (rawlayer/collect.py), which can hold any letters."""
+        self.app.options += (Option("fk_wiki_include", [], identifiers),)
+        rc, _out, err = run("config", "set", "fake", "fk_wiki_include", '["=fix the <title> tag"]')
+        self.assertEqual((rc, err), (0, ""))
+        cfg = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual((cfg["fk_wiki_include"], placeholders(cfg)), (["=fix the <title> tag"], ["sources.fk_archive"]))
+        self.assertEqual(run("config", "set", "fake", "fk_wiki_include", '["<room>"]')[0], 2)
 
     def test_stdin_is_utf8_whatever_the_code_page(self):
         def pipe(data):

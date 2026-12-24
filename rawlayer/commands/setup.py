@@ -80,12 +80,13 @@ def search_problem(folder):
 
 
 def placeholders(value, key=""):
-    """The keys whose value still holds a <...> placeholder of config.example.json."""
+    """The keys whose value still holds a <...> placeholder of config.example.json. "=" and a whole label
+    (rawlayer/collect.py) is none, whatever the label holds."""
     if isinstance(value, dict):
         return [k for kk, v in value.items() for k in placeholders(v, f"{key}.{kk}" if key else kk)]
     if isinstance(value, list):
         return [k for v in value for k in placeholders(v, key)]
-    return [key] if isinstance(value, str) and "<" in value and ">" in value else []
+    return [key] if isinstance(value, str) and not value.startswith("=") and "<" in value and ">" in value else []
 
 
 def config_for(app, base):
