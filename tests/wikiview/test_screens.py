@@ -408,7 +408,7 @@ await open("send:kakaotalk");
 tell([steps, posts, card()]);""", rooms=ROOMS)
         self.assertEqual([label for label, _text in steps], ["파일 9개 보내기", "파일 수 세기", "보내기"])
         self.assertIn("이번 달 글 4개는 빠집니다", steps[0][1])
-        self.assertRegex(steps[2][1], "(?s)Discord의 파일 2개를 위키로 보낼까요.*Anthropic\\(미국\\)")
+        self.assertRegex(steps[2][1], "(?s)Discord의 파일 2개를 위키로 보낼까요.*2026년 10월부터, 고른 채널 1개.*Anthropic\\(미국\\)")
         chosen = {"app": "discord", "since": "2026-10", "rooms": ["잡담"]}
         self.assertEqual(posts, [{"do": "count", **chosen, "rooms": None}, {"do": "count", **chosen},
                                  {"do": "send", **chosen, "files": 2}])
@@ -440,8 +440,8 @@ pick("잡담");
 await count(2);
 await press("바꾸고 보내기");
 tell([asked, posts]);""", rooms=ROOMS)
-        for files, text in zip((9, 2), asked, strict=True):
-            self.assertRegex(text, f"저장된 범위를 이번 것으로 바꾸고 파일 {files}개를 보낼까요")
+        for files, rooms, text in zip((9, 2), ("모든 채널", "고른 채널 1개"), asked, strict=True):
+            self.assertRegex(text, f"(?s)저장된 범위를 이번 것으로 바꾸고 파일 {files}개를 보낼까요.*2026년 10월부터, {rooms}")
         self.assertEqual([(body["do"], body["rooms"], body.get("replace")) for body in posts], [
             ("count", None, None), ("send", None, None), ("count", ["잡담"], None), ("send", ["잡담"], None),
             ("send", ["잡담"], True)])
@@ -664,6 +664,58 @@ tell([labels, card()]);""", rooms=ROOMS)
         self.assertEqual(labels, ["파일 9개 보내기", "파일 수 세기"])
         self.assertIn("검색 자료를 지금 읽을 수 없습니다", said)
 
+    def test_a_chosen_room_that_is_gone(self):
+        """is left out and named once. When the server is the first to miss one, the text is of the rooms, and the list
+        comes anew."""
+        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
+        gone, once, refused, posts = self.done(setup_state("send:discord now", wiki=wiki), "send:discord", """
+answer = body => {
+  if (!body.rooms.every(room => given.rooms.rooms.includes(room))) return {error: "request"};
+  state.jobs = job("count", "discord", "done", {counts: {files: 9, held: 0}});
+  return {started: true};
+};
+const without = room => { given.rooms = {...given.rooms, rooms: given.rooms.rooms.filter(name => name !== room)}; };
+pick("고른 채널만");
+for (const room of ["공지", "잡담", "질문"]) pick(room);
+without("공지");
+await open("overview");
+await open("send:discord");
+const gone = card();
+await open("overview");
+await open("send:discord");
+const once = card();
+without("잡담");
+await press("파일 수 세기");
+const refused = card();
+await press("파일 수 세기");
+tell([gone, once, refused, posts.map(body => body.rooms)]);""", rooms=ROOMS)
+        self.assertRegex(gone, "이제 목록에 없는 것은 뺐습니다: 공지\n")
+        self.assertNotIn("뺐습니다", once)
+        self.assertRegex(refused, "(?s)이제 목록에 없는 것은 뺐습니다: 잡담.*고른 채널 가운데 이름이 바뀌었거나 없어진 것")
+        self.assertNotIn("잘못 적은 글자", refused)
+        self.assertEqual(posts, [["잡담", "질문"], ["질문"]])
+
+    def test_a_list_of_rooms_that_cannot_be_read(self):
+        """is asked for again by a button."""
+        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
+        said, off, listed, on = self.done(setup_state("send:discord now", wiki=wiki), "send:discord", """
+const said = card(), off = find("파일 수 세기").disabled;
+given.rooms = given.later;
+await press("목록 다시 읽기");
+tell([said, off, card(), find("파일 수 세기").disabled]);""", later=ROOMS,
+                                              rooms={"error": "refused", "message": "검색 자료를 지금 읽을 수 없습니다."})
+        self.assertIn("검색 자료를 지금 읽을 수 없습니다.", said)
+        self.assertEqual((off, on), (True, False))
+        self.assertIn("모든 채널", listed)
+
+    def test_kakaotalk_without_any_room(self):
+        """has nothing to send: the card says so, and offers no count that the server refuses."""
+        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
+        said, off = self.done(setup_state("send:kakaotalk now", wiki=wiki), "send:kakaotalk", """
+tell([card(), find("파일 수 세기").disabled]);""", rooms={"rooms": [], "chosen": [], "since": ""})
+        self.assertIn("보낼 수 있는 대화방이 아직 없습니다", said)
+        self.assertTrue(off)
+
     def signed_out(self, engine, reason, **uses):
         """A PC whose last sign-in was refused, in the words of the job."""
         return setup_state("engine done", "send:discord now", wiki={"wanted": True, "vaults": list(uses), "uses": uses},
@@ -871,6 +923,30 @@ class Pressed(test_server.Served):
         self.until("document.querySelector('.setup').innerText.includes('아닙니다.')")
         self.assertEqual(self.edge.run("document.querySelector('#setup-password').matches(':enabled')"), True)
 
+    def test_a_month_of_which_a_part_is_typed(self):
+        """does not count as "from the beginning": there is no button until it is whole or empty."""
+        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
+        self.answer = self.started
+        self.open(setup_state("send:discord now", wiki=wiki), "send:discord")
+        off = "document.querySelector('.setup .foot .btn-primary').disabled"
+        value = "document.querySelector('#setup-since').value"
+        self.place("파일 수 세기")
+        self.edge.run("document.querySelector('#setup-since').focus()")
+        self.edge.key("Delete")
+        self.assertEqual((self.edge.run(value), self.edge.run(off)), ("", True))
+        self.assertIn("연도와 월을 모두 적습니다", self.text())
+        self.edge.key("ArrowRight")
+        self.edge.key("Delete")                         # now both parts are empty
+        self.press("파일 수 세기")
+        self.press("파일 2개 보내기")
+        self.assertIn("보내는 범위: 처음부터, 모든 채널", self.text())
+        self.assertEqual([body["since"] for body in self.posts], [None])
+        self.press("취소")
+        self.edge.run("document.querySelector('#setup-since').focus()")
+        self.edge.type("2026")                          # to an empty field: no event of a changed value
+        self.edge.key("Tab")
+        self.assertEqual(self.edge.run(off), True)
+
     def test_a_question_is_read_out(self):
         """to somebody who does not see it: what is asked, and what comes of it."""
         self.answer = self.started
@@ -880,7 +956,7 @@ class Pressed(test_server.Served):
         self.press(first)
         role, name, description = self.edge.focused()
         self.assertEqual((role, name), ("group", "카카오톡의 파일 2개를 위키로 보낼까요?"))
-        self.assertRegex(description, "Anthropic")
+        self.assertRegex(description, "보내는 범위: 2026년 10월부터, 고른 대화방 1개.*Anthropic")
 
     def tearDown(self):
         self.assertEqual(self.edge.errors, [])

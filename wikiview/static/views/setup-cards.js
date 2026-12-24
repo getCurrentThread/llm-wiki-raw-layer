@@ -229,27 +229,58 @@ const kindOf = c => ({kakaotalk: "대화방", notion: "문서", claudecode: "대
 
 function rooms(c) {
   const kind = kindOf(c), {kept} = c;
-  const box = h("div", {class: "rooms"}, h("p", {role: "status"}, `${kind} 목록을 읽는 중입니다.`));
-  c.ctx.api.get("/api/setup/rooms", {app: c.app}).then(got => {
-    kept.since ??= got.since ?? "";
-    month.value = kept.since;
+  const box = h("div", {class: "rooms", tabindex: "-1"}), half = h("p", {class: "bad", role: "status"});
+  // A month of which only a part is typed has no value either, like an empty field, which means all months: what counts
+  // is the last whole one, and until it is whole there is no button.
+  const take = () => {
+    const {validity: {valid}, value} = month;
+    if (kept.half === !valid && (!valid || (kept.since ?? "") === value)) return;
+    kept.half = !valid;
+    if (valid) kept.since = value;
+    half.textContent = valid ? "" : "연도와 월을 모두 적습니다. 이번 달보다 뒤는 고를 수 없습니다. 처음부터 보내려면 둘 다 지웁니다.";
+    c.changed();
+  };
+  const month = h("input", {type: "month", id: "setup-since", "aria-describedby": "setup-since-hint",
+                            min: "1970-01", max: new Date().toLocaleDateString("sv").slice(0, 7),
+                            oninput: take, onkeyup: take, onblur: take});
+  month.value = kept.since ?? "";
+  kept.half = false;
+
+  async function load() {
+    box.replaceChildren(h("p", {role: "status"}, `${kind} 목록을 읽는 중입니다.`));
+    let got;
+    try {
+      got = await c.ctx.api.get("/api/setup/rooms", {app: c.app});
+    } catch (error) {
+      return box.replaceChildren(h("p", {class: "bad", role: "alert"}, error.message),
+        h("div", {class: "buttons"}, h("button", {class: "btn", onclick() {
+          box.focus();
+          load();
+        }}, "목록 다시 읽기")));
+    }
+    if (!box.isConnected) return;                       // the card was drawn anew, and its list asked for again
+    if (kept.since === undefined) {
+      month.value = kept.since = got.since ?? "";
+      take();
+    }
     kept.rooms ??= new Set(got.chosen);
-    kept.some ??= got.chosen.length > 0 || c.app === "kakaotalk";
+    kept.some ??= got.chosen.length > 0;
     kept.known = got.rooms.length;
     kept.same = got.same ?? {};
-    if (!kept.known) kept.some = false;                 // the mails are one stream
+    if (c.app === "kakaotalk") kept.some = true;        // its talks go one by one, never all
+    else if (!kept.known) kept.some = false;            // the mails are one stream
+    const lost = [...kept.rooms].filter(room => !got.rooms.includes(room));
+    for (const room of lost) kept.rooms.delete(room);
     draw(got.rooms);
-    c.changed();
-  }).catch(error => box.replaceChildren(h("p", {class: "bad", role: "alert"}, error.message)));
-  const month = h("input", {type: "month", id: "setup-since", max: new Date().toLocaleDateString("sv").slice(0, 7),
-                            onchange: () => {
-                              kept.since = month.value;
-                              c.changed();
-                            }});
-  month.value = kept.since ?? "";
+    if (kept.some && lost.length)
+      box.prepend(h("p", {role: "status"}, `고른 ${kind} 가운데 이제 목록에 없는 것은 뺐습니다: ${lost.join(", ")}`));
+    c.loaded();
+  }
+  load();
 
   function draw(all) {
-    if (!all.length) return box.replaceChildren();
+    if (!all.length) return box.replaceChildren(c.app === "kakaotalk" ? h("p", null, "보낼 수 있는 대화방이 아직 없습니다. 대화가 모이면 "
+      + "여기에 나옵니다. 지금은 ‘이 앱은 보내지 않기’를 누르고 넘어갈 수 있습니다.") : "");
     // hundreds of them are one stop of the Tab key: the arrows go from one to the next
     const list = h("div", {class: "scroll", role: "group", "aria-label": `보낼 ${kind}, 위아래 화살표로 옮깁니다`,
                            onkeydown: event => {
@@ -287,13 +318,19 @@ function rooms(c) {
          which(true, `고른 ${kind}만`, "나머지는 이 PC에만 남습니다")], some);
   }
   return [h("div", {class: "field"}, h("label", {for: "setup-since"},
-              c.app === "notion" ? "언제부터 바뀐 문서를 보낼까요?" : "언제부터의 글을 보낼까요?"), month,
-            h("small", null, "비워 두면 처음부터 보냅니다.", c.app !== "notion" && " 글이 적은 달은 앞뒤 달과 한 파일에 묶이므로, 고른 "
-              + "달보다 앞선 글이 조금 함께 갈 수 있습니다.")), box];
+              c.app === "notion" ? "언제부터 바뀐 문서를 보낼까요?" : "언제부터의 글을 보낼까요?"), month, half,
+            h("small", {id: "setup-since-hint"}, "비워 두면 처음부터 보냅니다.", c.app !== "notion" && " 글이 적은 달은 앞뒤 달과 한 "
+              + "파일에 묶이므로, 고른 달보다 앞선 글이 조금 함께 갈 수 있습니다.")), box];
 }
 
 const choice = ({since, some, rooms}) => ({since: since || null, rooms: some ? [...rooms].sort() : null});
 const picked = c => JSON.stringify(choice(c.kept));
+/** What is sent, in words: from which month, and of how many rooms. */
+function range(c) {
+  const {since, some, rooms} = c.kept, [year, month] = (since || "").split("-").map(Number), kind = kindOf(c);
+  return `보내는 범위: ${since ? `${year}년 ${month}월부터` : "처음부터"}, ${
+    some ? `고른 ${kind} ${count(rooms.size)}개` : `모든 ${c.app === "gmail" ? "메일" : kind}`}`;
+}
 /** How many rooms have this name, when it is more than one: what is sent is told by the name alone. */
 const alike = (c, room) => c.kept.same?.[room] > 1 && c.kept.same[room];
 /** The number of files that was counted for what is chosen now, or null. */
@@ -618,9 +655,15 @@ export const CARDS = {
       return files === undefined ? {do: "count", ...count}
         : {do: "send", ...count, files, ...c.refused === picked(c) ? {replace: true} : {}};
     }}),
-    picked, after: c => { c.kept.asked = picked(c); },
+    picked, after: (c, {since, rooms}) => { c.kept.asked = JSON.stringify({since, rooms}); },
+    wrong(c) {
+      if (!c.kept.some) return "";                      // no room was named
+      c.kept.known = undefined;                         // no button before the list was read again
+      return `고른 ${kindOf(c)} 가운데 이름이 바뀌었거나 없어진 것이 있어 세거나 보내지 않았습니다. 목록을 다시 읽었습니다. 고른 것을 보고 다시 `
+        + "누릅니다.";
+    },
     press: c => !counted(c) ? "파일 수 세기" : counted(c).files ? `파일 ${count(counted(c).files)}개 보내기` : "이 범위로 정하기",
-    ready: c => c.kept.known !== undefined && !(c.kept.some && !c.kept.rooms.size),
+    ready: c => c.kept.known !== undefined && !c.kept.half && !(c.kept.some && !c.kept.rooms.size),
     result: c => counted(c) && [
       counted(c).files ? `파일 ${count(counted(c).files)}개를 보내게 됩니다. 파일이 많을수록 위키 정리에 시간과 사용량이 더 듭니다.`
         : `${c.job.message} 지금 범위를 정해 두고, 보낼 글이 생기면 여기서 보냅니다.`,
@@ -629,7 +672,7 @@ export const CARDS = {
       if (!counted(c)) return false;
       const {files} = counted(c), other = c.refused === picked(c);
       const twins = c.kept.some ? [...c.kept.rooms].filter(room => alike(c, room)) : [];
-      const more = [files > 0 && `다음 위키 정리 때 ${receiver(c)}에 보냅니다.`, twins.length > 0
+      const more = [range(c), files > 0 && `다음 위키 정리 때 ${receiver(c)}에 보냅니다.`, twins.length > 0
         && `이름이 같으면 서로 다른 ${kindOf(c)}도 함께 보냅니다: ${
           twins.map(room => `${room}(${alike(c, room)}개)`).join(", ")}`, other && "전에 보낸 글은 위키에 그대로 남습니다."];
       return other ? [`전에 정한 범위와 다릅니다. 저장된 범위를 이번 것으로 바꾸${
