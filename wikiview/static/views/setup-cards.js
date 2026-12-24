@@ -102,8 +102,8 @@ export const DONE = "M5 12.5l4.5 4.5L19 7";
 const code = text => text.split("`").map((part, i) => i % 2 ? h("code", null, part) : part);
 const LATER = ["claude"];                               // nothing before the wiki needs it
 const lacking = state => state.programs.filter(row => row.state !== "ok" && !LATER.includes(row.id));
-const PLACE = {place: "프로젝트 폴더를 옮겨야 합니다", git: "프로젝트 폴더를 Git으로 다시 받아야 합니다",
-               owner: "프로젝트 폴더가 다른 Windows 계정의 것입니다"};
+/** What is wrong with the project's folder, by folder.problem, where the card `programs` waits for it. */
+const PLACE = {place: "프로젝트 폴더를 옮겨야 합니다", git: "프로젝트 폴더를 Git으로 다시 받아야 합니다"};
 
 /** Whether the data is there and this Windows account has no right to it yet: the server tells of no app then, and has
  *  no card for one. folder.problem says so too, unless the project's folder has to be moved first. */
@@ -111,7 +111,7 @@ export const locked = state => !Object.keys(state.apps).length;
 /** Whether the rights of the data folder have to be set anew. */
 const rights = c => ["acl", "locked"].includes(c.state.folder.problem);
 /** Whether the data folder was not looked at yet, for something about the project's folder comes first. */
-const unseen = c => ["place", "git"].includes(c.state.folder.problem);
+const unseen = c => Object.hasOwn(PLACE, c.state.folder.problem);
 
 // ---------- the owner's part of each app: `need` of its entry
 

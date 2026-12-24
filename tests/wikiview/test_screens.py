@@ -922,6 +922,18 @@ tell([...texts, card()]);""", fine=setup_state("folder done"))
         self.assertRegex(texts[0], "(?s)밖에 있습니다.*고친 뒤에 확인합니다")
         self.assertIn("내 계정만", texts[1])
 
+    def test_a_project_folder_of_another_account(self):
+        """keeps nothing from being set up: the overview says what does not work, as a note, and no card waits."""
+        state = setup_state("programs done", "folder done", "all:discord done",
+                            folder={"problem": "owner", "text": "Git이 새 버전을 받지 않습니다."})
+        notes, alerts, ways, card = self.done(state, "overview", """
+const texts = css => [...root.querySelectorAll(css)].map(node => node.innerText);
+const overview = [texts("article .warn li"), texts("[role=alert], .bad"), texts("article button")];
+await show(state, "programs");
+tell([...overview, card()]);""")
+        self.assertEqual((notes, alerts, ways), (["Git이 새 버전을 받지 않습니다."], [], []))
+        self.assertIn("필요한 프로그램이 모두 있습니다", card)
+
     def locked(self, *cards, problem="locked"):
         """What is told of a PC whose Windows was installed anew: the data is there, and this account has no right to
         it yet, so nothing is known of the apps."""

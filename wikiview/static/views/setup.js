@@ -419,6 +419,7 @@ function mount(root, ctx) {
           : !going.length && h("p", null, "앱을 더하거나 고른 것을 바꿀 때 이 화면을 다시 엽니다."),
         silent.length > 0 && notes([`${silent.map(app => `${nameOf(app)}의 예약이 ${apps[app].quiet_days}일`).join(", ")} `
           + "동안 실행되지 않았습니다. Windows를 다시 설치했거나 PC를 옮겼다면 예약이 사라졌을 수 있습니다."]),
+        state.folder.problem === "owner" && notes([state.folder.text]),         // nothing waits for that
         late.length > 0 && h("div", {class: "buttons"}, h("span", {class: "hint"}, "미뤄 둔 단계"),
           late.map(row => button(stepOf(row), row, "btn small"))),
         h("div", {class: "buttons"}, first && button("이어서 설정", first, "btn btn-primary"),
