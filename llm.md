@@ -47,7 +47,7 @@ repeating them.
 | `<PROJECT>` | this checkout, the folder holding `manage.py` |
 | `<HOME>` | the profile folder the checkout sits in, e.g. `C:\Users\<user>` |
 | `<DATA_PARENT>` | `<HOME>\llm-wiki-data` (`config/settings.py`) |
-| `<app>` | `gmail`, `discord`, `notion`, `mattermost` or `claudecode` |
+| `<app>` | `gmail`, `discord`, `notion`, `mattermost`, `claudecode` or `kakaotalk` |
 | `<DATA_ROOT>` | `<DATA_PARENT>\raw\<app>` |
 | `<CFG>` | `<DATA_ROOT>\config.json` |
 | `<PY>` | absolute path of the Python interpreter the scheduled task will start (0.2) |
@@ -107,7 +107,7 @@ repeating them.
 | `capture` | 0 ok · 3 suspect · 75 busy or skipped · 2 refused · 1 error (the header of `rawlayer/core/capture.py`); 75 is also returned below the disk floor (nothing committed) |
 | `-m <app>.fetch` | 0 ok · 75 `errors` above 0, busy, a network or API failure, or another non-auth category · 2 `auth_required`, `auth_failed`, `account_changed` (the last only from a sync run, never from `--auth-check`) · 1 config or unexpected error · with `--capture`, a non-zero code of its `capture` step (the row above) is returned as is |
 | `check` | 0 · 1 errors (including `differing_rows>0`) · 2 config refused. It does not test the ACL or Windows Search. |
-| `tools/bootstrap.py` | 0 ok · 3 needs attention (`doctor`: an item under `need attention`; `config`: placeholders left or the config refused; `agents status`: an item not current; `agents uninstall`: an item kept) · 2 refused, nothing written (usage, kakaotalk, a key or value the app refuses, an edit that would make an accepted config refused) · 1 error |
+| `tools/bootstrap.py` | 0 ok · 3 needs attention (`doctor`: an item under `need attention`; `config`: placeholders left or the config refused; `agents status`: an item not current; `agents uninstall`: an item kept) · 2 refused, nothing written (usage, a key or value the app refuses, an edit that would make an accepted config refused) · 1 error |
 
 The exit codes of `search`, `setup`, `images`, `schedule` and `mattermost.fetch --login` are in the docstrings of
 `rawlayer/core/search.py`, `rawlayer/commands/setup.py`, `rawlayer/commands/images.py`, `rawlayer/schedule.py` and
@@ -188,7 +188,7 @@ Do 0.6 first: the installs in 0.1 and 0.2 and the exclusion in 0.5 can need the 
 
 | step | action | gate |
 |---|---|---|
-| 0.1 | Prerequisites. This checkout sits under the owner's profile (`<HOME>\...`): outside a profile the owner's commands still work, but every SYSTEM run fails at start (`1 (capture error)`, no task.log block), so never move the checkout yourself. Git for Windows is installed machine-wide on PATH: the SYSTEM task's precheck runs `git` and refuses the data root when it cannot. PowerShell 7.3 or newer. These five apps use the standard library only; no pip installs. If `pwsh` or `git` is missing: **[human]** the owner installs it (the Microsoft Store package of PowerShell needs no UAC prompt; an MSI or a machine-wide Git install shows one), then restart the agent session in pwsh. | `git --version` succeeds; `([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';').Where({ $_ -and (Test-Path -LiteralPath (Join-Path $_ 'git.exe')) }).Count` is 1 or more (the SYSTEM task sees only the machine PATH); `$PSVersionTable.PSVersion` is 7.3 or newer; `$PSNativeCommandArgumentPassing` is not `Legacy` |
+| 0.1 | Prerequisites. This checkout sits under the owner's profile (`<HOME>\...`): outside a profile the owner's commands still work, but every SYSTEM run fails at start (`1 (capture error)`, no task.log block), so never move the checkout yourself. Git for Windows is installed machine-wide on PATH: the SYSTEM task's precheck runs `git` and refuses the data root when it cannot. PowerShell 7.3 or newer. The apps use the standard library only, no pip installs, except kakaotalk (6.5 step 2). If `pwsh` or `git` is missing: **[human]** the owner installs it (the Microsoft Store package of PowerShell needs no UAC prompt; an MSI or a machine-wide Git install shows one), then restart the agent session in pwsh. | `git --version` succeeds; `([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';').Where({ $_ -and (Test-Path -LiteralPath (Join-Path $_ 'git.exe')) }).Count` is 1 or more (the SYSTEM task sees only the machine PATH); `$PSVersionTable.PSVersion` is 7.3 or newer; `$PSNativeCommandArgumentPassing` is not `Legacy` |
 | 0.2 | Choose `<PY>`. In a shell opened after any Python install: `python -s -B -c "import sys; print(sys.executable)"` (if `python` is missing or opens the Store, use `py -c ...`). `(Get-Command python).Source` is not the test: the python.org install manager's `python` is a `WindowsApps` alias that starts a real interpreter. If nothing qualifies: **[human]** install Python 3.12+ from python.org: the Python install manager needs no UAC prompt; the classic installer shows one unless **Use admin privileges when installing py.exe** is unticked. Then open a new shell and repeat. Wherever bare `python` does not start `<PY>`, run `& '<PY>' -s -B` in place of `python -s -B`. | `<PY>` is not under `\WindowsApps\`; `& '<PY>' -s -B --version` is 3.12 or newer |
 | 0.3 | `python -s -B manage.py check`, then `python -s -B -c "from pathlib import Path; from rawlayer import conf; print(Path(conf.PROJECT_DIR).is_relative_to(Path.home().resolve()))"` | exit 0 with `apps: 6 apps, no collision`, `check: ok errors=0 refused=0`; the second command prints `True` |
 | 0.4 | Optional: `python -s -B manage.py test core claudecode discord gmail kakaotalk mattermost notion`. This is the full suite an agent may run; every app's tests build synthetic data in temporary directories, kakaotalk's included. | exit 0 and the last line `test: core ok; claudecode ok; discord ok; gmail ok; kakaotalk ok; mattermost ok; notion ok` |
@@ -207,6 +207,7 @@ and `--help` give the commands and what they print (never a config value). Run i
   - gmail (6.1): `6.1.1`, `6.1.2`, `6.1.3`, `6.1.4`, `6.1.5`, `6.1.6`, `6.1.7`;
   - discord (6.2): `6.2`, `6.2.1`, `6.2.2`, `6.2.3`; notion (6.3): `6.3`, `6.3.1`, `6.3.2`, `6.3.3`;
     mattermost (6.4): `6.4`, `6.4.1`, `6.4.2`, `6.4.3`, `6.4.4`;
+    kakaotalk (6.5): `6.5.1`, `6.5.2`, `6.5.3`, `6.5.4`, `6.5.5`, `6.5.6`;
     claudecode (6.6): `6.6`, `6.6.1`, `6.6.2`, `6.6.3`;
   - the health routine: `8`.
 
@@ -533,14 +534,18 @@ Recovery:
 
 ### 6.5 kakaotalk
 
-Read only the summary lines each command prints, never config values, room names or message text. Stop and report
-on any refusal. `tools/bootstrap.py` does not cover kakaotalk yet: doctor skips it and `config` and `checkpoint`
-refuse it, so check it with section 8 steps 2-5 directly.
+Capture reads the client's own files: there is no fetch step and no sync option, so 5.4–5.6 do not apply. Read only the
+summary lines each command prints, never config values, room names or message text. Stop and report on any refusal.
+**[human]** KakaoTalk for PC must be installed and signed in.
 
+Steps:
 1. **Setup.** `python -s -B manage.py setup kakaotalk`: creates the data root and `config.json`, sets the default
-   sources. Exit 0, or exit 3 with `fill in config.json: <keys>`. `bootstrap.py config` refuses
-   kakaotalk, so the owner fills those keys by hand; the agent does not write them.
-2. **Live root (scan).** `python -s -B manage.py setup kakaotalk --provision --scan --restart-client`: scans the
+   sources. Exit 0, or exit 3. `fill in config.json: sources.kakao_user_dir` means that the client is not installed or
+   was never signed in: once it is, run `python -s -B tools/bootstrap.py config defaults kakaotalk`. `config refused
+   (path missing or relative)` means that step 2 is still to do.
+2. **Live root (scan).** The keys need `pycryptodome` where SYSTEM finds it:
+   `& '<PY>' -s -B -c "import Crypto"` exits 0, or with the owner's yes run `& '<PY>' -s -m pip install pycryptodome`.
+   Then `python -s -B manage.py setup kakaotalk --provision --scan --restart-client`: scans the
    running `KakaoTalk.exe` memory for the root key, restarting the client first so the key is in memory. It can take
    up to 1200 s. Preconditions: the owner is at the machine and has saved or closed anything open in KakaoTalk, since
    the restart closes the client. Run it with a command timeout of at least 1200 s, or in the background and poll its
@@ -550,7 +555,7 @@ refuse it, so check it with section 8 steps 2-5 directly.
 4. **Index.** `python -s -B manage.py capture kakaotalk` builds the index. Like every capture, run it only when the
    owner asks (AGENTS.md).
 5. **Schedule.** 5.7–5.10 with `kakaotalk` (`\llm-wiki\kakaotalk-capture`, 01:14 / 3 h / 2 h; `config/apps.py`).
-6. **Photos (optional).** `kk_images_include` = `[]` (no photo is sent to Claude): 6.7. The owner writes it by hand.
+6. **Photos (optional).** `kk_images_include` = `[]` (no photo is sent to Claude): 6.7.
 
 ### 6.6 claudecode
 
@@ -871,8 +876,7 @@ the owner's account with limited rights, never as SYSTEM; it never runs `collect
 `<p>` is `dc`, `gm`, `mm`, `nt`, `kk` or `cc`, the prefix of the app's `wiki` in `config/apps.py`. The optional keys
 `<p>_wiki_include`, `<p>_wiki_exclude` and `<p>_wiki_since` narrow what is written (`rawlayer/collect.py`, docstring); the two
 lists are JSON lists of substrings, or of whole names after a `=`, and non-ASCII ones go in as a JSON object on stdin:
-`config set <app> -`. kakaotalk's keys (`kk_wiki_*`) the owner writes by hand (6.5). `--project`, `--include`,
-`--exclude` and `--since` replace the keys for one run.
+`config set <app> -`. `--project`, `--include`, `--exclude` and `--since` replace the keys for one run.
 
 Gate: exit 0.
 

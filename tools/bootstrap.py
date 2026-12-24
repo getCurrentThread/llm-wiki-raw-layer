@@ -6,12 +6,13 @@ that brings this project's apps into live operation. Standard library only; it r
 
 `--help` says what each command does and takes; llm.md says when to run it (doctor: section 4; config and checkpoint:
 5.0 and 5.3; agents: 11). Every path printed is masked (<DATA_PARENT>, <PROJECT>, <HOME>, <user>), and no config
-value, token or archive content is printed. It does not cover kakaotalk yet (llm.md 6.5).
+value, token or archive content is printed.
 
 Exit codes: 0 ok / ready | 3 needs attention | 2 refused or usage | 1 error."""
 import argparse
 import concurrent.futures
 import datetime
+import importlib
 import json
 import os
 import re
@@ -24,24 +25,25 @@ PROJECT = Path(__file__).resolve().parent.parent
 if str(PROJECT) not in sys.path:
     sys.path.insert(0, str(PROJECT))
 
-NOT_COVERED = ("kakaotalk",)
+NOT_COVERED = ()            # apps that doctor only names and the other commands refuse
 CORE_KEYS = ("v", "impl", "data_root")
 CHECKPOINT = "bootstrap.json"
 PROBE_TIMEOUT = 300
 PYTHON = (3, 12)            # the oldest one the project runs on
 MACHINE_ENV = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"      # in HKLM
-# gmail's card has its own steps for the genesis (6.1.5) and turning sync on (6.1.6)
-CARD_STEPS = {"gmail": {"5.5": "6.1.5", "5.6": "6.1.6"}}
+# gmail's card has its own steps for the genesis (6.1.5) and turning sync on (6.1.6), kakaotalk's for setup and the
+# first capture
+CARD_STEPS = {"gmail": {"5.5": "6.1.5", "5.6": "6.1.6"}, "kakaotalk": {"5.1": "6.5.1", "5.5": "6.5.4"}}
 # The step ids `checkpoint mark` takes, as llm.md 5.0 lists them: the steps of sections 5 and 8, gmail's numbered
-# steps, the other cards (6.2-6.4, 6.6) and their numbered steps (6.<card>.<step>), and genesis_complete (5.5)
+# steps, the other cards (6.2-6.6) and their numbered steps (6.<card>.<step>), and genesis_complete (5.5)
 GATES = ("5.1", "5.2", "5.3", "5.4", "5.5", "genesis_complete", "5.6", "5.7", "5.8", "5.9", "5.10",
          "6.1.1", "6.1.2", "6.1.3", "6.1.4", "6.1.5", "6.1.6", "6.1.7",
          "6.2", "6.2.1", "6.2.2", "6.2.3", "6.3", "6.3.1", "6.3.2", "6.3.3", "6.4", "6.4.1", "6.4.2", "6.4.3", "6.4.4",
-         "6.6", "6.6.1", "6.6.2", "6.6.3", "8")
+         "6.5.1", "6.5.2", "6.5.3", "6.5.4", "6.5.5", "6.5.6", "6.6", "6.6.1", "6.6.2", "6.6.3", "8")
 FIELDS = ("rc", "head_seq", "total", "errors", "limited", "messages_written", "posts_written", "channels", "pages",
           "excluded", "unavailable", "differing_rows")
 # What each app needs before its first collection (llm.md section 6): (key, kind, step, why).
-# kind: file/dir (the config path must be there) or value (the option set)
+# kind: file/dir (the config path must be there), value (the option set) or import (the module)
 NEEDS = {
     "claudecode": [("cc_claude_dir", "dir", "6.6", "the Claude Code source folder is not set or not there: "
                     "run config defaults claudecode, then check cc_claude_dir")],
@@ -54,6 +56,12 @@ NEEDS = {
                  "there (the desktop app installed and signed in)")],
     "notion": [("nt_desktop_path", "file", "6.3", "Notion's desktop database is not set or not there "
                 "(the desktop app installed, signed in and synced)")],
+    "kakaotalk": [("sources.kakao_user_dir", "dir", "6.5.1", "KakaoTalk's user folder is not set or not there: the "
+                   "owner installs KakaoTalk and signs in, then run config defaults kakaotalk"),
+                  ("Crypto.Cipher.AES", "import", "6.5.2", "pycryptodome is not installed where SYSTEM finds it: "
+                   "<PY> -s -m pip install pycryptodome"),
+                  ("sources.keystore", "file", "6.5.2", "no keystore yet: setup kakaotalk --provision --scan "
+                   "--restart-client, with the owner's yes (it restarts KakaoTalk)")],
 }
 KINDS = {key: kind for needs in NEEDS.values() for key, kind, _s, _w in needs if kind in ("file", "dir")}
 WIKI_FOLDER = "\\llm-wiki\\"
@@ -226,7 +234,7 @@ def in_scope_apps():
 def _check_app(app):
     apps, off = in_scope_apps()
     if app in NOT_COVERED or app in off:
-        raise Refused(f"{app} is not covered by this tool yet (llm.md 6.5)")
+        raise Refused(f"{app} is not covered by this tool")
     if app not in apps:
         raise Refused(f"no app of that name in this project (apps: {', '.join(apps)})")
 
@@ -374,6 +382,15 @@ def run_state(info):
             "next_run": info["next_run"], "never_ran": code == 0x41303, "running": code == 0x41301}
 
 
+def importable(module):
+    """Whether this interpreter imports `module`; doctor's probes run with -s, as SYSTEM has no user site."""
+    try:
+        importlib.import_module(module)
+    except (ImportError, OSError):          # OSError: pycryptodome without its native library
+        return False
+    return True
+
+
 def probe(app):
     """What doctor reports of one app, from a process that selects only it (one process, one app)."""
     from rawlayer import registry, schedule  # noqa: PLC0415
@@ -384,6 +401,8 @@ def probe(app):
     reg = registry.select(app)
     a = reg.apps[0]
     out = {"app": app}
+    for module in (key for key, kind, _s, _w in NEEDS.get(app, ()) if kind == "import"):
+        out["library"] = importable(module)
     task = {}
     try:
         s = schedule.task_settings(app)
@@ -426,10 +445,12 @@ def probe(app):
     files = {}
     sources = raw.get("sources") if isinstance(raw.get("sources"), dict) else {}
     for k in a.source_keys:
-        files[f"sources.{k}"] = path_state(sources.get(k), "dir")
+        files[f"sources.{k}"] = path_state(sources.get(k), KINDS.get(f"sources.{k}", "dir"))
     for k, default in defaults.items():
         if k.endswith(("_file", "_path", "_dir")):
             files[k] = path_state(raw.get(k, default), KINDS.get(k, "any"))
+    if files.get("sources.keystore") == "there" and os.path.getsize(sources["keystore"]) <= len("{}"):
+        files["sources.keystore"] = "empty"             # what a scan that found no key leaves
     c["files"] = files
     c["values_set"] = sorted(k for k, default in defaults.items()
                              if isinstance(raw.get(k, default), str) and raw.get(k, default) != "")
@@ -486,6 +507,20 @@ def next_step(app, p, idx):
     return CARD_STEPS.get(app, {}).get(step, step), why
 
 
+def _unmet(app, p, c):
+    """(step, why) of the first of the app's NEEDS that is not met, or None."""
+    for key, kind, step, why in NEEDS.get(app, ()):
+        if kind == "value":
+            met = key in c.get("values_set", ())
+        elif kind == "import":
+            met = p.get("library") is not False
+        else:
+            met = (c.get("files") or {}).get(key) in ("there", "empty")
+        if not met:
+            return step, why
+    return None
+
+
 def _next_step(app, p, idx):
     c = p.get("config") or {}
     if p.get("timeout"):
@@ -497,19 +532,23 @@ def _next_step(app, p, idx):
         return "5.1", f"no config yet: python -s -B manage.py setup {app}"
     if not c.get("readable"):
         return "9", "config.json is not a readable JSON object" + (f" ({c['why']})" if c.get("why") else "")
+    unmet = _unmet(app, p, c)
+    if unmet and app == "kakaotalk":        # Config refuses its sources until they are there, and does not say which
+        return unmet
     if c.get("placeholders"):
         return "5.3", "fill in config.json: " + ", ".join(c["placeholders"])
     if not c.get("valid"):
         return "5.3", f"config refused ({c.get('refused')})"
-    files = c.get("files") or {}
+    if unmet:
+        return unmet
     cps = p.get("checkpoints") or {}
     idx = idx or {}
-    for key, kind, step, why in NEEDS.get(app, []):
-        if key not in c.get("values_set", ()) if kind == "value" else files.get(key) != "there":
-            return step, why
+    synced = c.get("sync_key") is not None          # it has a fetch step, which collects first and then in each run
     state = idx.get("state")
     if state in ("missing", "not_configured") or (state in ("ok", "stale") and not idx.get("total")):
-        return "5.5", "nothing captured yet: the bounded first collection"
+        if idx.get("total") == 0 and (c.get("files") or {}).get("sources.keystore") == "empty":
+            return "6.5.2", "the capture found nothing it can read, as the keystore holds no key: scan again (6.5.2)"
+        return "5.5", "nothing captured yet: " + ("the bounded first collection" if synced else f"capture {app}")
     if state == "outdated":
         return "9", f"the index was built by another version: capture {app} --rebuild-index"
     if state == "unreadable":
@@ -518,7 +557,7 @@ def _next_step(app, p, idx):
                      "only if that does not help")
     if state == "error":
         return "9", f"search failed: {idx.get('why')}"
-    if not c.get("sync"):
+    if synced and not c.get("sync"):
         # 5.5 finishes genesis before 5.8, so a recorded 5.10 implies it (an app live before this tool)
         if "genesis_complete" not in cps and "5.10" not in cps:
             return "5.5", ('finish genesis with larger bounds until "limited": false, then '
@@ -879,9 +918,9 @@ def config_set(a_):
         op = _allowed(a, key, a_.force)
         if is_placeholder(value) or (isinstance(value, list) and any(is_placeholder(x) for x in value)):
             raise Refused(f"{key}: the value still holds a <...> placeholder: substitute it")
-        if key.startswith("sources.") and not (isinstance(value, str) and os.path.isabs(value)
-                                               and os.path.isdir(value)):
-            raise Refused(f"{key}: a source is the absolute path of an existing folder")
+        if key.startswith("sources.") and path_state(value, KINDS.get(key, "dir")) != "there":
+            what = "file" if KINDS.get(key) == "file" else "folder"
+            raise Refused(f"{key}: a source is the absolute path of an existing {what}")
         if op is not None:
             try:
                 op.check(value)

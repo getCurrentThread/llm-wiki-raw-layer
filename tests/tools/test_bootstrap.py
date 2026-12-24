@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """tools/bootstrap.py: ties to llm.md (steps, gates), config command refusals and masking, no typed name echoed,
-kakaotalk's refusal (llm.md 6.5)."""
+kakaotalk's steps (llm.md 6.5)."""
 import contextlib
 import io
 import itertools
@@ -13,8 +13,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from rawlayer import schedule
+from config.apps import APPS
+from rawlayer import conf, registry, schedule
 from rawlayer.capture import paths
+from rawlayer.commands.setup import config_for
 from rawlayer.registry import Option, boolean, text
 from tools import bootstrap as B
 
@@ -239,6 +241,86 @@ class ConfigCommands(unittest.TestCase):
         self.assertNotIn(SECRET, out)
 
 
+class Home(unittest.TestCase):
+    """The project's real apps over a home folder of its own: nothing outside it is read, and no task is asked for."""
+
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-home-"))).resolve()
+        for where, name, value in ((paths, "DATA_PARENT", self.home / "llm-wiki-data"),
+                                   (conf.settings(), "HOME_DIR", self.home),
+                                   (schedule, "schtasks", lambda *a: (1, "", "")), (schedule, "elevated", lambda: False)):
+            self.enterContext(mock.patch.object(where, name, value))
+        self.enterContext(mock.patch.dict(os.environ, LOCALAPPDATA=str(self.home / "AppData/Local")))
+        self.enterContext(mock.patch.multiple(registry, _current=None, _selected=None))
+
+    def put(self, rel, data=b"x"):
+        p = self.home / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        return p
+
+    def command(self, *argv):
+        with mock.patch.multiple(registry, _current=None, _selected=None):          # a process works on one app
+            return run(*argv)
+
+    def probe(self, app):
+        with mock.patch.multiple(registry, _current=None, _selected=None):
+            return B.probe(app)
+
+    def config(self, app):
+        return json.loads((paths.data_root(app) / "config.json").read_text(encoding="utf-8"))
+
+    def write(self, app, cfg):
+        self.put(f"llm-wiki-data/raw/{app}/config.json", json.dumps(cfg, ensure_ascii=False).encode("utf-8"))
+
+    def made(self, app):
+        """The config `setup` writes in this home."""
+        paths.data_root(app).mkdir(parents=True, exist_ok=True)
+        cfg = config_for(app, {})
+        APPS[app].setup_defaults(cfg, lambda msg: None)
+        return cfg
+
+
+class Kakaotalk(Home):
+    """kakaotalk is an app like the others: its steps, one after the other as a PC is set up (llm.md 6.5)."""
+
+    def step(self, idx=None, library=True):
+        with mock.patch.object(B, "importable", return_value=library):
+            p = self.probe("kakaotalk")
+        self.assertIs(p["library"], library)
+        return B.next_step("kakaotalk", p, idx)[0]
+
+    def test_its_steps(self):
+        missing, app = {"state": "missing"}, "kakaotalk"
+        self.assertEqual(self.step(), "6.5.1")                          # no config
+        self.write(app, self.made(app))
+        self.assertEqual(self.step(missing), "6.5.1")                   # KakaoTalk is not installed
+        self.put("AppData/Local/Kakao/KakaoTalk/users/0a1b/appstate.dat")
+        self.assertEqual(self.command("config", "defaults", app)[0], 3)        # the keystore is still to come
+        self.assertEqual(self.config(app)["sources"]["kakao_user_dir"],
+                         str(self.home / "AppData/Local/Kakao/KakaoTalk/users/0a1b"))
+        self.assertEqual((self.step(missing, library=False), self.step(missing)), ("6.5.2", "6.5.2"))
+        keystore = self.put("llm-wiki-data/raw/kakaotalk/keys/keystore.json", b"{}")
+        self.assertEqual(self.step(missing), "6.5.4")
+        self.assertEqual(self.step({"state": "ok", "total": 0}), "6.5.2")           # captured without a key
+        keystore.write_bytes(b'{"a": {}}')
+        self.assertEqual(self.step({"state": "ok", "total": 0}), "6.5.4")
+        self.assertEqual(self.step(missing, library=False), "6.5.2")
+        self.assertEqual(self.step(OK_INDEX), "5.7")                    # it has no sync to turn on
+        self.assertEqual(self.command("checkpoint", "mark", app, "5.10", "--field", "total=10")[0], 0)
+        self.assertEqual(self.step(OK_INDEX), "8")
+
+    def test_its_keystore_is_a_file_and_its_user_folder_a_folder(self):
+        self.write("kakaotalk", self.made("kakaotalk"))
+        file, folder = self.put("k.json"), self.home / "users"
+        folder.mkdir()
+        for key, good, bad in (("keystore", file, folder), ("kakao_user_dir", folder, file)):
+            with self.subTest(key):
+                self.assertEqual(self.command("config", "set", "kakaotalk", f"sources.{key}", bad)[0], 2)
+                self.assertIn(self.command("config", "set", "kakaotalk", f"sources.{key}", good)[0], (0, 3))
+                self.assertEqual(self.config("kakaotalk")["sources"][key], str(good))
+
+
 class NoEcho(unittest.TestCase):
     setUp = ConfigCommands.setUp
     # a host name, a pattern, a token, and the KEY and VALUE swapped of the original refusal
@@ -278,7 +360,7 @@ class NoEcho(unittest.TestCase):
                 self.assertEqual(self.path.read_bytes(), before)
 
 
-class Guards(unittest.TestCase):          # masking, the kakaotalk refusal, an app that cannot be probed
+class Guards(unittest.TestCase):          # masking, an app that cannot be probed
     def test_paths_user_and_failing_closed(self):
         B._MASKS = None
         self.addCleanup(setattr, B, "_MASKS", None)
@@ -288,12 +370,6 @@ class Guards(unittest.TestCase):          # masking, the kakaotalk refusal, an a
         B._MASKS = None
         with mock.patch.object(B, "_roots", side_effect=RuntimeError("boom")):
             self.assertEqual(B.mask("C:\\anything"), "(output withheld: it could not be masked)")
-
-    def test_kakaotalk_is_refused(self):        # llm.md 6.5: not covered by this tool
-        with mock.patch.object(B, "in_scope_apps", return_value=(["gmail"], ["kakaotalk"])):
-            rc, out, err = run("config", "set", "kakaotalk", "x", "1")
-        self.assertEqual((rc, out), (2, ""))
-        self.assertIn("not covered", err)
 
     def test_an_app_that_cannot_be_probed_needs_attention(self):
         machine = ({"python": {}, "git": {}, "pwsh": {}, "checkout": {}, "check": {}, "data_parent": {},
