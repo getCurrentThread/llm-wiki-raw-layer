@@ -3,10 +3,11 @@
 that brings this project's apps into live operation. Standard library only; it runs from any folder.
 
   doctor | config get|set|defaults|moved <app> | checkpoint show|mark|clear <app> | agents status|install|uninstall
+  elevated install|status|run|remove <app>... | protect
 
 `--help` says what each command does and takes; llm.md says when to run it (doctor: section 4; config and checkpoint:
-5.0 and 5.3; agents: 11). Every path printed is masked (<DATA_PARENT>, <PROJECT>, <HOME>, <user>), and no config
-value, token or archive content is printed.
+5.0 and 5.3; elevated: 7.2; protect: 9; agents: 11). Every path printed is masked
+(<DATA_PARENT>, <PROJECT>, <HOME>, <user>), and no config value, token or archive content is printed.
 
 Exit codes: 0 ok / ready | 3 needs attention | 2 refused or usage | 1 error."""
 import argparse
@@ -74,6 +75,9 @@ WIKI_TASKS = {"hub-sync": "13.10", "images": "6.7", "morning-brief": "13.10", "s
 WIKI_OPTIONAL = ("wiki-ingest-dev",)        # shown when registered, never missed
 # What their scripts' exit codes mean (schedule.RESULTS says it of a capture); 75 is no fault, the next run goes on
 WIKI_RESULTS = {"1": "error", "2": "refused", "75": "stopped on a limit or a lock"}
+SETUPKIT = {"elevated": "install, check, start or remove the apps' tasks as administrator, behind one prompt",
+            "protect": "repair the data folder's ACL",
+            }       # tools/setupkit.py
 _INT = re.compile(r"-?(0|[1-9][0-9]*)")
 _KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}(\.[A-Za-z_][A-Za-z0-9_]{0,39})?$")
 # where an argparse message starts to repeat what was typed: at its first quote (%r) or after one of these prefixes
@@ -366,7 +370,7 @@ def machine():
             d["search"] = f"not checked (error {type(e).__name__})"
         d["in_work_tree"] = precheck.in_work_tree(dp)
         if d["acl"] != "ok":
-            problems.append(("9", f"data parent ACL: {d['acl']}"))
+            problems.append(("9", f"data parent ACL: {d['acl']}: tools/bootstrap.py protect, if the owner agrees"))
         if d["search"] != "ok":
             problems.append(("0.5", f"data parent: {d['search']}"))
         if d["in_work_tree"]:
@@ -602,11 +606,11 @@ def _next_step(app, p, idx):
     if registered is True:
         if task.get("enabled") is False:
             return "5.7", ("the task is disabled (paused by hand in Task Scheduler): ask the owner; to resume it, "
-                           "install it again (5.7, 5.8), which registers it enabled")
+                           "install it again (5.7, 5.8 with --replace), which registers it enabled")
         if task.get("definition") != "current":
             differs = f": {', '.join(task['differs'])}" if task.get("differs") else ""
             return "5.7", (f"the registered task is not this app's current definition ({task.get('definition')}"
-                           f"{differs}): install it again (5.7, 5.8)")
+                           f"{differs}): install it again (5.7, 5.8 with --replace)")
         if "result_ok" not in task:
             return "9", "the task is registered but its run info cannot be read: an elevated status (8 step 2)"
         if task.get("never_ran"):
@@ -1156,6 +1160,8 @@ def parser():
     p = sub.add_parser("_probe")
     p.add_argument("app")
     sub.add_parser("agents", help="the agent integration (tools/agentkit.py)", add_help=False)
+    for name, text in SETUPKIT.items():
+        sub.add_parser(name, help=text, add_help=False)
     return ap
 
 
@@ -1170,6 +1176,9 @@ def main(argv=None):
     if argv[:1] == ["agents"]:
         from tools import agentkit  # noqa: PLC0415
         return agentkit.main(argv[1:])
+    if argv[:1] and (argv[0] in SETUPKIT or argv[0] == "_elevated"):
+        from tools import setupkit  # noqa: PLC0415
+        return setupkit.main(argv)
     a = parser().parse_args(argv)
     return guarded(lambda: _dispatch(a))
 

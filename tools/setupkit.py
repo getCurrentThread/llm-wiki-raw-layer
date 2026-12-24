@@ -1,0 +1,189 @@
+# -*- coding: utf-8 -*-
+"""python -s -B <PROJECT>/tools/bootstrap.py elevated | protect ... -- the steps of llm.md that need an
+administrator, as commands. Paths are printed masked.
+
+  elevated install <app>... [--replace <app>]...   llm.md 5.8 for these apps behind one UAC prompt: every install, then
+          every status, then every run. A task that is there and current is only started, when it never ran; one that
+          differs (or whose interpreter is gone) or is disabled is left alone unless --replace names its app. The task
+          runs on the Python that runs this command, with the app's default config
+  elevated status | run | remove <app>...          that `manage.py schedule` command for each app, behind one prompt
+          Both print {"elevated": "done" | "declined" | "failed", "apps": {app: {"was": "absent" | "current" |
+          "differs" | "disabled" | null (Windows did not say), "install": rc | null, "status", "run", "lines": [...]}}};
+          remove adds "remove": rc
+  protect   the ACL `manage.py setup` gives a new data folder, on one whose ACL capture refuses; it asks for the
+          administrator's rights only when this account may not. Prints {"elevated": null | as above, "acl": "ok" |
+          what is still wrong}; refused when the ACL is fine
+
+Exit codes: 0 ok | 3 needs attention: declined, failed, a code in the answer that is not 0, a task left alone | 2
+refused or usage, nothing done | 1 error."""
+import argparse
+import contextlib
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from tools import bootstrap as B
+from tools import elevate
+
+STEPS = ("install", "status", "run", "remove")
+
+
+# ---------------------------------------------------------------------------------------------------- elevated
+
+def _asked(*args):
+    """What the administrator's process `bootstrap.py _elevated <args>` answers: (how it went, its answer or None)."""
+    how, sent = elevate.ask([*B._python(str(B.PROJECT / "tools" / "bootstrap.py")), "_elevated", *args])
+    if sent and "error" in sent:
+        B._err(f"the administrator's process ended with {sent['error']}", "elevated")
+        return "failed", None
+    return how, sent
+
+
+def elevated(a):
+    from rawlayer import registry  # noqa: PLC0415
+    known = registry.discover()
+    if not set(a.apps) <= set(known):
+        raise B.Refused(f"no app of that name in this project (apps: {', '.join(known)})")
+    if not set(a.replace) <= set(a.apps) or (a.replace and a.step != "install"):
+        raise B.Refused("--replace names an app of this install")
+    how, sent = _asked(a.step, *dict.fromkeys(a.apps), *(x for app in a.replace for x in ("--replace", app)))
+    found = sent or {}
+    print(json.dumps(B.mask_obj({"elevated": how, "apps": found}), ensure_ascii=False, indent=1))
+    well = [not any(e.get(k) for k in STEPS) and (a.step != "install" or e["install"] == 0 or e["was"] == "current")
+            for e in found.values()]
+    return 0 if well and all(well) else 3
+
+
+def _elevated(a):
+    """The administrator's process. It has no console to be read, so an error goes into the answer."""
+    try:
+        sent = {"acl": _protect(_data_folder())} if a.step == "protect" else \
+            _schedule_all(a.step, a.apps, a.replace)
+    except Exception as e:  # noqa: BLE001
+        sent = {"error": type(e).__name__}
+    elevate.answer(a.answer, sent)
+    return 0
+
+
+def registered(task):
+    """The XML of a registered task, None when there is none. Refused when schtasks did not answer, or not with a
+    definition: the task may be there, and must not be registered as if it were not."""
+    from rawlayer import schedule  # noqa: PLC0415
+    back, said = schedule._definition(task)
+    if back is None and said.startswith("schtasks "):       # schedule.py's own words; Windows' begin with "ERROR:"
+        raise B.Refused(f"{task}: {said}")
+    return back
+
+
+def _state(app):
+    """(the "was" of app's task, whether it has yet to run)."""
+    from rawlayer import schedule  # noqa: PLC0415
+    from rawlayer.registry import default_config  # noqa: PLC0415
+    s = schedule.task_settings(app)
+    back = registered(s.task)
+    if back is None:
+        return "absent", False
+    d = schedule.definition_state(s, app, back, default_config(app).resolve())
+    info = schedule._run_info(s.task)
+    same = d["definition"] == "current" and schedule.python_problem(d["python"]) is None
+    return ("disabled" if not d["enabled"] else "current" if same else "differs",
+            bool(info) and B.run_state(info)["never_ran"])
+
+
+def _schedule_all(step, apps, replace):
+    """`manage.py schedule` for each app, one step after the other: the "apps" of the answer."""
+    from rawlayer.registry import default_config  # noqa: PLC0415
+    out, start = {}, set()
+
+    def do(step, app, *options):
+        rc, text, err = B._run(B._manage("schedule", step, app, *options), timeout=600)
+        out[app][step] = 1 if rc is None else rc
+        # without the command line and the folder of the task, which are paths
+        out[app]["lines"] += [ln for ln in (text + err).splitlines() if not re.match(r"\s+(runs|in): ", ln)]
+
+    config = {app: ("--config", str(default_config(app))) for app in apps}
+    for app in apps:
+        out[app] = {"was": None, "install": None, "status": None, "run": None, "lines": []}
+        try:
+            out[app]["was"], never_ran = _state(app)
+        except B.Refused as e:
+            out[app]["lines"].append(str(e))
+        else:
+            if never_ran and out[app]["was"] == "current":
+                start.add(app)
+    if step in ("run", "remove"):
+        for app in apps:
+            do(step, app)
+        return out
+    if step == "install":
+        for app in apps:
+            if app in replace or out[app]["was"] == "absent":
+                do("install", app, *config[app], "--python", sys.executable)
+                start.add(app)
+    for app in apps:
+        if not out[app]["install"]:         # after an install that failed it says nothing new
+            do("status", app, *config[app])
+    for app in apps:
+        if step == "install" and app in start and not out[app]["install"]:
+            do("run", app)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------- protect
+
+def _data_folder():
+    from rawlayer.capture import paths  # noqa: PLC0415
+    folder = Path(paths.DATA_PARENT)
+    if not folder.is_dir():
+        raise B.Refused("there is no data folder yet: python -s -B manage.py setup <app> makes it")
+    return folder
+
+
+def _protect(folder):
+    """Give `folder` the ACL of a new data folder. What is still wrong with it, or None."""
+    from rawlayer import conf  # noqa: PLC0415
+    from rawlayer.commands import setup  # noqa: PLC0415
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        # setup.protect leaves an entry that somebody added
+        subprocess.run([str(conf.system_dir() / "icacls.exe"), str(folder), "/reset"], capture_output=True, timeout=60)
+        setup.protect(folder)
+    return setup.acl_problem(folder)
+
+
+def protect(_a):
+    from rawlayer.commands.setup import acl_problem  # noqa: PLC0415
+    folder, how = _data_folder(), None
+    if acl_problem(folder) is None:
+        raise B.Refused("the data folder's ACL is as setup makes it")
+    left = _protect(folder)
+    if left:
+        how, _sent = _asked("protect")
+        left = acl_problem(folder)          # as this account sees it, like doctor
+    print(json.dumps({"elevated": how, "acl": left or "ok"}))
+    return 3 if left else 0
+
+
+# ---------------------------------------------------------------------------------------------------- main
+
+def parser():
+    ap = B.Parser(prog="tools/bootstrap.py")
+    sub = ap.add_subparsers(dest="command", required=True)
+    told = {"description": __doc__, "formatter_class": argparse.RawDescriptionHelpFormatter}
+    p = sub.add_parser("elevated", **told)
+    p.add_argument("step", choices=STEPS)
+    p.add_argument("apps", nargs="+", metavar="app")
+    p.add_argument("--replace", action="append", default=[], metavar="app")
+    p = sub.add_parser("_elevated")
+    p.add_argument("step", choices=(*STEPS, "protect"))
+    p.add_argument("apps", nargs="*")
+    p.add_argument("--replace", action="append", default=[])
+    p.add_argument("--answer", required=True)
+    sub.add_parser("protect", **told)
+    return ap
+
+
+def main(argv):
+    a = parser().parse_args(argv)
+    return B.guarded(lambda: {"elevated": elevated, "_elevated": _elevated, "protect": protect}[a.command](a))
