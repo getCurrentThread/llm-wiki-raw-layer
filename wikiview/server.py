@@ -24,9 +24,9 @@ from lint_structural import CODE, FM
 from rawlayer.capture.publicout import fault
 from rawlayer.core.search import Fail
 
-from . import edit, find, graph, sources, status, vault
+from . import edit, find, graph, machine, sources, status, vault
 
-FEATURES = (sources, edit, graph, status)
+FEATURES = (sources, edit, graph, status, machine)
 STATIC = Path(__file__).with_name("static")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
