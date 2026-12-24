@@ -68,11 +68,12 @@ class Runtime(Build):
             return B.runtime(self.home)
 
     def test_the_library_lies_unpacked(self):
-        self.assertTrue(self.runtime(package()))
+        data = package()            # a zip holds the time it was made: a second one can be another package
+        self.assertTrue(self.runtime(data))
         files = self.files("runtime")
         self.assertEqual((files.pop("Lib/os.pyc"), files.pop("python314.dll")), (b"library", b"dll"))
         self.assertEqual((list(files), [p.name for p in self.home.iterdir()]), (["package.sha256"], ["runtime"]))
-        self.assertFalse(self.runtime(package()))
+        self.assertFalse(self.runtime(data))
         self.asked.assert_not_called()
 
     def test_another_download_is_refused(self):
