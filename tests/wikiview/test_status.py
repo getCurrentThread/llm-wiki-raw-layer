@@ -11,6 +11,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -319,6 +320,20 @@ class Status(unittest.TestCase):
         self.assertEqual(last, {"time": "2026-12-01T03:01:00", "outcome": "error", "seconds": 7, "cost_usd": 0.25})
         with runner.locked(self.data / "jobs/ingest/ingest.lock"):
             self.assertEqual((self.state(), self.state("dev-brain")), ("running", "failed"))
+
+    def test_two_looks_at_once_do_not_take_each_other_for_a_run(self):
+        gate, seen = threading.Barrier(2), []
+
+        def look():
+            for _ in range(500):
+                gate.wait(20)
+                seen.append(status.held(self.data, "second-brain"))
+        (self.data / "jobs/ingest/ingest.lock").touch()
+        other = threading.Thread(target=look)
+        other.start()
+        look()
+        other.join(20)
+        self.assertEqual((len(seen), any(seen)), (1000, False))
 
     def test_a_killed_run_is_not_the_one_that_goes_now(self):
         """The two runners share the lock. The real ingest runner goes here, with calls that end in an error, after an

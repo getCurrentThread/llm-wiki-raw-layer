@@ -11,6 +11,7 @@ import datetime
 import functools
 import json
 import re
+import threading
 
 import engines
 import ingest_runner as runner
@@ -21,6 +22,7 @@ from .vault import STATES, opened
 RUNS = 14
 STATUSES = ("done", "pending", "oversize", "failed")
 CALLS = ("batch", "part", "digest")     # the kinds of run.log's records that are one call each
+_looking = threading.Lock()
 RAISED = re.compile(r"^Traceback .*\n(?: .*\n)*([\w.]+)", re.M | re.A)     # an exception's type, not its message
 
 
@@ -49,11 +51,17 @@ def progress(site, query, body):
 def ingest(data, name):
     """What the row of the vault in /api/vaults says of its ingest: "running", "failed" (something needs a look) or "".
     It is asked often, so it reads no page, and a file only when it changed."""
-    folders = _folders(data, name)
     # the lock first: a run that ends in between has its `run` record by the time the log is read
-    if runner.held(folders["ingest"][0] / "ingest.lock"):
+    if held(data, name):
         return "running"
-    return "failed" if any(_failed(*part) for part in folders.values()) else ""
+    return "failed" if any(_failed(*part) for part in _folders(data, name).values()) else ""
+
+
+def held(data, name):
+    """Whether an ingest or digest run holds the lock of the vault. To look is to take it for a moment, so two looks at
+    once would find each other."""
+    with _looking:
+        return runner.held(data / "jobs" / STATES[name] / "ingest.lock")
 
 
 def _folders(data, name):
