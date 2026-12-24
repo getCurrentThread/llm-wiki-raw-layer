@@ -210,8 +210,11 @@ export function quiet(state) {
   return chosen(state).filter(app => state.apps[app].quiet_days >= QUIET
     && (state.apps[app].checked || state.apps[app].task === "registered" || all.includes(app)));
 }
+/** The chosen apps that a press of a card of all apps is for now. The card itself stays open while another app is still
+ *  on its way to it. */
+export const standing = (state, card) => chosen(state).filter(app => state.apps[app].at === card);
 /** Whether a task is still to be registered: that comes before a look at them. */
-export const unregistered = state => state.cards.some(row => row.card === "register" && open(row));
+export const unregistered = state => standing(state, "register").length > 0;
 const EVERY = {notion: 6};                              // hours between two runs of the task; 3 of the others
 /** What the last look at an app's task said of it: only an administrator's process sees the task. */
 const taskOf = (c, app) => c.job?.apps?.[app] ?? c.state.apps[app].task;

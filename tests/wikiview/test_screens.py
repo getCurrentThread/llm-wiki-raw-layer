@@ -13,10 +13,11 @@ from pathlib import Path
 from unittest import mock
 
 from config.apps import GMAIL_EXCLUDED
-from tests.wikiview import fixtures, test_server
+from rawlayer.capture import fsio
+from tests.wikiview import fixtures, test_server, test_setup
 from tests.wikiview.edge import Edge
 from tests.wikiview.test_machine import EDGE
-from wikiview import ingest, setup_run, status
+from wikiview import ingest, setup, setup_run, status
 
 import engines
 
@@ -181,7 +182,8 @@ WIKI_TASKS = ("hub-sync", "wiki-ingest", "morning-brief", "schedule-refresh", "i
 
 
 def setup_state(*cards, apps=None, wiki=None, **more):
-    """An answer of GET /api/setup. cards: "first:discord done"; the state "later" can be left out."""
+    """An answer of GET /api/setup. cards: "first:discord done"; the state "later" can be left out. An app is at its own
+    first card that is not done, else at that of the cards of all apps."""
     rows = []
     for ref, how in ((text.split() + ["later"])[:2] for text in cards):
         card, _, app = ref.partition(":")
@@ -189,7 +191,9 @@ def setup_state(*cards, apps=None, wiki=None, **more):
     entry = {"chosen": True, "configured": True, "step": "5.5", "why": "", "need": "", "total": None, "replace": "",
              "task": "unknown", "checked": None, "last_run": None, "quiet_days": 0, "sent": False}
     used = {row["app"] for row in rows if row["app"]}
-    apps = {app: entry | (apps or {}).get(app, {}) for app in sorted(used | set(apps or {}))}
+    left = [row for row in rows if row["card"] in setup.PATH and row["state"] != "done"]
+    apps = {app: entry | {"at": next((row["card"] for row in left if row["app"] in (app, None)), "")}
+            | (apps or {}).get(app, {}) for app in sorted(used | set(apps or {}))}
     return {"elsewhere": False, "started": True, "now": next((r for r in rows if r["state"] == "now"), None),
             "cards": rows, "folder": {"problem": "", "text": ""}, "apps": apps, "jobs": {},
             "programs": PROGRAMS,
@@ -1183,6 +1187,61 @@ class Pressed(test_server.Served):
         role, name, description = self.edge.focused()
         self.assertEqual((role, name), ("group", "카카오톡의 파일 2개를 위키로 보낼까요?"))
         self.assertRegex(description, "보내는 범위: 2026년 10월부터, 고른 대화방 1개.*Anthropic")
+
+    def pc(self):
+        """A home of test_setup.py behind the pages, whose answers and jobs are the real ones."""
+        pc = test_setup.World()
+        pc.setUp()
+        self.addCleanup(pc.doCleanups)
+
+        def press(_site, query, body):
+            self.posts.append(body)
+            return setup.press(pc.site, query, body)
+        self.enterContext(mock.patch.dict(self.httpd.routes, {
+            ("POST", "/api/setup"): press, **{("GET", path): lambda _site, query, body, give=give: give(pc.site, query, body)
+                                              for path, give in (("/api/setup", setup.look),
+                                                                 ("/api/setup/jobs", setup.running))}}))
+        return pc
+
+    def goes(self, *steps):
+        """Each button, and what the card says after it."""
+        for button, says in steps:
+            self.press(button)
+            self.until(f"document.querySelector('.setup').innerText.includes({json.dumps(says)})")
+
+    def test_the_tasks_while_another_app_is_still_collecting(self):
+        """Gmail takes hours: the app that is ready is registered and looked at, and the way leads on from there."""
+        pc = self.pc()
+        pc.install()
+        pc.press(do="choose", apps=["discord", "gmail"])
+        while (now := pc.at()) != ("all", "gmail"):
+            pc.press_card(*now)
+        jobs = setup.folder(pc.data) / "jobs"
+        fixtures.write(jobs / "gmail.json", json.dumps({**setup.jobs(pc.data)["gmail"], "what": "all", "state": "running"}))
+        with (jobs / "gmail.lock").open("ab") as lock:
+            fsio.lock_fd(lock.fileno())
+            self.open(None, "register")
+            self.goes(("예약 등록", "첫 실행도 잘 끝났습니다"), ("다음", "마지막 실행이 끝까지 됐는지"),
+                      ("예약 확인", "예약이 모두 잘 실행됐습니다"), ("다음", "위키도 만들까요?"))
+            self.assertEqual(self.sent(), [("register", None), ("verify", None)])
+            pc.press(do="wiki", yes=False)
+            self.open(None, "overview")
+            self.assertRegex(self.text(), r"(?s)^실행 중인 작업이 있습니다.*Discord\n.*\n켜짐")
+
+    def test_a_task_that_is_gone_while_another_app_is_new(self):
+        pc = self.pc()
+        pc.set_up("discord", to="wiki")
+        pc.press(do="wiki", yes=False)
+        pc.press(do="choose", apps=["discord", "gmail"])
+        pc.store.clear()
+        pc.ahead = 3 * 24 * 60
+        self.open(None, "overview")
+        self.assertRegex(self.text(), "(?s)다음은 Gmail의.*Discord의 예약이 3일 동안 실행되지 않았습니다")
+        self.goes(("예약 확인", "마지막 실행이 끝까지 됐는지"), ("예약 확인", "Discord: 예약이 없습니다"),
+                  ("예약 등록으로 가기", "작업 스케줄러에 등록합니다"), ("예약 등록", "첫 실행도 잘 끝났습니다"),
+                  ("다음", "Gmail의 글을 담을 폴더"))
+        self.assertEqual([do for do, _card in self.sent()], ["verify", "register"])
+        self.assertEqual((len(pc.store), pc.look()["apps"]["discord"]["quiet_days"]), (1, 0))
 
     def tearDown(self):
         self.assertEqual(self.edge.errors, [])

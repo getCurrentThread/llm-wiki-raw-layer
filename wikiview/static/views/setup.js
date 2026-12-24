@@ -8,7 +8,7 @@ import {reopen as openAgain} from "../api.js";
 import {h, icon} from "../dom.js";
 import {appName as nameOf} from "./messages.js";
 import {count, length} from "./runs.js";
-import {AGAIN, CARDS, DONE, engineOf, locked, OFFERED, open, OWN, programs, quiet, ripe, stepOf, TASK, TASKS, unit,
+import {AGAIN, CARDS, DONE, engineOf, locked, OFFERED, open, OWN, programs, quiet, standing, stepOf, TASK, TASKS, unit,
         unregistered, unusable, vaultOf} from "./setup-cards.js";
 
 const FRESH = 3000;                                     // ms for which an answer is not asked for again
@@ -104,9 +104,10 @@ function mount(root, ctx) {
 
   const to = ref => ctx.go("setup", ref ? address(ref) : "overview");
   const occupied = app => state.jobs?.[app ?? "pc"]?.state === "running";
-  /** The card to go on with after `ref`: one that has to wait, for a job or for the first app, is passed over. */
+  const shared = card => ["register", "verify"].includes(card);
+  /** The card to go on with after `ref`: one that has to wait, for a job or for an app, is passed over. */
   const next = ref => [state.now, ...state.cards].find(row => row && !same(row, ref) && open({state: stateOf(row)})
-    && !occupied(row.app) && !(["register", "verify"].includes(row.card) && !ripe(state).ready));
+    && !occupied(row.app) && !(shared(row.card) && !standing(state, row.card).length));
 
   /** Whether this PC has the card. `moved` is no card any more once it is done, and stays while it is looked at. */
   function there(ref) {
@@ -316,7 +317,9 @@ function mount(root, ctx) {
     const more = face === "open" ? card.more?.(c) ?? [] : [], bad = c.note || problem || failed() && job.message;
     if (!changed("foot", face, job, label, ready, says, c.asking, bad, busy, c.looked, wait, more.length)) return;
     const good = !bad && !says.length && face === "open" && c.ran && job?.state === "done" && job.message;
-    const forward = !same(state.now, at) && stateOf(at) === "done" && next(at);
+    // a card of all apps stays open while one is on its way to it: the others go on
+    const through = stateOf(at) === "done" || shared(at.card) && c.ran && job?.state === "done";
+    const forward = !same(state.now, at) && through && next(at);
     const go = (words, onclick, kind = "btn btn-primary", off = false) =>
       h("button", {class: kind, onclick, disabled: off}, words);
     parts.foot.replaceChildren(...[
@@ -459,7 +462,7 @@ function mount(root, ctx) {
         : todo ? ["설정 중", "", [`다음은 ‘${stepOf(todo)}’ 단계입니다.`, CARDS[todo.card].mine && " 직접 할 일이 있습니다."]]
         : TASK[info.task] ? ["확인 필요", "bad", `${TASK[info.task]}.`]
         : silent.includes(app) ? ["멈춤", "bad", `${info.quiet_days}일 동안 실행되지 않았습니다.`]
-        : cards.some(row => row.card === "register" && row.state !== "done") ? ["예약 전", "", "예약을 등록하면 스스로 모읍니다."]
+        : info.at === "register" ? ["예약 전", "", "예약을 등록하면 스스로 모읍니다."]
         : ["켜짐", "on", ""];
       const facts = [info.total > 0 && `${unit(app)} ${count(info.total)}개`,
                      info.last_run && `마지막 실행 ${when(info.last_run)}`].filter(Boolean).join(", ");
