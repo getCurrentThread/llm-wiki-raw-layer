@@ -60,7 +60,7 @@ const vaultSelect = h("select", {class: "vault", "aria-label": "vault", onchange
   vaultSelect.value = at.vault;                         // it moves when the vault does: a dirty page may stay
   go(at.view, "", name);
 }});
-const busy = h("span", {class: "chip busy", title: "ingest가 이 vault에 쓰고 있습니다", hidden: true}, "위키 정리 중");
+const busy = h("span", {class: "chip busy", title: "이 위키에 새 내용을 쓰고 있습니다", hidden: true}, "위키 정리 중");
 const tabs = h("div", {class: "tabs", role: "tablist"}, [["types", "지식"], ["files", "파일"]].map(([tab, label]) =>
   h("button", {role: "tab", "data-tab": tab, onclick: () => {
     keep({tab});
@@ -360,11 +360,15 @@ async function ready(name, call) {
   }
 }
 
+/** Whoever reads that an ingest has started or ended tells the others by an ingestchange. */
 async function readVaults() {
-  const got = await api.get("/api/vaults");
+  const got = await api.get("/api/vaults"), before = ingests();
   ({vaults} = got);
+  if (ingests() !== before) window.dispatchEvent(new Event("ingestchange"));
   if (got.open) go(got.open, "", at.vault ?? vaults[0]?.name);      // from the menu of the app's icon
 }
+
+const ingests = () => JSON.stringify(vaults.map(v => v.ingest));
 
 function drawVaults(name) {
   vaultSelect.replaceChildren(...vaults.map(v => h("option", {value: v.name}, v.name)));
@@ -424,6 +428,8 @@ addEventListener("popstate", arrived);                  // hashchange is silent 
 addEventListener("beforeunload", event => dirty && event.preventDefault());
 addEventListener("resize", sizes);
 addEventListener("focus", () => version && refresh().catch(() => {}));  // a server that ended is told by the next click
+addEventListener("ingestchange", () => version && refresh().catch(() => {}));
+setInterval(() => version && !document.hidden && readVaults().catch(() => {}), 10_000);     // the scheduled ingest
 addEventListener("pagehide", () => keep({groups: [...opened.types]}));
 system.addEventListener("change", drawTheme);
 

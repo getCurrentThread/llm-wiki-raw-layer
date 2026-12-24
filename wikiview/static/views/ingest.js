@@ -3,16 +3,16 @@
 import {h} from "../dom.js";
 import {clock, count, dollars, result} from "./runs.js";
 
-const USUAL = 150;                                      // calls: the most that the scheduled task makes
+const USUAL = {"second-brain": 150, "dev-brain": 50};   // calls: the most that the scheduled task of each makes
 const BASIS = {                                         // of per_call, how its numbers came about
-  vault: n => `이 위키에서 이 엔진과 모델로 한 최근 호출 ${n}번의 중앙값으로 계산했습니다.`,
-  other: n => `이 위키에서는 이 엔진과 모델로 한 호출이 아직 없어, 다른 위키의 최근 호출 ${n}번의 중앙값으로 계산했습니다.`,
+  vault: n => `이 위키에서 이 엔진과 모델로 한 최근 호출 ${n}번의 평균으로 계산했습니다.`,
+  other: n => `이 위키에서는 이 엔진과 모델로 한 호출이 아직 없어, 다른 위키의 최근 호출 ${n}번의 평균으로 계산했습니다.`,
   trial: () => "이 엔진과 모델로 한 호출이 아직 없어, 짧은 소스 3개를 한 번 정리해 본 값으로 어림했습니다. 실제와 크게 다를 수 "
     + "있습니다.",
   model: () => "이 엔진과 모델로 한 호출이 아직 없어, 다른 모델로 짧은 소스 3개를 한 번 정리해 본 값에 이 모델의 API 가격을 적용해 "
     + "어림했습니다. 실제와 크게 다를 수 있습니다.",
-  codex: () => "이 엔진과 모델로 한 호출이 아직 없어, Codex로 한 번 시험할 때 쓴 토큰 약 29만 개에 이 모델의 API 가격을 적용해 "
-    + "어림했습니다. 실제와 크게 다를 수 있습니다.",
+  codex: () => "이 엔진과 모델로 한 호출이 아직 없어, Codex로 한 번 시험할 때 쓴 토큰 약 29만 개(대부분 값이 싼 캐시 토큰)에 "
+    + "이 모델의 API 가격을 적용해 어림했습니다. 실제와 크게 다를 수 있습니다.",
   unknown: () => "이 엔진과 모델로 한 호출이 아직 없고 이 모델의 가격도 몰라 비용을 어림할 수 없습니다. 시간은 다른 모델로 한 번 시험한 "
     + "값으로 어림했습니다.",
 };
@@ -54,7 +54,8 @@ export function makePanel(ctx, begun) {
     const fits = () => Number.isInteger(chosen()) && chosen() >= 1 && chosen() <= plan.calls;
     const cost = h("span"), time = h("span");
     const go = h("button", {class: "btn btn-primary", onclick: () => ask(true)}, "정리 시작");
-    const field = h("input", {type: "number", min: 1, max: plan.calls, value: Math.min(typed ?? USUAL, plan.calls),
+    const field = h("input", {type: "number", min: 1, max: plan.calls,
+                              value: Math.min(typed ?? USUAL[ctx.vault], plan.calls),
                               "aria-label": "이번 실행의 호출 수", disabled: asking, oninput: () => {
                                 typed = fits() ? chosen() : null;
                                 expect();

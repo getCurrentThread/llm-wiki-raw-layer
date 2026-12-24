@@ -19,7 +19,7 @@ from unittest import mock
 
 from rawlayer import schedule
 from tests.wikiview import fixtures
-from wikiview import ingest, server, status
+from wikiview import ingest, machine, server, status
 
 import engines
 import ingest_runner
@@ -182,7 +182,7 @@ class Ingest(unittest.TestCase):
                 said = self.answer(ingest.start, {}, {**ASK, "calls": 1})
                 self.assertEqual(said, (409, {"error": "refused", "message": got["refused"]["text"]}))
                 path.unlink(missing_ok=True) if before is None else path.write_bytes(before)
-        for code, broken in (("git", mock.patch.dict(os.environ, PATH="")),
+        for code, broken in (("git", mock.patch.object(machine, "path", return_value="")),
                              ("elevated", mock.patch.object(schedule, "elevated", return_value=True))):
             with self.subTest(code), broken:
                 self.assertEqual(self.look()["refused"]["code"], code)

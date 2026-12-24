@@ -23,17 +23,17 @@ from engine_types import ENDS
 
 from rawlayer import schedule
 
-from . import status
+from . import machine, status
 from .vault import STATES
 
 ALL = 10**6             # as --limit: more calls than any plan has
 PLAN_TIMEOUT = 120      # seconds: the first plan after a start of the machine reads every source from the disk
-RECENT = 20             # calls whose median the next one is expected to be like
+RECENT = 20             # calls whose mean the next one is expected to be like: a few long ones cost most of a run
 # (USD at API prices, seconds) of one real call each on 2026-12-24, three short invented sources in one batch.
 TRIAL = {"claude-code": (0.19, 47), "codex": (0.09, 100)}
 INSTALL = "프로젝트 폴더에서 python -s -B tools/bootstrap.py agents install을 실행하세요."
 ELEVATED = "관리자 권한으로 연 뷰어에서는 위키 정리를 시작하지 않습니다. 관리자 권한 없이 다시 여세요."
-NO_GIT = "Git을 찾지 못해 위키 정리를 시작할 수 없습니다. '이 PC' 화면의 안내대로 설치한 뒤 llm-wiki를 종료했다가 다시 실행하세요."
+NO_GIT = "Git이 없어 위키 정리를 시작할 수 없습니다. '이 PC' 화면의 안내대로 설치하세요."
 
 
 class Started(NamedTuple):
@@ -60,10 +60,9 @@ def look(site, query, _body):
 
 
 def start(site, _query, body):
-    """POST /api/ingest {"vault", "engine", "model", "calls", "cap_usd" of a billed engine}, as the owner confirmed them.
-    202: the run is started.
-    409: it is not, for another one goes ("busy"), the runner would refuse it ("refused"), there is "nothing" to do, or
-    the plan is no longer the confirmed one ("changed")."""
+    """POST /api/ingest {"vault", "engine", "model", "calls", "cap_usd" when it is billed}, as the owner confirmed them.
+    202: the run is started. 409: it is not, for another one goes ("busy"), the runner would refuse it ("refused"),
+    there is "nothing" to do, or the plan is no longer the confirmed one ("changed")."""
     name, engine, model, calls = (body.get(field) for field in ("vault", "engine", "model", "calls"))
     if not all(isinstance(x, str) for x in (name, engine, model)) or type(calls) is not int:
         return 400, {"error": "request"}
@@ -132,6 +131,11 @@ def _python(exe):
     return str(Path(sys.executable).with_name(exe))
 
 
+def _env():
+    """What was installed since the viewer started, a runner finds too."""
+    return {**os.environ, "PATH": machine.path()}
+
+
 def _runner(site, name, limit):
     data = os.path.abspath(site.data)       # no link is followed: by its path the runner knows the default vault
     script = Path.home() / ".claude/skills/llm-wiki-ingest/scripts/ingest_runner.py"
@@ -146,11 +150,11 @@ def _plan(site, name):
     the `files` that wait, and one for each of the `parts` that are left of the long sources."""
     if schedule.elevated():
         raise engines.Refused("elevated", ELEVATED)
-    if not shutil.which("git"):     # a dry run does not need it, a run saves the vault with it before the first call
+    if not shutil.which("git", path=machine.path()):    # a dry run needs none, a run does before its first call
         raise engines.Refused("git", NO_GIT)
     try:
         p = subprocess.run([_python("python.exe"), *_runner(site, name, ALL), "--dry-run"], cwd=site.data,
-                           stdin=subprocess.DEVNULL, capture_output=True, timeout=PLAN_TIMEOUT,
+                           env=_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=PLAN_TIMEOUT,
                            creationflags=subprocess.CREATE_NO_WINDOW)
     except subprocess.TimeoutExpired:
         raise engines.Refused("plan", "정리할 소스를 세는 데 너무 오래 걸려 그만두었습니다. 잠시 뒤 다시 여세요.") from None
@@ -173,14 +177,14 @@ def _plan(site, name):
 
 def _per_call(site, name, plan):
     """What one call is expected to need: {"usd" (None: not known), "seconds", "basis", "calls"}. `basis` says where
-    that comes from: the median of the last `calls` by this engine and model in this vault ("vault") or the other one
+    that comes from: the mean of the last `calls` by this engine and model in this vault ("vault") or the other one
     ("other"), or without any a guess (_guess)."""
     engine, model = plan["engine"], plan["model"]
     for vault in sorted(site.names(), key=lambda other: other != name):
         if calls := status.calls(site.data, vault, engine, model)[-RECENT:]:
             told = [r["cost_usd"] for r in calls if r["cost_usd"] is not None]
-            return {"usd": statistics.median(told) if told else None, "calls": len(calls),
-                    "seconds": statistics.median(r["seconds"] for r in calls),
+            return {"usd": statistics.fmean(told) if told else None, "calls": len(calls),
+                    "seconds": statistics.fmean(r["seconds"] for r in calls),
                     "basis": "vault" if vault == name else "other"}
     return {**_guess(engine, model), "calls": 0}
 
@@ -208,8 +212,8 @@ def _price(model):
 def _detached(cmd, cwd):
     """`cmd` as a process that has no window, handle or pipe of this one and does not end with it. A terminal or an
     editor may hold what it starts in a job object, which ends all of it: the process leaves the job, where it may."""
-    run = functools.partial(subprocess.Popen, cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+    run = functools.partial(subprocess.Popen, cmd, cwd=cwd, env=_env(), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         return run(creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_BREAKAWAY_FROM_JOB)
     except PermissionError:

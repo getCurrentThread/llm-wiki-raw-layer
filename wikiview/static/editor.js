@@ -4,7 +4,7 @@ import {h} from "./dom.js";
 import {parse, toDom} from "./markdown.js";
 
 const REASONS = {       // `error` or status of an answer -> why nothing was written, before "저장할 수 없습니다"
-  busy: "ingest 실행 중이라",
+  busy: "위키 정리가 실행 중이라",
   open: "다른 프로그램이 파일을 쓰고 있어",
   changed: "디스크의 글이 달라져",
   locked: "편집할 수 없는 페이지라",

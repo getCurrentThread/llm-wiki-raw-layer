@@ -69,12 +69,12 @@ def _pythons():
 
 
 def _git():
-    git = bootstrap.git_state(_path())
+    git = bootstrap.git_state(path())
     return git["version"], git["machine_path"] is not False
 
 
 def _pwsh():
-    pwsh = bootstrap.pwsh_state(_path())
+    pwsh = bootstrap.pwsh_state(path())
     return pwsh["version"], pwsh["ok"]
 
 
@@ -84,7 +84,7 @@ def _claude():
     return version and ".".join(map(str, version)), True
 
 
-def _path():
+def path():
     """The PATH a program gets that starts now, then that of this process. The viewer may run for days, and what was
     installed meanwhile is on the first one only."""
     return os.path.expandvars(";".join([_value(winreg.HKEY_LOCAL_MACHINE, bootstrap.MACHINE_ENV, "Path"),

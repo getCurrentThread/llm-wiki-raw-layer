@@ -43,12 +43,14 @@ function mount(root, ctx) {
   const seen = () => document.hidden ? clearTimeout(timer) : look();
   document.addEventListener("visibilitychange", seen);
   window.addEventListener("focus", seen);               // the shell reads its chip and mark again then
+  window.addEventListener("ingestchange", seen);
   look();
   return () => {
     gone = true;
     clearTimeout(timer);
     document.removeEventListener("visibilitychange", seen);
     window.removeEventListener("focus", seen);
+    window.removeEventListener("ingestchange", seen);
   };
 }
 
@@ -74,6 +76,7 @@ function failure(title, {runs}, unit) {
 function part(title, unit, origin, {statuses, parts, runs}) {
   const total = Object.values(statuses).reduce((a, b) => a + b, 0);
   return h("section", null, h("h2", null, title),
+    runs.length > 0 && h("p", {class: "found"}, `마지막 실행이 센 ${unit} 수입니다.`),
     h("div", {class: "tiles"}, Object.entries(STATUSES).map(([status, name]) =>
       h("div", {class: "card tile"}, h("span", null, h("i", {class: `key ${status}`}), name), h("strong", null, count(statuses[status]))))),
     total > 0 && whole(statuses, total),
