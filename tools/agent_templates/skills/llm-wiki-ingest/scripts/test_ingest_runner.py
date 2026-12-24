@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -33,6 +34,7 @@ class Session:
 
     def __call__(self, vault, text, scope):
         assert scope is R.SCOPES["ingest"]
+        time.sleep(0.02)   # the runner tells a call's writes by their mtime: two in one tick of the clock look like one
         batch, part = re.findall(r"^\d+\. raw/sources/(.+)$", text, re.M), None
         if m := re.search(r"Ingest part (\d+) of (\d+) of raw/sources/(.+), lines (\d+)-(\d+) ", text):
             page = re.search(r"summary page is wiki/sources/(.+)\.$", text)

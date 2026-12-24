@@ -6,6 +6,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -28,6 +29,7 @@ class Fake:
 
     def __call__(self, vault, text, scope):
         assert scope is D.SCOPES["digest"]
+        time.sleep(0.02)   # the runner tells a call's writes by their mtime: two in one tick of the clock look like one
         self.prompts.append(text)
         if self.stop:
             return Result("limit", engine=self.engine, model=self.model)
