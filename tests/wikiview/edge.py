@@ -48,7 +48,7 @@ class Edge:
             self.ask("Browser.close")
         os.close(self.to)
         os.close(self.of)                               # nobody reads any more: Edge would wait for that at its end
-        self.p.wait(30)
+        self.p.wait(120)                                # Windows holds the end of a process up at times
 
     def ask(self, method, **params):
         self.n += 1
