@@ -184,6 +184,30 @@ class TestProvisionKeeps(unittest.TestCase):
         self.assertRegex(" ".join(self.said), "2 of 4")
 
 
+    def test_a_keystore_that_cannot_be_read_now_is_not_written_over(self):
+        """Another program holds it. That is said before anything is written, the root of --root too."""
+        old = self.entries({51: E.key_for(51), 52: E.key_for(52)})
+        root = self.fx.base / "root.hex"
+        root.write_text(ROOT.hex(), encoding="ascii")
+        self.provision(old, {room(51): E.key_for(51)}, root=b"\x22" * 32)
+        real = fsio.read_json
+
+        def files():
+            return {(p.name, p.read_bytes()) for p in self.fx.base.rglob("*") if p.is_file()}
+
+        def held(path):
+            if Path(path) == self.fx.keystore:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+        before = files()
+        with mock.patch.object(fsio, "read_json", held):
+            said = provision.provision(self.cfg, lambda _msg: None, root_file=root)
+        self.assertEqual({name for name, _data in files() ^ before}, set())
+        self.assertRegex("|".join(said), "^the keystore cannot be read now [^|]*$")
+        self.assertEqual(provision.provision(self.cfg, lambda _msg: None, root_file=root), [])
+        self.assertEqual(sorted(json.loads(self.fx.keystore.read_text(encoding="utf-8"))), [room(51), room(52)])
+
+
 class TestCaptureUnwraps(unittest.TestCase):
     """A capture reads what the keystore has no good key for with the DEK that the installed root unwraps of the
     client's store. The keystore has the key of room 41, the store those of 41 and 42."""

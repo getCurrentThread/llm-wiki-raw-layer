@@ -174,7 +174,10 @@ class World(Home):
         if words[0] == "rooms":
             return 0, json.dumps(self.rooms), ""
         if words[0] == "opens":
-            return 0, json.dumps(setup_run.opens(words[1])) + "\n", ""
+            try:
+                return 0, json.dumps(setup_run.opens(words[1])) + "\n", ""
+            except OSError:                 # a process of its own ends with that
+                return 1, "", ""
         if words[0] == "manage":
             return self.manage(["", "", "", "", *json.loads(given)])
         return self.fetch(module.partition(".")[0], words)
@@ -1016,6 +1019,44 @@ class SignIn(World):
         self.says["setup"] = [(3, "", "the scan ended")]
         self.ends_with("no_key", "니다", **KAKAO, replace=True)
         self.assertEqual(setup.secret_file("kakaotalk").read_bytes(), held)
+
+    @staticmethod
+    def held(file):
+        """Another program holds this file, so it cannot be read."""
+        real = fsio.read_json
+
+        def read(path):
+            if Path(path) == file:
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return real(path)
+        return mock.patch.object(fsio, "read_json", read)
+
+    def test_a_keystore_that_the_command_cannot_read_is_no_missing_key(self):
+        self.set_up("kakaotalk", to="first")
+        file = setup.secret_file("kakaotalk")
+        before = file.read_bytes()
+        self.says["setup"] = [(3, "setup: the keystore cannot be read now (error PermissionError)\n", "")]
+        self.ends_with("error", "다시 누릅니다", **KAKAO, replace=True)
+        self.assertEqual(file.read_bytes(), before)
+
+    def test_what_a_stopped_search_left_waits_until_it_can_be_read(self):
+        """The keystore or the one of before, held by another program when the next job asks which of them is good."""
+        self.set_up("kakaotalk", to="register")
+        file = setup.secret_file("kakaotalk")
+        old, new = ({f"chat_data\\chatLogs_{n}.edb": {"key_hex": key * 32, "header_ok": True}}
+                    for n, key in ((1, "0a"), (2, "0b")))
+        file.write_text(json.dumps(old), encoding="utf-8")
+        self.assertTrue(self.killed_at("--scan", **KAKAO, replace=True))
+        file.write_text(json.dumps(new), encoding="utf-8")
+        self.opening = {"0a" * 32, "0b" * 32}
+        left = [file.read_bytes(), setup.kept(file).read_bytes()]
+        for held in (file, setup.kept(file)):
+            with self.subTest(held.name), self.held(held):
+                self.press(do="library", app="kakaotalk")
+                self.assertEqual(self.look()["jobs"]["kakaotalk"]["reason"], "error")
+                self.assertEqual([file.read_bytes(), setup.kept(file).read_bytes()], left)
+        self.done(do="library", app="kakaotalk")
+        self.assertEqual(json.loads(file.read_text("utf-8")), {**old, **new})
 
     def test_a_key_of_before_that_still_opens_its_room_stays(self):
         """The scan writes the keystore anew, with the keys of the rooms that are open in KakaoTalk now."""
