@@ -2,7 +2,8 @@
 """The KakaoTalk tables of state.sqlite (folded from committed records, so replay rebuilds them):
 
   schema_base  the column list of each room-DB table's first schema record (SPEC 8.4 drift is judged against it)
-  edb_salt     the salt fingerprint of each edb room (a header that fails under a new salt is 'rekeyed')"""
+  edb_salt     the salt fingerprint of each edb room's file (under a new salt the file is a new container, and a header
+               that fails is 'rekeyed')"""
 import json
 
 SCHEMA_BASE = ("schema_base", "CREATE TABLE IF NOT EXISTS schema_base(origin TEXT NOT NULL, key TEXT NOT NULL,\n"

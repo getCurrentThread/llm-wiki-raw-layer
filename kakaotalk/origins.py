@@ -7,7 +7,8 @@ backup_decrypted: decrypted talk-backup room DBs, <chatId>.sqlite (static), one 
 the backup's own client databases through the manifest and the sibling TalkUserDB.sqlite (readers/out.py).
 edb: the PC client's encrypted room DBs, chat_data/chatLogs_<chatId>.edb (SPEC 10.3, 10.4), one container each: a room
 that does not read completely is routine (no key yet, rekeyed, mid-write), so missing keys go through pending -> absent
-behind the shrink guard. The client's own chat-list and user databases beside the rooms title the rooms and name the
+behind the shrink guard. A room whose file the client made anew is a new container, and what only the old file held
+stays as it was recorded. The client's own chat-list and user databases beside the rooms title the rooms and name the
 senders (readers/edb.py; pycryptodome is imported only when edb is read).
 Every origin keys messages the same way (kakao:<chatId>:msg:<logId>), so a message seen by several of them can be
 matched across origins. Both fold schema_base into state.sqlite, edb also edb_salt (kakaotalk/state.py).

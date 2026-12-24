@@ -6,6 +6,11 @@ bytes (the salt) in clear. The WAL is applied up to its last valid commit frame,
 checksums over the stored (encrypted) bytes. The plaintext image only exists in raw/.work/<run>/ and is removed
 as soon as the room is dumped.
 
+A room's container is its file. A file the client made anew has another salt: it is a container of its own (edb_sid),
+so what only the old file held stays recorded under the old one, as for a room whose file is gone, neither absent nor
+counted by the shrink guard. A message that both files hold as it is stays under the old container too, and is not
+marked absent when it goes from the new file later.
+
 Room titles come from the client's chat-list database (chatListInfo.edb), read best-effort and only its
 title-bearing columns, so a room record changes only when its title does."""
 import hashlib
@@ -97,8 +102,27 @@ def _read_db(main_path, wal_path, key, work_dir, read):
 USERS_FILE = "TalkUserDB.edb"   # at the user directory's root; the store wraps it under that name
 
 
-def edb_sid(chat):
-    return canon.source_id(f"chat_data/chatLogs_{chat}.edb")
+def edb_sid(chat, salt=None):
+    """The container id of a room's file; `salt`: of one the client made anew, by its salt_fp."""
+    return canon.source_id(f"chat_data/chatLogs_{chat}.edb" + (f":{salt}" if salt else ""))
+
+
+def salt_fp(main):
+    """The fingerprint of the salt a file begins with."""
+    return hashlib.sha256(main[:16]).hexdigest()[:16]
+
+
+def first_page(path):
+    """The first page of a database file, b"" when it cannot be read now."""
+    try:
+        return fsio.read_shared(path, limit=PAGE)
+    except OSError:
+        return b""
+
+
+def opens(key, page):
+    """Whether the key opens the file that begins with this page."""
+    return len(page) == PAGE and header_ok(decrypt_page(key, page, True))
 
 
 # ---------------------------------------------------------------- pages and WAL
@@ -242,6 +266,7 @@ def edb_containers(ctx):
     notes = ctx.notes
     names = names or None
     out = []
+    rooms = dict(ctx.state.execute("SELECT key, src FROM heads WHERE origin='edb' AND kind='room' AND op='put'"))
     present = set()
     for name in sorted(p.name for p in d.iterdir()):  # no chat_data directory is a broken input (origin error)
         if not name.endswith(".edb"):
@@ -251,37 +276,40 @@ def edb_containers(ctx):
             notes["not_room"] += 1
             continue
         chat = m.group(1)
-        present.add(chat)
-        out.append(_room(ctx, d, name, chat, keys.get(chat), titles.get(chat), names))
-    before = {r[0][len("kakao:"):] for r in ctx.state.execute(
-        "SELECT key FROM heads WHERE origin='edb' AND kind='room' AND op='put'")}
-    gone = len(before - present)
+        present.add(f"kakao:{chat}")
+        out.append(_room(ctx, d, name, chat, keys.get(chat), rooms.get(f"kakao:{chat}"), titles.get(chat), names))
+    gone = len(rooms.keys() - present)
     if gone:
         notes["room_gone"] += gone
     return out
 
 
-def _room(ctx, d, name, chat, key, title=None, names=None):
+def _room(ctx, d, name, chat, key, src=None, title=None, names=None):
+    """The container of a room's file; `src`: the one that its record in state names."""
     main_p = d / name
     wal_p = d / (name + "-wal")
-    c = {"sid": edb_sid(chat), "status": "clean", "asof": None, "facts": {}}
+    c = {"sid": src or edb_sid(chat), "status": "clean", "asof": None, "facts": {}}
     if key is None:
         c["status"] = "no_key"
         return c
+    page, prev = first_page(main_p), edb_salt(ctx.state, chat)
+    salt = salt_fp(page)
+    if src is not None and salt != prev and opens(key, page):
+        c["sid"] = edb_sid(chat, salt)
     held = {"con": None, "tmp": None}
 
     def it():
         main, wal, st = stable_read(main_p, wal_p)
         c["asof"] = max(int(st[0][1] // 1_000_000_000), int(st[1][1] // 1_000_000_000) if st[1] else 0)
-        salt_fp = hashlib.sha256(main[:16]).hexdigest()[:16]
+        if salt_fp(main) != salt:           # replaced since the core took the sid
+            raise Failed("unstable", "unstable")
         img, wal_facts = build_image(key, main, wal)
         del main, wal
         c["facts"]["wal"] = wal_facts
         if img is None:
             raise Failed("unreadable", "zero_filled")
         if not header_ok(img):
-            prev = edb_salt(ctx.state, chat)
-            if prev is not None and prev != salt_fp:
+            if prev is not None and prev != salt:
                 raise Failed("rekeyed", "gate_header")
             raise Failed("unreadable", "gate_header")
         if wal_facts["state"] == "bad_header":
@@ -295,7 +323,10 @@ def _room(ctx, d, name, chat, key, title=None, names=None):
         if con.execute("PRAGMA quick_check").fetchone()[0] != "ok":
             raise Failed("unreadable", "quick_check")
         tables = c["facts"]["tables"] = dumper.table_counts(con)
-        yield "room", f"kakao:{chat}", {"chatId": chat, "salt_fp": salt_fp}, {"title": title} if title else {}, None
+        native = {"chatId": chat, "salt_fp": salt}
+        if c["sid"] != edb_sid(chat):
+            native["made_anew"] = True      # never the record of the default container, whose src would stay
+        yield "room", f"kakao:{chat}", native, {"title": title} if title else {}, None
         # the image is a private file written once above: the counts taken before the room record still hold
         yield from dumper.iter_room_obs(con, chat, base_for(ctx, "edb"), ctx.notes, names=names, counts=tables)
         # immutable=1 never writes beside the image; a sidecar means it was not read as one frozen file
