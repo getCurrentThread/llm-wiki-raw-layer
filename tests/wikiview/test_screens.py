@@ -1,20 +1,23 @@
 # -*- coding: utf-8 -*-
 """What Edge makes of the pages, on toy data: the start of an ingest asks before it sends anything, an open page notices
-a run that starts elsewhere, a query the search refuses is answered in the reader's words, and what the setup says, asks
-and sends of a PC that is made up."""
+a run that starts elsewhere, a query the search refuses is answered in the reader's words, a message search leaves
+nothing in the browser's history, and what the setup says, asks and sends of a PC that is made up."""
+import contextlib
 import html
 import json
 import re
+import sqlite3
 import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import quote, unquote
 
 from config.apps import GMAIL_EXCLUDED
 from rawlayer.capture import fsio
-from tests.wikiview import fixtures, test_server, test_setup
+from tests.wikiview import fixtures, ledgers, test_server, test_setup
 from tests.wikiview.edge import Edge
 from tests.wikiview.test_machine import EDGE
 from wikiview import ingest, setup, setup_run, status
@@ -1013,7 +1016,80 @@ def job(what, app, state, **more):
 
 
 @unittest.skipUnless(EDGE.is_file(), "Edge draws the page")
-class Pressed(test_server.Served):
+class Shell(test_server.Served):
+    """The whole page in an Edge with a profile of its own."""
+
+    def setUp(self):
+        self.profile = self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-press-", ignore_cleanup_errors=True))
+        self.edge = Edge(self.profile)
+        self.addCleanup(self.edge.close)
+
+    def start(self, size=(1360, 860)):
+        self.edge.open(f"http://{self.host}/#t={self.httpd.token}", *size)
+        self.until("document.querySelector('.view[data-view]')")
+
+    def until(self, script):
+        for _ in range(200):
+            if self.edge.run(f"Boolean({script})"):
+                return
+            time.sleep(.05)
+        self.fail(f"not so after 10 s: {script}: {self.edge.run('location.hash + document.body.innerText')}")
+
+
+class Searched(Shell):
+    """The message search, on the toy messages."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        ledgers.make(cls.data)
+
+    def go(self, view, there):
+        self.edge.run(f"location.hash = '#/second-brain/{view}'")
+        self.until(there)
+
+    def told(self):
+        """What the browser is told of the place it is at."""
+        return [unquote(told) for told in
+                self.edge.run("[location.href, document.title, JSON.stringify(history.state)]")]
+
+    def test_a_search_is_not_in_the_history(self):
+        """of the browser, which outlives the window; Back comes to it as long as that is open."""
+        found = "document.querySelector('.messages .result')?.innerText.includes('떡볶이')"
+        fields = "[...document.querySelectorAll('.messages input:not([type=checkbox])')].map(input => input.value)"
+        search = ["떡볶이", "gildong", "2026-11-01", "2026-11-30"]
+        self.start()
+        self.go("messages/", "document.activeElement.ariaLabel === '검색어'")
+        self.edge.run("""for (const [name, value] of [["보낸 사람", "gildong"], ["시작 날짜", "2026-11-01"],
+                                                      ["끝 날짜", "2026-11-30"]]) {
+  const input = document.querySelector(`.messages [aria-label="${name}"]`);
+  input.value = value;
+  for (const event of ["input", "change"]) input.dispatchEvent(new Event(event));
+}""")
+        self.edge.type("떡볶이")
+        self.edge.key("Enter")
+        self.until(found)
+        told = self.told()
+        self.go("lint/", "document.querySelector('.view').dataset.view === 'lint'")
+        self.edge.run("history.back()")
+        self.until(found)
+        self.assertEqual(self.edge.run(fields), search)
+        told += self.told()
+        self.edge.close()                               # it writes the history down at its end
+        with contextlib.closing(sqlite3.connect(Path(self.profile, "Default", "History"))) as db:
+            kept = [unquote(text) for row in db.execute("SELECT url, title FROM urls") for text in row]
+        self.assertTrue([text for text in kept if "/second-brain/messages/" in text], kept)
+        self.assertEqual([text for text in told + kept if any(word in text for word in search)], [])
+
+    def test_an_old_address_with_words(self):
+        self.start()
+        self.go(f"messages/{quote('회의')}", "document.querySelector('.messages .empty, .messages .result')")
+        self.assertEqual(self.edge.run("document.querySelector('.messages input').value"), "")
+        self.assertIn("누가 언제 무슨 말을 했는지 찾습니다", self.edge.run("document.querySelector('.messages').innerText"))
+        self.assertEqual(self.told()[0], f"http://{self.host}/#/second-brain/messages/")
+
+
+class Pressed(Shell):
     """The setup in the shell, over made-up answers, with a real mouse and real keys: what is under the pointer at the
     second click of a double click takes it."""
 
@@ -1023,9 +1099,7 @@ class Pressed(test_server.Served):
             ("GET", "/api/setup"): lambda *_: (200, self.state), ("POST", "/api/setup"): self.press_,
             ("GET", "/api/setup/jobs"): lambda *_: (200, {"jobs": self.state["jobs"]}),
             ("GET", "/api/setup/rooms"): lambda *_: (200, ROOMS)}))
-        profile = self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-press-", ignore_cleanup_errors=True))
-        self.edge = Edge(profile)
-        self.addCleanup(self.edge.close)
+        super().setUp()
 
     def press_(self, _site, _query, body):
         self.posts.append(body)
@@ -1034,18 +1108,10 @@ class Pressed(test_server.Served):
 
     def open(self, state, card, size=(1360, 860)):
         self.state, self.posts[:] = state, []
-        self.edge.open(f"http://{self.host}/#t={self.httpd.token}", *size)
-        self.until("document.querySelector('.view[data-view]')")
+        self.start(size)
         at = f"encodeURIComponent({json.dumps(card)})"
         self.edge.run(f"location.hash = '#/second-brain/setup/' + {at}")
         self.until(f"location.hash.endsWith({at}) && document.querySelector('.setup h2')")
-
-    def until(self, script):
-        for _ in range(200):
-            if self.edge.run(f"Boolean({script})"):
-                return
-            time.sleep(.05)
-        self.fail(f"not so after 10 s: {script}: {self.edge.run('location.hash + document.body.innerText')}")
 
     def text(self):
         return self.edge.run("document.querySelector('.setup')?.innerText")

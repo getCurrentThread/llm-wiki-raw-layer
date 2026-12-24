@@ -41,6 +41,8 @@ class Edge:
         self.ask("Page.navigate", url=url)
 
     def close(self):
+        if self.p.returncode is not None:
+            return
         self.held = {}
         with contextlib.suppress(OSError):
             self.ask("Browser.close")
