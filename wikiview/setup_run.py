@@ -669,8 +669,10 @@ def wiki_key(app, name):
 
 
 def count(job):
-    """How many files would be written now, and what stays because its month is not over."""
+    """How many files would be written now, and what stays because its month is not over. `of` is what was counted, for
+    the `send` that the owner says yes to with this number."""
     found = collect(job, "--dry-run")
+    job.told["of"] = setup.counted(job.ask)
     job.count(files=found["written"], held=found["held"], there=found["unchanged"])
 
 

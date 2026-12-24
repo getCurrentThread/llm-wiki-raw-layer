@@ -11,6 +11,7 @@ wanted, what was put off. Only a press writes it.
 No answer holds a value of a config, an address or a secret. The names of rooms are in that of /api/setup/rooms only."""
 import contextlib
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -37,6 +38,7 @@ ELEVATED = "관리자 권한으로 연 창에서는 설정하지 않습니다. �
 NO_PYTHON = "설치된 Python 3.12 이상을 찾지 못해 시작하지 않았습니다. ‘필요한 프로그램’ 단계에서 설치합니다."
 BUSY = "앞에서 시작한 작업이 아직 실행 중이라 새로 시작하지 않았습니다. 끝난 뒤 다시 누릅니다."
 STOPPED = "작업이 중간에 멈췄습니다. 같은 버튼을 다시 누르면 이어서 합니다."
+STOPPED_SEND = "보내는 중에 멈췄습니다. 파일 수를 다시 세고 보내면 이어서 합니다."
 UNREAD = "검색 자료를 지금 읽을 수 없습니다. 수집이 끝난 뒤 다시 엽니다."
 
 
@@ -401,7 +403,7 @@ def jobs(data):
         if job["state"] == "running":
             job["seconds"] = int((_now() - moment(job["at"])).total_seconds())
             if not goes:
-                job.update(state="stopped", message=STOPPED)
+                job.update(state="stopped", message=STOPPED_SEND if job["what"] == "send" else STOPPED)
         found[key] = job
     return found
 
@@ -695,9 +697,16 @@ def _same_skills(_site, ask):
     return None
 
 
-def _may_send(_site, ask):
-    """A room must be one of those that are listed now. The private talks of kakaotalk go one by one, never all. What an
-    earlier `send` kept of the rooms and the month is replaced only when asked for."""
+def counted(ask):
+    """What a `count` was of, for the job's file, which holds no name of a room."""
+    return hashlib.sha256(json.dumps([ask["app"], ask["since"], ask["rooms"] and sorted(ask["rooms"])]).encode()
+                          ).hexdigest()
+
+
+def _may_send(site, ask):
+    """A room must be one of those that are listed now. The private talks of kakaotalk go one by one, never all. What is
+    sent was counted right before, and the owner saw that number. What an earlier `send` kept of the rooms and the month
+    is replaced only when asked for."""
     app, rooms, held, prefix = ask["app"], ask["rooms"], config(ask["app"]), row(ask["app"]).wiki[0]
     listed = {} if rooms is None else _rooms(app)
     if listed is None:
@@ -705,10 +714,16 @@ def _may_send(_site, ask):
     wrong = app == "kakaotalk" if rooms is None else not set(rooms) <= set(listed)
     if wrong:
         return 400, {"error": "request"}
-    if ask["do"] == "count" or ask.get("replace") or not held.get(f"{prefix}_wiki_project"):
+    if ask["do"] == "count":
         return None
-    kept = held.get(f"{prefix}_wiki_include") or []
-    same = not kept if rooms is None else {name for name in listed if collect.named(name, kept)} == set(rooms)
+    job = jobs(site.data).get(app, {})
+    if (job.get("what"), job.get("state"), job.get("of"), job.get("counts", {}).get("files")) != (
+            "count", "done", counted(ask), ask["files"]):
+        return _refuse("고른 범위의 파일 수를 세지 않았거나, 센 뒤에 바뀌어 보내지 않았습니다. 파일 수를 다시 셉니다.", "changed")
+    if ask.get("replace") or not held.get(f"{prefix}_wiki_project"):
+        return None
+    include = held.get(f"{prefix}_wiki_include") or []
+    same = not include if rooms is None else {name for name in listed if collect.named(name, include)} == set(rooms)
     return None if same and (held.get(f"{prefix}_wiki_since") or "") == (ask["since"] or "") else _refuse(
         "전에 고른 범위와 달라 보내지 않았습니다. 앞으로도 이번에 고른 범위로 보내려면 한 번 더 확인합니다.", "replace")
 

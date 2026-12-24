@@ -289,9 +289,13 @@ class World(Home):
         if card == "engine":
             return self.press(do="engine", vaults=self.site.names(), engine="claude-code", company="Anthropic")
         if card == "send":
-            some = {"app": app, "since": None, "rooms": ROOMS[:1] if app == "kakaotalk" else None}
-            return self.done(do="send", files=self.done(do="count", **some)["counts"]["files"], **some)
+            return self.send(app=app, since=None, rooms=ROOMS[:1] if app == "kakaotalk" else None)
         return self.done(do=card, **({"app": app} if app else {}), **({"replace": []} if card == "register" else {}))
+
+    def send(self, replace=(), **some):
+        """The files are counted, and then that many are sent."""
+        files = self.done(do="count", **some)["counts"]["files"]
+        return self.done(do="send", files=files, **some, **dict(replace))
 
     def marks(self, app):
         return set(B.read_checkpoints(paths.data_root(app)))
@@ -956,9 +960,11 @@ class Wiki(World):
         counts = self.done(do="count", **some)["counts"]
         self.assertEqual(counts, {"files": 2, "held": 1, "there": 0})
         self.assertFalse(self.look()["apps"]["discord"]["sent"])
-        self.ends_with("changed", "바뀐 수", do="send", files=3, **some)
+        self.files["discord"]["written"] = 3        # a file came to it since it was counted
+        self.ends_with("changed", "바뀐 수", do="send", files=2, **some)
         self.assertEqual(self.config("discord")["dc_wiki_project"], "")
-        self.done(do="send", files=2, **some)
+        self.files["discord"]["written"] = 2
+        self.send(**some)
         self.assertEqual({k: v for k, v in self.config("discord").items() if "_wiki_" in k},
                          {"dc_wiki_project": str(self.data / "second-brain"), "dc_wiki_since": "2026-11",
                           "dc_wiki_include": ["=" + ROOMS[0]], "dc_wiki_exclude": []})
@@ -976,27 +982,40 @@ class Wiki(World):
     def test_what_was_chosen_before_is_replaced_only_when_told(self):
         """The rooms by a part of their name, as an agent set them: those that come later are among them."""
         self.set_up("discord", to="send")
-        self.done(do="send", files=2, app="discord", since="2026-11", rooms=ROOMS[:1])
+        some = {"app": "discord", "since": "2026-11", "rooms": ROOMS[:1]}
+        self.send(**some)
         del self.files["discord"]                   # there is something new to send
         path = setup_run.held("discord")
         path.write_text(json.dumps({**self.config("discord"), "dc_wiki_include": ["공지"]}), encoding="utf-8")
         held = path.read_bytes()
-        send = {"do": "send", "files": 2, "app": "discord", "since": "2026-11", "rooms": ROOMS[:1]}
-        self.done(**send)
+        self.send(**some)
         self.assertEqual(path.read_bytes(), held)
+        del self.files["discord"]
         for other in ({"rooms": ROOMS}, {"rooms": None}, {"since": None}, {"since": "2026-10"}):
+            files = self.done(do="count", **{**some, **other})["counts"]["files"]
             calls = len([argv for argv, _g in self.calls if "manage" in argv])
-            code, answer = self.press(**{**send, **other})
+            code, answer = self.press(do="send", files=files, **{**some, **other})
             self.assertEqual((code, answer["error"]), (409, "replace"), other)
             self.assertRegex(answer["message"], "한 번 더 확인")
             self.assertEqual(calls, len([argv for argv, _g in self.calls if "manage" in argv]))
-            self.done(**{"do": "count", "app": "discord", "since": send["since"], "rooms": send["rooms"], **other})
             self.assertEqual(path.read_bytes(), held)
-        del self.files["discord"]
-        self.done(**{**send, "since": None, "rooms": None}, replace=True)
+        self.send(**{**some, "since": None, "rooms": None}, replace={"replace": True})
         self.assertEqual({k: v for k, v in self.config("discord").items() if "_wiki_" in k},
                          {"dc_wiki_project": str(self.data / "second-brain"), "dc_wiki_since": "",
                           "dc_wiki_include": [], "dc_wiki_exclude": []})
+
+    def test_what_is_sent_was_counted_right_before(self):
+        self.set_up("discord", to="send")
+        some = {"app": "discord", "since": None, "rooms": ROOMS}
+        send = {"do": "send", "files": 2, **some}
+        self.assertEqual(self.press(**send)[1]["error"], "changed")                     # nothing was counted
+        self.done(do="count", **some)
+        for other in ({"files": 3}, {"rooms": None}, {"rooms": ROOMS[:1]}, {"since": "2026-11"}):
+            code, answer = self.press(**{**send, **other})
+            self.assertEqual((code, answer["error"]), (409, "changed"), other)
+            self.assertRegex(answer["message"], "파일 수를 다시 셉니다")
+        self.done(**{**send, "rooms": ROOMS[::-1]})                                     # the same ones
+        self.assertEqual(self.press(**send)[1]["error"], "changed")                     # it was for one sending
 
     def test_rooms_of_one_name(self):
         self.set_up("discord", to="send")
@@ -1102,7 +1121,7 @@ class Texts(unittest.TestCase):
                                        r"|등록합니다|실행합니다|부탁합니다|로그인합니다|가져옵니다)")
                 self.assertEqual(set(JARGON.findall(said)) - NAMES, set())
         for said in (*setup_run.DONE.values(), *setup.HELD.values(), setup.ELSEWHERE, setup.ELEVATED, setup.NO_PYTHON,
-                     setup.BUSY, setup.STOPPED, setup.UNREAD,
+                     setup.BUSY, setup.STOPPED, setup.STOPPED_SEND, setup.UNREAD,
                      *(step.says for job in setup_run.JOBS.values() for step in job)):
             self.assertRegex(said, r"니다\.$")
             self.assertEqual(set(JARGON.findall(said.replace("{name}", ""))) - NAMES, set())
