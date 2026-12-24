@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from config.apps import GMAIL_EXCLUDED
 from tests.wikiview import fixtures, test_server
 from tests.wikiview.edge import Edge
 from tests.wikiview.test_machine import EDGE
@@ -716,6 +717,19 @@ tell([card(), find("파일 수 세기").disabled]);""", rooms={"rooms": [], "cho
         self.assertIn("보낼 수 있는 대화방이 아직 없습니다", said)
         self.assertTrue(off)
 
+    def test_what_gmail_leaves_out(self):
+        """is all of what config/apps.py excludes, said where the app is chosen and before all of it is fetched."""
+        names = {"SPAM": "스팸", "TRASH": "휴지통", "DRAFT": "임시보관함", "CATEGORY_PROMOTIONS": "프로모션",
+                 "CATEGORY_SOCIAL": "소셜", "CATEGORY_UPDATES": "업데이트"}
+        self.assertEqual(list(names), GMAIL_EXCLUDED)
+        texts = self.done(setup_state("apps now", "all:gmail"), "apps", """
+const texts = [card()];
+await open("all:gmail");
+tell([...texts, card()]);""")
+        for text in texts:
+            for word in (*names.values(), "영수증", "Claude Code에"):
+                self.assertIn(word, text)
+
     def test_the_way_after_a_new_windows(self):
         """leads to the registration, for a look at tasks that are gone helps nobody; and days without a run are not
         counted for an app that has no task yet."""
@@ -867,6 +881,32 @@ tell([...left, values()]);""")
 find("다시 확인").focus();
 await press("다시 확인");
 tell([document.activeElement.textContent, root.innerText.includes("다시 확인했습니다")]);"""), ["다시 확인", True])
+
+    def test_an_app_that_another_window_added(self):
+        """stays when this one adds another: the ticks are what was changed here."""
+        state = setup_state("apps done", "make:discord now", apps={
+            app: {"chosen": app == "discord", "configured": False} for app in ("discord", "gmail", "notion")})
+        posts = self.done(state, "apps", """
+pick("Notion");
+state.apps.gmail.chosen = true;
+await again(state);
+await press("고른 앱 설정하기");
+state.apps.notion.chosen = false;                       // and what was sent is no change any more
+await show(state, "apps");
+await press("고른 앱 설정하기");
+tell(posts.map(body => body.apps));""")
+        self.assertEqual([sorted(apps) for apps in posts], [["discord", "gmail", "notion"], ["discord", "gmail"]])
+
+    def test_a_folder_that_was_not_looked_at(self):
+        """is not said to be the owner's alone: what is wrong with the project's folder hides it."""
+        texts = self.done(setup_state("programs now", "folder done", folder={"problem": "place", "text": "밖에 있습니다."}),
+                          "folder", """
+const texts = [card()];
+await show(given.fine, "folder");
+tell([...texts, card()]);""", fine=setup_state("folder done"))
+        self.assertNotIn("내 계정만", texts[0])
+        self.assertRegex(texts[0], "(?s)밖에 있습니다.*고친 뒤에 확인합니다")
+        self.assertIn("내 계정만", texts[1])
 
     def test_another_folder(self):
         """that the viewer shows is never set up: the programs are all there is."""

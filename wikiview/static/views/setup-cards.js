@@ -105,12 +105,15 @@ const lacking = state => state.programs.filter(row => row.state !== "ok" && !LAT
 const PLACE = {place: "프로젝트 폴더를 옮겨야 합니다", git: "프로젝트 폴더를 Git으로 다시 받아야 합니다",
                owner: "프로젝트 폴더가 다른 Windows 계정의 것입니다"};
 
+/** Whether the data folder was not looked at yet, for something about the project's folder comes first. */
+const unseen = c => ["place", "git"].includes(c.state.folder.problem);
+
 // ---------- the owner's part of each app: `need` of its entry
 
 const desktop = (app, url, more) => ({
   title: `PC용 ${app} 앱에 로그인합니다`,
   text: [`llm-wiki는 ${app} 앱이 이 PC에 저장해 둔 내용을 읽기만 합니다. 그래서 이 PC에 앱이 있어야 합니다.`],
-  list: [[link(url, `${app} 받는 곳`), "에서 PC용 앱을 받아 설치합니다."], ...more, "여기로 돌아와 ‘다시 확인’을 누릅니다."],
+  list: [[link(url, `${app} 받는 곳`), "에서 Windows용 앱을 받아 설치합니다."], ...more, "여기로 돌아와 ‘다시 확인’을 누릅니다."],
   press: "다시 확인"});
 
 /** Whether the last sign-in ended with the server asking for the code of an authenticator app. */
@@ -140,8 +143,8 @@ const NEEDS = {
            "표시된 16자리 앱 비밀번호를 아래에 붙여 넣습니다."],
     after: ["앱 비밀번호는 이 PC의 데이터 폴더에 파일로 저장하고, Gmail에서 메일을 읽어 올 때만 씁니다.",
             h("details", null, h("summary", null, "앱 비밀번호 페이지에 ‘만들기’가 없을 때"),
-              h("p", null, "2단계 인증을 보안 키로만 쓰는 계정, 회사나 학교 계정, 고급 보호를 켠 계정은 앱 비밀번호를 만들 수 없습니다. "
-                + "이런 계정의 메일은 모을 수 없으니 이 앱을 건너뜁니다."))],
+              h("p", null, "2단계 인증을 보안 키로만 쓰는 계정, 회사나 학교 같은 조직의 계정, 고급 보호를 켠 계정에서는 이 항목이 보이지 않을 수 "
+                + "있습니다. 앱 비밀번호가 없으면 메일을 모을 수 없으니 이 앱을 건너뜁니다."))],
     fields: () => [
       {id: "address", label: "Gmail 주소", type: "email",
        wrong: value => /^[\w.%+'-]+@[a-z0-9.-]+$/i.test(value) ? "" : "Gmail 주소 전체를 적습니다. 예: name@gmail.com"},
@@ -176,11 +179,14 @@ const held = c => c.refused || ["password", "token", "key"].includes(c.info.repl
 
 // ---------- the cards of the apps
 
+/** config/apps.py GMAIL_EXCLUDED. */
+const LEFT_OUT = "스팸, 휴지통, 임시보관함의 메일과 Gmail이 프로모션, 소셜, 업데이트로 나눈 메일은 모으지 않습니다. 업데이트에는 영수증, "
+  + "청구서, 예약 확인 같은 메일이 들어 있습니다. 이런 메일도 모으려면 Claude Code에 ‘Gmail에서 업데이트 메일도 모으게 설정’을 부탁합니다.";
 const WHAT = {
   claudecode: "이 PC에서 Claude Code와 나눈 대화입니다. 보통 따로 할 일이 없습니다.",
   discord: "PC용 Discord 앱이 이 PC에 저장해 둔 메시지입니다. 앱에 로그인되어 있어야 합니다.",
   notion: "PC용 Notion 앱이 이 PC에 저장해 둔 문서입니다. 앱에 로그인되어 있어야 합니다.",
-  gmail: "내 Gmail의 메일입니다. 스팸, 휴지통, 광고 메일은 빼고 모읍니다. Google 앱 비밀번호를 만들어 넣어야 합니다.",
+  gmail: `내 Gmail의 메일입니다. Google 앱 비밀번호를 만들어 넣어야 합니다. ${LEFT_OUT}`,
   mattermost: "Mattermost 서버에서 내가 볼 수 있는 채널의 글입니다. 서버 주소와 로그인이 필요합니다.",
   kakaotalk: "PC용 카카오톡이 이 PC에 저장해 둔 대화입니다. 도중에 카카오톡이 다시 시작되고 최대 20분이 걸립니다.",
 };
@@ -427,6 +433,8 @@ export const TASKS = {
 export const OFFERED = ["wiki-ingest", "hub-sync"];
 const VAULTS = {"second-brain": "메시지, 메일, 문서를 정리하는 위키", "dev-brain": "Claude Code 작업을 정리하는 위키"};
 const STATES = {absent: "새로 만듦", stale: "새 판으로 바꿈", modified: "설치한 뒤에 고친 파일", foreign: "llm-wiki가 만들지 않은 파일"};
+/** What the owner ticked here, else what is so: another window may have chosen more meanwhile. */
+const ticked = (c, app) => c.kept.apps?.[app] ?? c.state.apps[app]?.chosen ?? false;
 /** Whether files that somebody changed keep all of them from being installed. */
 const stuck = c => c.wiki.skills.blocked.length > 0;
 
@@ -450,18 +458,18 @@ export const CARDS = {
     text: () => [`고른 앱을 하나씩 차례로 설정합니다. 모은 글은 ${FOLDER} 폴더에만 저장하고, 여기서는 아직 아무것도 가져오지 않습니다. `
       + "나중에 다시 고를 수 있습니다."],
     form(c) {
-      c.kept.apps ??= new Set(chosen(c.state));
       const list = Object.keys(WHAT);
       return {nodes: [h("div", {class: "ticks", role: "group", "aria-label": "모을 앱"}, list.map(app =>
-        tick({checked: c.kept.apps.has(app), onchange: event => {
-          c.kept.apps[event.target.checked ? "add" : "delete"](app);
+        tick({checked: ticked(c, app), onchange: event => {
+          (c.kept.apps ??= {})[app] = event.target.checked;
           c.changed();
         }}, nameOf(app), h("small", null, WHAT[app])))),
         list.some(app => c.state.apps[app]?.configured) && h("p", {class: "hint"},
           "이미 모으고 있는 앱의 선택을 지워도 모은 글과 예약은 그대로 남습니다. 이 화면에서만 빠집니다.")],
-              body: () => ({do: "choose", apps: list.filter(app => c.kept.apps.has(app))})};
+              body: () => ({do: "choose", apps: list.filter(app => ticked(c, app))})};
     },
-    always: true, press: () => "고른 앱 설정하기", ready: c => c.kept.apps?.size > 0},
+    after: c => { c.kept.apps = {}; },
+    always: true, press: () => "고른 앱 설정하기", ready: c => Object.keys(WHAT).some(app => ticked(c, app))},
 
   folder: {
     step: "데이터 폴더",
@@ -472,7 +480,7 @@ export const CARDS = {
       acl: "모은 글이 든 폴더를 이 PC의 다른 계정이 열 수 있거나, 폴더의 권한이 수집이 요구하는 것과 다릅니다. 폴더의 권한을 새로 정합니다. "
         + "파일의 내용은 바뀌지 않습니다.",
       search: "그대로 두면 Windows 검색이 모은 글의 내용을 따로 저장하고, 수집도 시작되지 않습니다. 이 설정은 직접 바꿔야 합니다.",
-    }[c.state.folder.problem] ?? c.state.folder.text],
+    }[c.state.folder.problem] ?? c.state.folder.text, unseen(c) && "데이터 폴더는 이것을 고친 뒤에 확인합니다."],
     warn: c => c.state.folder.problem !== "acl" ? []
       : ["Windows(SYSTEM), 이 PC의 관리자, 내 계정만 폴더를 열 수 있게 됩니다. 따로 허용해 둔 다른 계정과 프로그램은 모두 빠집니다.",
          "내 권한으로 바꿀 수 없을 때만 Windows 권한 창이 한 번 뜹니다. 그때는 ‘예’를 눌러야 바뀝니다."],
@@ -482,7 +490,7 @@ export const CARDS = {
       "‘확인’을 누르고 여기로 돌아와 ‘다시 확인’을 누릅니다.")]},
     more: c => c.state.folder.problem === "search" ? [opener(c, "search-options", "색인 옵션 열기")] : [],
     press: c => c.state.folder.problem === "acl" ? "나만 볼 수 있게 바꾸기" : "다시 확인",
-    body: c => c.state.folder.problem === "acl" ? {do: "protect"} : AGAIN, jobs: ["protect"],
+    body: c => c.state.folder.problem === "acl" ? {do: "protect"} : AGAIN, jobs: ["protect"], wants: unseen,
     done: () => ["Windows, 이 PC의 관리자, 내 계정만 데이터 폴더를 열 수 있고 Windows 검색은 읽지 않습니다. 폴더가 아직 없으면 첫 "
       + "앱을 설정할 때 만듭니다."]},
 
@@ -564,8 +572,8 @@ export const CARDS = {
     title: c => `${c.name}의 나머지도 모두 가져옵니다`,
     text: c => ["처음부터 지금까지의 글을 이 PC에 저장합니다. 양에 따라 몇 분에서 몇 시간이 걸립니다. 기다리는 동안 다음 앱을 설정하거나 "
       + "창을 닫아도 됩니다.", "다 가져오면 새 글도 계속 가져오도록 설정을 켭니다. 예약은 뒤에서 따로 등록합니다.",
-      c.app === "gmail" && "Gmail은 하루에 내려받을 수 있는 양을 약 2.5GB로 제한합니다. 도중에 막히면 다음 날 이 버튼을 다시 누릅니다. "
-        + "받은 메일은 그대로 남고 이어서 받습니다."],
+      ...c.app === "gmail" ? [LEFT_OUT, "Gmail은 하루에 내려받을 수 있는 양을 제한합니다. 회사용 계정은 하루 2.5GB입니다. 도중에 막히면 "
+        + "다음 날 이 버튼을 다시 누릅니다. 받은 메일은 그대로 남고 이어서 받습니다."] : []],
     press: () => "모두 가져오기", body: c => ({do: "all", app: c.app}), jobs: ["all"], done: c => [found(c)]},
 
   // ---------- of all apps
