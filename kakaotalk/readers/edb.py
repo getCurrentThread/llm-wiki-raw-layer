@@ -322,7 +322,8 @@ def _room(ctx, d, name, chat, key, page, src=None, title=None, names=None):
         c["status"] = "no_key"
         return c
     prev, salt = edb_salt(ctx.state, chat), salt_fp(page)
-    if src is not None and salt != prev and opens(key, page):
+    anew = src is not None and salt != prev
+    if anew and opens(key, page):
         c["sid"] = edb_sid(chat, salt)
     held = {"con": None, "tmp": None}
 
@@ -340,6 +341,8 @@ def _room(ctx, d, name, chat, key, page, src=None, title=None, names=None):
             if prev is not None and prev != salt:
                 raise Failed("rekeyed", "gate_header")
             raise Failed("unreadable", "gate_header")
+        if anew and c["sid"] != edb_sid(chat, salt):    # its first page was half written when the core took the sid
+            raise Failed("unstable", "unstable")
         if wal_facts["state"] == "bad_header":
             c["status"] = "partial"
         tmp = Path(ctx.work_dir) / (secrets.token_hex(8) + ".sqlite")
