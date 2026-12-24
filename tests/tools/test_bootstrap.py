@@ -18,7 +18,7 @@ from unittest import mock
 
 from config.apps import APPS
 from rawlayer import conf, registry, schedule
-from rawlayer.capture import paths, precheck
+from rawlayer.capture import fsio, paths, precheck
 from rawlayer.commands.setup import config_for, placeholders
 from rawlayer.registry import Option, boolean, identifiers, text
 from tools import bootstrap as B
@@ -392,6 +392,20 @@ class Pc(Home):
         self.assertEqual((gates["5.8"].get("pc"), gates["5.8"]["rc"], "pc" in gates["5.9"]), (this, 0, False))
         self.assertEqual(this is not None, os.name == "nt")
         self.assertEqual([B.of_this_pc(gates[gate]) for gate in ("5.8", "5.9")], [True, True])
+
+    @unittest.skipUnless(os.name == "nt", "Windows' ACLs")
+    def test_a_data_folder_that_this_account_may_not_read(self):
+        """Every app in it looks as if it had never been set up: that is what doctor says first."""
+        data = self.put("llm-wiki-data/raw/gmail/config.json").parents[2]
+        icacls = [str(conf.system_dir() / "icacls.exe"), str(data)]
+        self.addCleanup(subprocess.run, [*icacls, "/reset"], capture_output=True)
+        for locked in (False, True):
+            with self.subTest(locked=locked), mock.patch.object(B, "_run", return_value=(0, "", "")):
+                m, problems = B.machine()
+                self.assertIs(m["data_parent"]["locked"], locked)
+                self.assertEqual(["may not read" in text for _step, text in problems if "data parent" in text][:1],
+                                 [locked])
+            subprocess.run([*icacls, "/deny", f"*{fsio.token_user_sid()}:(OI)(CI)(RD)"], check=True, capture_output=True)
 
     def test_a_checkout_of_another_account(self):
         """git answers nothing about it but where it is told to trust the folder, as capture tells it."""

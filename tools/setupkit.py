@@ -12,9 +12,9 @@ administrator, the wiki layer's tasks and a new vault, as commands. Paths are pr
           "differs" | "disabled" | null (Windows did not say), "differs": [the fields in which the task is not this
           app's, by schedule.py's names], "install": rc | null, "status", "run", "lines": [...]}}}; remove adds
           "remove": rc
-  protect   the ACL `manage.py setup` gives a new data folder, on one whose ACL capture refuses; it asks for the
-          administrator's rights only when this account may not. Prints {"elevated": null | as above, "acl": "ok" |
-          what is still wrong}; refused when the ACL is fine
+  protect   the ACL `manage.py setup` gives a new data folder, on one whose ACL capture refuses or that this account may
+          not read; it asks for the administrator's rights only when this account may not change it. Prints {"elevated":
+          null | as above, "acl": "ok" | what is still wrong}; refused when the ACL is fine
   tasks [install <name>... [--dry-run] [--replace]]   the wiki layer's tasks: tools/wikitasks.py
   vault <second-brain | dev-brain>   a new, empty vault in the data folder (llm.md 13.2); refused when its folder is
           there, whatever it holds. The text is tools/vault_templates/
@@ -162,18 +162,24 @@ def _protect(folder):
         # setup.protect leaves an entry that somebody added
         subprocess.run([str(conf.system_dir() / "icacls.exe"), str(folder), "/reset"], capture_output=True, timeout=60)
         setup.protect(folder)
-    return setup.acl_problem(folder)
+    return _unprotected(folder)
+
+
+def _unprotected(folder):
+    """What is wrong with the folder's ACL, or None. That of another Windows can have all that capture asks for but this
+    account's entry."""
+    from rawlayer.commands.setup import acl_problem  # noqa: PLC0415
+    return "this account may not read the folder" if B.locked(folder) else acl_problem(folder)
 
 
 def protect(_a):
-    from rawlayer.commands.setup import acl_problem  # noqa: PLC0415
     folder, how = _data_folder(), None
-    if acl_problem(folder) is None:
+    if _unprotected(folder) is None:
         raise B.Refused("the data folder's ACL is as setup makes it")
     left = _protect(folder)
     if left:
         how, _sent = _asked("protect")
-        left = acl_problem(folder)          # as this account sees it, like doctor
+        left = _unprotected(folder)         # as this account sees it, like doctor
     print(json.dumps({"elevated": how, "acl": left or "ok"}))
     return 3 if left else 0
 

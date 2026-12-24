@@ -329,6 +329,16 @@ def pwsh_state(path=None):
             "ok": v is not None and v[:2] >= (7, 3)}
 
 
+def locked(folder):
+    """Whether the folder is there and this account may not list it, as the data folder after a new Windows or from
+    another PC. Then what is in it looks as if it were not there."""
+    try:
+        os.scandir(folder).close()
+    except OSError as e:
+        return isinstance(e, PermissionError)
+    return False
+
+
 def machine():
     """The machine facts llm.md Phase 0 gates on, and the problems among them: [(step, text)]."""
     from rawlayer import conf, schedule  # noqa: PLC0415
@@ -386,6 +396,7 @@ def machine():
     d = {"exists": dp.is_dir()}
     if d["exists"]:
         from rawlayer.commands.setup import acl_problem, search_problem  # noqa: PLC0415
+        d["locked"] = locked(dp)
         try:
             d["acl"] = acl_problem(dp) or "ok"
         except Exception as e:  # noqa: BLE001
@@ -394,8 +405,11 @@ def machine():
             d["search"] = search_problem(dp) or "ok"
         except Exception as e:  # noqa: BLE001
             d["search"] = f"not checked (error {type(e).__name__})"
-        d["in_work_tree"] = precheck.in_work_tree(dp)
-        if d["acl"] != "ok":
+        d["in_work_tree"] = None if d["locked"] else precheck.in_work_tree(dp)
+        if d["locked"]:
+            problems.append(("9", "data parent: this account may not read it, so no app in it is seen: "
+                                  "tools/bootstrap.py protect, if the owner agrees"))
+        elif d["acl"] != "ok":
             problems.append(("9", f"data parent ACL: {d['acl']}: tools/bootstrap.py protect, if the owner agrees"))
         if d["search"] != "ok":
             problems.append(("0.5", f"data parent: {d['search']}"))
@@ -764,7 +778,8 @@ def _print_doctor(r):
          f"{'git work tree' if co['work_tree'] else 'of ANOTHER ACCOUNT' if co['foreign'] else 'NOT a git work tree'}")
     _out(f"  manage.py check: rc={m['check']['rc']}  " + " | ".join(m["check"]["lines"]))
     if dp["exists"]:
-        _out(f"  data parent: there; ACL {dp['acl']}; Windows Search {dp['search']}"
+        _out(f"  data parent: there{', but this account may NOT READ it' if dp['locked'] else ''}; ACL {dp['acl']}; "
+             f"Windows Search {dp['search']}"
              f"{'; INSIDE a git work tree' if dp['in_work_tree'] else ''}")
     else:
         _out("  data parent: not created yet (manage.py setup <app> creates it)")

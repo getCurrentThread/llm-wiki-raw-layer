@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 from rawlayer import collect, conf, schedule
-from rawlayer.capture import paths, precheck
+from rawlayer.capture import fsio, paths, precheck
 from rawlayer.commands import setup
 from rawlayer.registry import default_config
 from tests.tools.test_bootstrap import run
@@ -258,6 +258,23 @@ class Protect(Folder):
         self.assertEqual(entries[str(self.data)], entries[str(new)])
         self.assertEqual(entries[str(self.file)], entries[str(new)])          # the files below have it from the folder
         self.assertEqual(self.file.read_text(encoding="utf-8"), "{}")
+
+    def test_a_folder_that_this_account_may_not_read(self):
+        """Its ACL can be as a new one's in all that capture asks for, and it is still of another account."""
+        setup.protect(self.data)
+        self.addCleanup(self.icacls, "/reset")
+        self.icacls("/deny", f"*{fsio.token_user_sid()}:(OI)(CI)(RD)")
+        self.assertEqual((setup.acl_problem(self.data), B.locked(self.data)), (None, True))
+        self.assertEqual(self.go(), (0, {"elevated": None, "acl": "ok"}))
+        self.assertEqual((B.locked(self.data), self.file.read_text(encoding="utf-8")), (False, "{}"))
+        self.assertFalse(B.locked(self.data / "none"))
+        self.icacls("/deny", f"*{fsio.token_user_sid()}:(OI)(CI)(RD)")
+        with mock.patch.object(setup, "protect"), mock.patch.object(subprocess, "run"), \
+                mock.patch.object(precheck, "acl_defect", return_value=(None, {"protected": True})), \
+                mock.patch.object(elevate, "ask", return_value=("declined", None)):
+            rc, said = self.go()
+        self.assertEqual((rc, said["elevated"]), (3, "declined"))
+        self.assertIn("may not read", said["acl"])
 
     def test_without_the_right_to_an_administrator_does_it(self):
         protect = setup.protect
