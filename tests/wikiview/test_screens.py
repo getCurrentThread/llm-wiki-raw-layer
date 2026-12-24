@@ -922,6 +922,52 @@ tell([...texts, card()]);""", fine=setup_state("folder done"))
         self.assertRegex(texts[0], "(?s)밖에 있습니다.*고친 뒤에 확인합니다")
         self.assertIn("내 계정만", texts[1])
 
+    def locked(self, *cards, problem="locked"):
+        """What is told of a PC whose Windows was installed anew: the data is there, and this account has no right to
+        it yet, so nothing is known of the apps."""
+        return setup_state(*cards or ("programs done", "folder now"), folder={"problem": problem, "text": "x"})
+
+    def test_the_overview_of_data_that_cannot_be_read_yet(self):
+        """does not tell of a PC without apps and without a wiki: the owner would take the data for lost."""
+        misplaced = self.locked("programs now", "folder", problem="place")      # it is told of first
+        for state, step, title in ((self.locked(), "데이터 폴더", "모아 둔 자료를 이 계정에서 열 수 있게 합니다"),
+                                   (misplaced, "필요한 프로그램", "프로젝트 폴더를 옮겨야 합니다")):
+            said, ways, at = self.done(state, "overview", """
+const said = root.innerText, ways = [...root.querySelectorAll("button")].map(b => b.textContent);
+await press("이어서 설정");
+tell([said, ways, root.querySelector("h2").innerText]);""")
+            self.assertRegex(said, f"(?s)자료는 그대로 있습니다.*Windows 계정.*권한이 없습니다.*‘{step}’ 단계.*Git 2")
+            self.assertNotRegex(said, "만들지 않았습니다|모두 끝났습니다|\n앱\n|위키\n")
+            self.assertEqual((ways, at), (["이어서 설정", "프로그램 확인"], title))
+
+    def test_the_folder_of_the_windows_before(self):
+        """asks for the right as a folder does that others can open, and says that nothing is deleted."""
+        said, posts = self.done(self.locked(), "folder", """
+const said = card();
+await press("나만 볼 수 있게 바꾸기");
+tell([said, posts]);""")
+        for words in ("전에 쓰던 Windows 계정", "다시 설치", "지우지 않습니다", "내 계정만", "모두 빠집니다",
+                      "Windows 권한 창이 한 번 뜹니다. ‘예’를 눌러야"):
+            self.assertIn(words, said)
+        self.assertNotIn("없을 때만", said)                # it always comes here
+        self.assertEqual(posts, [{"do": "protect"}])
+
+    def test_a_press_that_the_folder_does_not_let_through(self):
+        """leads to the card that asks for the right."""
+        before = setup_state("programs done", "folder done", "apps now", apps={"discord": {"chosen": False}})
+        title, said, on, off = self.done(before, "apps", """
+answer = () => {
+  state = given.after;
+  return {error: "locked", message: "locked"};
+};
+pick("Discord");
+await press("고른 앱 설정하기");
+tell([root.querySelector("h2").innerText, card(), document.activeElement.tagName,
+      find("나만 볼 수 있게 바꾸기")?.disabled]);""", after=self.locked())
+        self.assertEqual((title, on, off), ("모아 둔 자료를 이 계정에서 열 수 있게 합니다", "H2", False))
+        self.assertIn("방금 누른 것은 하지 않았습니다", said)
+        self.assertNotIn("locked", said)
+
     def test_another_folder(self):
         """that the viewer shows is never set up: the programs are all there is."""
         said, fields = self.done({"elsewhere": True, "programs": PROGRAMS}, "", """

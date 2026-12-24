@@ -8,7 +8,7 @@ import {reopen as openAgain} from "../api.js";
 import {h, icon} from "../dom.js";
 import {appName as nameOf} from "./messages.js";
 import {count, length} from "./runs.js";
-import {AGAIN, CARDS, DONE, engineOf, OFFERED, open, OWN, programs, quiet, ripe, stepOf, TASK, TASKS, unit,
+import {AGAIN, CARDS, DONE, engineOf, locked, OFFERED, open, OWN, programs, quiet, ripe, stepOf, TASK, TASKS, unit,
         unregistered, unusable, vaultOf} from "./setup-cards.js";
 
 const FRESH = 3000;                                     // ms for which an answer is not asked for again
@@ -158,6 +158,13 @@ function mount(root, ctx) {
     }
     await look();
     if (gone) return;
+    if (refused?.body?.error === "locked" && locked(state)) {
+      at = {card: "folder", app: null};                 // what was pressed waits for this card
+      c = {note: "방금 누른 것은 하지 않았습니다. 데이터 폴더를 열 권한이 먼저 있어야 합니다."};
+      ctx.rename(address(at));
+      draw();
+      return parts.title.focus();
+    }
     if (c !== mine) return refused && ctx.toast(refused.message);
     if (refused) {
       const {error} = refused.body ?? {}, choice = error === "replace" && card.picked?.(c);
@@ -399,11 +406,14 @@ function mount(root, ctx) {
     const button = (words, ref, kind = "btn") =>
       cards.some(row => same(row, ref)) && h("button", {class: kind, onclick: () => to(ref)}, words);
     const cardOf = job => ({card: Object.keys(CARDS).find(name => CARDS[name].jobs?.includes(job.what)), app: job.app});
-    const title = h("h2", {tabindex: "-1"}, first ? "아직 끝나지 않은 단계가 있습니다"
+    const shut = locked(state);
+    const title = h("h2", {tabindex: "-1"}, shut ? "모아 둔 자료는 그대로 있습니다" : first ? "아직 끝나지 않은 단계가 있습니다"
       : going.length ? "실행 중인 작업이 있습니다" : "설정이 모두 끝났습니다");
     const pc = going.find(job => !job.app), late = cards.filter(row => row.state === "skipped" && !row.app);
     box.replaceChildren(...[
       h("article", {class: "card"}, title, problem && h("p", {class: "bad", role: "alert"}, problem),
+        shut && h("p", null, "이 Windows 계정에 아직 데이터 폴더를 열 권한이 없습니다. 그래서 모아 둔 글과 위키가 여기에 보이지 않습니다. 권한을 받으면 "
+          + "다시 보입니다."),
         pc && h("p", null, `‘${stepOf(cardOf(pc))}’ 단계를 실행하고 있습니다.`),
         first ? h("p", null, `다음은 ${first.app ? `${nameOf(first.app)}의 ` : ""}‘${stepOf(first)}’ 단계입니다.`)
           : !going.length && h("p", null, "앱을 더하거나 고른 것을 바꿀 때 이 화면을 다시 엽니다."),
@@ -414,17 +424,17 @@ function mount(root, ctx) {
         h("div", {class: "buttons"}, first && button("이어서 설정", first, "btn btn-primary"),
           pc && button("진행 보기", cardOf(pc)),
           silent.length > 0 && !same(first, tasks) && button(stepOf(tasks), tasks, first ? "btn" : "btn btn-primary"))),
-      h("section", null, h("h2", null, "앱"),
+      !shut && h("section", null, h("h2", null, "앱"),
         Object.keys(apps).filter(app => apps[app].chosen || apps[app].configured).map(app => appRow(app)),
         h("div", {class: "buttons"}, button("앱 추가", {card: "apps"}))),
-      wiki && h("section", null, h("h2", null, "위키"), wiki.vaults.length
+      !shut && wiki && h("section", null, h("h2", null, "위키"), wiki.vaults.length
         ? wiki.vaults.map(vault => row(vault, wiki.problem || `엔진: ${engineOf(wiki, vault)?.label ?? "아직 고르지 않음"}${
               unusable(state, vault) ? ". 마지막으로 확인했을 때 쓸 수 없었습니다. ‘엔진 바꾸기’에서 다시 확인합니다." : ""}`,
             h("button", {class: "btn small", onclick: () => ctx.go("wiki", "", vault)}, "위키 열기"),
             button("엔진 바꾸기", {card: "engine"}, "btn small")))
         : [h("p", null, "아직 만들지 않았습니다. 검색만 쓸 때는 없어도 됩니다."),
            h("div", {class: "buttons"}, button("위키 만들기", {card: "wiki"}))]),
-      wiki?.vaults.length > 0 && h("section", null, h("h2", null, "위키의 예약"),
+      !shut && wiki?.vaults.length > 0 && h("section", null, h("h2", null, "위키의 예약"),
         Object.entries(TASKS).map(([task, [name, when, what]]) => {
           const there = wiki.tasks[task];
           const enter = !there && OFFERED.includes(task) && button("등록", {card: "tasks"}, "btn small");

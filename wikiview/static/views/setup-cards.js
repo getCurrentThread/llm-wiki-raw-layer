@@ -105,6 +105,11 @@ const lacking = state => state.programs.filter(row => row.state !== "ok" && !LAT
 const PLACE = {place: "프로젝트 폴더를 옮겨야 합니다", git: "프로젝트 폴더를 Git으로 다시 받아야 합니다",
                owner: "프로젝트 폴더가 다른 Windows 계정의 것입니다"};
 
+/** Whether the data is there and this Windows account has no right to it yet: the server tells of no app then, and has
+ *  no card for one. folder.problem says so too, unless the project's folder has to be moved first. */
+export const locked = state => !Object.keys(state.apps).length;
+/** Whether the rights of the data folder have to be set anew. */
+const rights = c => ["acl", "locked"].includes(c.state.folder.problem);
 /** Whether the data folder was not looked at yet, for something about the project's folder comes first. */
 const unseen = c => ["place", "git"].includes(c.state.folder.problem);
 
@@ -474,23 +479,26 @@ export const CARDS = {
   folder: {
     step: "데이터 폴더",
     mine: true,
-    title: c => ({acl: "데이터 폴더를 나만 볼 수 있게 합니다", search: "Windows 검색에서 데이터 폴더를 뺍니다"}
-      )[c.state.folder.problem] ?? "데이터 폴더를 확인합니다",
+    title: c => ({acl: "데이터 폴더를 나만 볼 수 있게 합니다", locked: "모아 둔 자료를 이 계정에서 열 수 있게 합니다",
+                  search: "Windows 검색에서 데이터 폴더를 뺍니다"})[c.state.folder.problem] ?? "데이터 폴더를 확인합니다",
     text: c => [{
+      locked: "데이터 폴더는 전에 쓰던 Windows 계정이 만든 것이라 지금 계정에는 아직 열 권한이 없습니다. Windows를 다시 설치했거나 폴더를 다른 "
+        + "PC에서 복사해 오면 이렇게 됩니다. 폴더의 권한을 지금 계정에 맞게 새로 정합니다. 폴더 안의 파일은 지우지 않습니다.",
       acl: "모은 글이 든 폴더를 이 PC의 다른 계정이 열 수 있거나, 폴더의 권한이 수집이 요구하는 것과 다릅니다. 폴더의 권한을 새로 정합니다. "
         + "파일의 내용은 바뀌지 않습니다.",
       search: "그대로 두면 Windows 검색이 모은 글의 내용을 따로 저장하고, 수집도 시작되지 않습니다. 이 설정은 직접 바꿔야 합니다.",
     }[c.state.folder.problem] ?? c.state.folder.text, unseen(c) && "데이터 폴더는 이것을 고친 뒤에 확인합니다."],
-    warn: c => c.state.folder.problem !== "acl" ? []
+    warn: c => !rights(c) ? []
       : ["Windows(SYSTEM), 이 PC의 관리자, 내 계정만 폴더를 열 수 있게 됩니다. 따로 허용해 둔 다른 계정과 프로그램은 모두 빠집니다.",
-         "내 권한으로 바꿀 수 없을 때만 Windows 권한 창이 한 번 뜹니다. 그때는 ‘예’를 눌러야 바뀝니다."],
+         locked(c.state) ? UAC
+           : "내 권한으로 바꿀 수 없을 때만 Windows 권한 창이 한 번 뜹니다. 그때는 ‘예’를 눌러야 바뀝니다."],
     form: c => c.state.folder.problem !== "search" ? null : {nodes: [steps(
       "‘색인 옵션 열기’를 누르고, 열린 창에서 ‘수정’을 누릅니다.",
       ["위쪽 목록에서 C 드라이브, 사용자, 내 이름 순서로 펼쳐 ", h("strong", null, "llm-wiki-data"), "의 체크를 지웁니다."],
       "‘확인’을 누르고 여기로 돌아와 ‘다시 확인’을 누릅니다.")]},
     more: c => c.state.folder.problem === "search" ? [opener(c, "search-options", "색인 옵션 열기")] : [],
-    press: c => c.state.folder.problem === "acl" ? "나만 볼 수 있게 바꾸기" : "다시 확인",
-    body: c => c.state.folder.problem === "acl" ? {do: "protect"} : AGAIN, jobs: ["protect"], wants: unseen,
+    press: c => rights(c) ? "나만 볼 수 있게 바꾸기" : "다시 확인", body: c => rights(c) ? {do: "protect"} : AGAIN,
+    jobs: ["protect"], wants: unseen,
     done: () => ["Windows, 이 PC의 관리자, 내 계정만 데이터 폴더를 열 수 있고 Windows 검색은 읽지 않습니다. 폴더가 아직 없으면 첫 "
       + "앱을 설정할 때 만듭니다."]},
 
