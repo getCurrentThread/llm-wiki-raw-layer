@@ -11,8 +11,12 @@ so what only the old file held stays recorded under the old one, as for a room w
 counted by the shrink guard. A message that both files hold as it is stays under the old container too, and is not
 marked absent when it goes from the new file later.
 
+A database's key is the keystore's. Where that has none that opens the file, it is the DEK that the root installed by
+setup unwraps from the client's own store, in memory only: a room made after the last setup --provision is read too.
+
 Room titles come from the client's chat-list database (chatListInfo.edb), read best-effort and only its
 title-bearing columns, so a room record changes only when its title does."""
+import functools
 import hashlib
 import json
 import re
@@ -28,7 +32,7 @@ from rawlayer.capture import canon, fsio
 from rawlayer.core.capture import Failed
 
 from . import dumper
-from .. import roomlist
+from .. import keychain, keystore, provision, roomlist
 from ..state import base_for, edb_salt
 
 PAGE = 4096
@@ -39,7 +43,6 @@ FRAME = 24 + PAGE
 SQLITE_MAGIC = b"SQLite format 3\x00"
 WAL_MAGICS = (0x377F0682, 0x377F0683)
 _FILE = re.compile(r"^chatLogs_([0-9]+)\.edb$")
-_KEY_REL = re.compile(r"^chat_data\\chatLogs_([0-9]+)\.edb$")
 LIST_FILE = "chatListInfo.edb"
 LIST_REL = "chat_data\\" + LIST_FILE
 ATTEMPTS = 3
@@ -55,14 +58,9 @@ def read_keystore(path):
     return d
 
 
-def room_keys(d):
-    # extra_key's checks per room: one bad entry makes its own room no_key, not the origin error
-    return {m.group(1): k for rel in d if (m := _KEY_REL.fullmatch(rel)) and (k := extra_key(d, rel)) is not None}
-
-
-def extra_key(d, rel):
-    """Any non-room database's key from the parsed keystore (its DEK is wrapped in the same store; the
-    chat-list database's, LIST_REL, rides along in setup's derivation), or None. Keys never leave this process."""
+def kept_key(d, rel):
+    """A database's key from the parsed keystore, or None: a bad entry makes its own room no_key, not the origin error.
+    Keys never leave this process."""
     e = d.get(rel)
     if not isinstance(e, dict) or e.get("header_ok") is not True:
         return None
@@ -71,6 +69,41 @@ def extra_key(d, rel):
     except (ValueError, TypeError):
         return None
     return k if len(k) == 32 else None
+
+
+def unwrapper(data_root, user_dir):
+    """relpath -> the DEK that the installed root unwraps from the client's store, or None. Root and store are read when
+    the first one is asked for."""
+    @functools.cache
+    def installed():
+        root, file = keychain.read_root_hex(provision.root_path(data_root)), provision.store_file(user_dir)
+        if root is not None and file is not None:
+            try:
+                return root, keystore.load_store(file)
+            except Exception:  # noqa: BLE001 -- torn or of another shape: the parser has no one error for that
+                pass
+        return None, {"map": {}}
+
+    def dek(rel):
+        root, store = installed()
+        if rel not in store["map"]:
+            return None
+        try:
+            key = keychain.derive_dek(root, store, rel)
+        except ValueError:
+            return None
+        return key if len(key) == keychain.DEK_BYTES else None
+    return dek
+
+
+def file_key(kept, unwrap, rel, page):
+    """The key of the database that begins with this page: the keystore's, or the store's when only that opens it."""
+    key = kept_key(kept, rel)
+    if page and (key is None or not opens(key, page)):
+        other = unwrap(rel)
+        if other is not None and opens(other, page):
+            return other
+    return key
 
 
 def _read_db(main_path, wal_path, key, work_dir, read):
@@ -247,24 +280,18 @@ def stable_read(main_p, wal_p):
 
 def edb_containers(ctx):
     d = Path(ctx.inputs.edb_dir)
-    ks = read_keystore(ctx.inputs.keystore)
-    keys = room_keys(ks)
-    lkey, ukey = extra_key(ks, LIST_REL), extra_key(ks, USERS_FILE)
-    del ks                          # the parsed file is not held while the databases are read
-    titles, names = {}, {}
+    key_of = functools.partial(file_key, read_keystore(ctx.inputs.keystore), unwrapper(ctx.cfg.data_root, d.parent))
+
+    def read(path, rel, what):
+        key = key_of(rel, first_page(path))
+        return _read_db(path, fsio.suffixed(path, "-wal"), key, ctx.work_dir, what) if key is not None else {}
     # best-effort: the chat list only titles the rooms and the user database (nickName; the owner's own alias only
     # where the account has none) only names senders, so a missing key or an unreadable file is never an error
-    if lkey is not None and (d / LIST_FILE).exists():
-        titles = _read_db(d / LIST_FILE, d / (LIST_FILE + "-wal"), lkey, ctx.work_dir, roomlist.chat_titles)
-        if titles:
-            ctx.notes["titled"] = len(titles)
-    if ukey is not None and (d.parent / USERS_FILE).exists():
-        names = _read_db(d.parent / USERS_FILE, d.parent / (USERS_FILE + "-wal"), ukey, ctx.work_dir,
-                         roomlist.user_names)
-        if names:
-            ctx.notes["named"] = len(names)
     notes = ctx.notes
-    names = names or None
+    if titles := read(d / LIST_FILE, LIST_REL, roomlist.chat_titles):
+        notes["titled"] = len(titles)
+    if names := read(d.parent / USERS_FILE, USERS_FILE, roomlist.user_names):
+        notes["named"] = len(names)
     out = []
     rooms = dict(ctx.state.execute("SELECT key, src FROM heads WHERE origin='edb' AND kind='room' AND op='put'"))
     present = set()
@@ -277,23 +304,24 @@ def edb_containers(ctx):
             continue
         chat = m.group(1)
         present.add(f"kakao:{chat}")
-        out.append(_room(ctx, d, name, chat, keys.get(chat), rooms.get(f"kakao:{chat}"), titles.get(chat), names))
+        page = first_page(d / name)
+        out.append(_room(ctx, d, name, chat, key_of("chat_data\\" + name, page), page, rooms.get(f"kakao:{chat}"),
+                         titles.get(chat), names))
     gone = len(rooms.keys() - present)
     if gone:
         notes["room_gone"] += gone
     return out
 
 
-def _room(ctx, d, name, chat, key, src=None, title=None, names=None):
-    """The container of a room's file; `src`: the one that its record in state names."""
+def _room(ctx, d, name, chat, key, page, src=None, title=None, names=None):
+    """The container of a room's file, which begins with `page`; `src`: the one that its record in state names."""
     main_p = d / name
     wal_p = d / (name + "-wal")
     c = {"sid": src or edb_sid(chat), "status": "clean", "asof": None, "facts": {}}
     if key is None:
         c["status"] = "no_key"
         return c
-    page, prev = first_page(main_p), edb_salt(ctx.state, chat)
-    salt = salt_fp(page)
+    prev, salt = edb_salt(ctx.state, chat), salt_fp(page)
     if src is not None and salt != prev and opens(key, page):
         c["sid"] = edb_sid(chat, salt)
     held = {"con": None, "tmp": None}

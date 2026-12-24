@@ -104,10 +104,13 @@ def scan_memory_root(store, pid=None, note=None):
     return root_in(sorted(cands), store)
 
 
-def install_root(keys_dir: Path, root: bytes) -> Path:
-    """root_v2.hex under the protected data root, written atomically; the hex never travels elsewhere."""
-    keys_dir.mkdir(parents=True, exist_ok=True)
-    path = keys_dir / "root_v2.hex"
+def root_path(data_root) -> Path:
+    return Path(data_root, "keys", "root_v2.hex")
+
+
+def install_root(path: Path, root: bytes) -> Path:
+    """The root's file under the protected data root, written atomically; the hex never travels elsewhere."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name("root_v2.hex.part")
     tmp.write_text(root.hex(), encoding="ascii")
     tmp.replace(path)
@@ -278,8 +281,7 @@ def provision(cfg, note, restart_client=False, scan=False, root_file=None) -> li
         os.makedirs(bak, exist_ok=True)
 
     store = kv.load_store(sp)
-    keys_dir = Path(cfg["data_root"], "keys")
-    root_path = keys_dir / "root_v2.hex"
+    installed = root_path(cfg["data_root"])
     root, st, deks = None, None, None               # deks: unwrap_store(root, store), unwrapped once per root
 
     if root_file is not None:                       # --root: the operator's file, verified before installing
@@ -289,14 +291,14 @@ def provision(cfg, note, restart_client=False, scan=False, root_file=None) -> li
         deks = keychain.unwrap_store(cand, store)
         st = keychain.root_status(cand, store, deks)
         if st["alive"] or st["partial"]:
-            install_root(keys_dir, cand)
+            install_root(installed, cand)
             root = cand
             kind = "alive" if st["alive"] else "partial"
             note(f"root installed from {root_file} ({st['unwrapped']}/{st['entries']} entries unwrapped, {kind})")
         else:
             return [f"the root file {root_file} unwraps nothing (a rotated root is suspected)"]
     else:
-        root = keychain.read_root_hex(str(root_path)) if root_path.exists() else None
+        root = keychain.read_root_hex(str(installed)) if installed.exists() else None
         deks = keychain.unwrap_store(root, store) if root is not None else None
         st = keychain.root_status(root, store, deks) if root is not None else None
         if st is not None:
@@ -316,7 +318,7 @@ def provision(cfg, note, restart_client=False, scan=False, root_file=None) -> li
                 if found is not None:
                     deks = keychain.unwrap_store(found, store)
                     fst = keychain.root_status(found, store, deks)
-                    install_root(keys_dir, found)
+                    install_root(installed, found)
                     root, st = found, fst
                     note(f"root recovered from the client's memory "
                          f"({fst['unwrapped']}/{fst['entries']} entries unwrapped)")

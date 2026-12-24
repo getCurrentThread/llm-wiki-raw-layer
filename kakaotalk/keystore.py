@@ -12,6 +12,8 @@ from __future__ import annotations
 import os
 import re
 
+from rawlayer.capture import fsio
+
 CHATLOG_RE = re.compile(r"chatLogs_(\d+)\.edb", re.IGNORECASE)
 
 
@@ -142,8 +144,7 @@ def user_dirs(users=None) -> list[str]:
 def load_store(path: str) -> dict:
     """appstate.dat / keystore.bin 하나를 파싱. {'version','salt','map'} 반환.
     map = {relpath(str): wrapped_dek(bytes)}."""
-    with open(path, "rb") as f:
-        obj = _cbor_decode(f.read())
+    obj = _cbor_decode(fsio.read_shared(path))
     if not isinstance(obj, dict):
         raise _CborError("keystore root is not a CBOR map")
     version = _to_bytes(obj["info_prefix"]).decode("latin1")

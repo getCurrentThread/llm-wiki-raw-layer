@@ -19,6 +19,8 @@ searches is in the code: `kakaotalk/origins.py` (two origins, `backup_decrypted`
 ## Setup and key recovery
 
 - Setup resolves the config defaults and the root key itself (docstring of `kakaotalk/provision.py`).
+- A capture reads rooms that the client made after the last `setup --provision` too: it unwraps their keys itself with
+  the installed root (docstring of `kakaotalk/readers/edb.py`).
 - Rooms that read as `no_key` mean a rotated root (logout, re-login, device added): rerun
   `manage.py setup kakaotalk --provision --scan` (the running client's memory) or `--root <hex file>` (verified
   before it is installed).

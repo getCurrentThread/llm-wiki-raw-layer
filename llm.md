@@ -568,7 +568,8 @@ Steps:
    up to 1200 s. Preconditions: the owner is at the machine and has saved or closed anything open in KakaoTalk, since
    the restart closes the client. Run it with a command timeout of at least 1200 s, or in the background and poll its
    output every 60 s until it exits. Do not kill it part-way. Report the summary lines: a live root found, or `the client's memory holds no root` (then capture reads the
-   `.edb` rooms as `no_key` until a root is derived).
+   `.edb` rooms as `no_key` until a root is derived). With a live root installed each capture also reads the rooms
+   that the client made since, without a new search.
 3. **Check.** `python -s -B manage.py check kakaotalk`: report its pass/fail lines.
 4. **Index.** `python -s -B manage.py capture kakaotalk` builds the index. Like every capture, run it only when the
    owner asks (AGENTS.md).

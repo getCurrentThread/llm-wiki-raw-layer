@@ -8,8 +8,9 @@ the backup's own client databases through the manifest and the sibling TalkUserD
 edb: the PC client's encrypted room DBs, chat_data/chatLogs_<chatId>.edb (SPEC 10.3, 10.4), one container each: a room
 that does not read completely is routine (no key yet, rekeyed, mid-write), so missing keys go through pending -> absent
 behind the shrink guard. A room whose file the client made anew is a new container, and what only the old file held
-stays as it was recorded. The client's own chat-list and user databases beside the rooms title the rooms and name the
-senders (readers/edb.py; pycryptodome is imported only when edb is read).
+stays as it was recorded. The keys come from the keystore, and what it lacks from the client's own store by the
+installed root. The client's own chat-list and user databases beside the rooms title the rooms and name the senders
+(readers/edb.py; pycryptodome is imported only when edb is read).
 Every origin keys messages the same way (kakao:<chatId>:msg:<logId>), so a message seen by several of them can be
 matched across origins. Both fold schema_base into state.sqlite, edb also edb_salt (kakaotalk/state.py).
 kk_image_text: the text of the messages' photos, kakao:<chatId>:imgtext:<logId>:<n>, from the store
