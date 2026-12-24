@@ -362,8 +362,10 @@ class Names(unittest.TestCase):
 
     def test_cut_leaves_letters_whole(self):
         """A pictograph has two code units; two of one block part between them."""
-        short = self.run_node("cut(data, 24)", ["a" * 30 + "\U0001f4d5", "a" * 30 + "\U0001f4d6", "b" * 22 + "\U0001f4d5" * 9])
-        self.assertEqual([name[-2:] for name in short], ["…\U0001f4d5", "…\U0001f4d6", "b…"])
+        short = self.run_node("cut(data, 24)", ["a" * 30 + "\U0001f4d5", "a" * 30 + "\U0001f4d6", "b" * 22 + "\U0001f4d5" * 9,
+                                                "c" * 22 + "\U0001f4d5 one", "c" * 22 + "\U0001f916 two"])
+        self.assertEqual([name[name.index("…") - 1:] for name in short],
+                         ["a…\U0001f4d5", "a…\U0001f4d6", "b…", "c…\U0001f4d5 one", "c…\U0001f916 two"])
 
     def test_cut_names_differ(self):
         """Rooms by month and sessions by date, the date at the end or in the middle: no two names are the same."""

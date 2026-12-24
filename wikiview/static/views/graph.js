@@ -48,7 +48,8 @@ export function matches(nodes, text) {
 /** The texts in at most n letters each, cut at the end. Those that would read alike keep less of their beginning, then
     what follows from the word in which they part. */
 export function cut(texts, n) {
-  const short = texts.map((text) => text.length > n ? text.slice(0, n - 1).trimEnd() + "…" : text), alike = new Map()
+  const start = (text, n) => text.slice(0, n).replace(/\p{Cs}$/u, "").trimEnd() + "…"     // not half a letter
+  const short = texts.map((text) => text.length > n ? start(text, n - 1) : text), alike = new Map()
   short.forEach((text, i) => { if (text !== texts[i]) alike.set(text, [...alike.get(text) ?? [], i]) })
   for (const group of alike.values()) {
     if (group.length < 2 || n < 6) continue
@@ -60,9 +61,9 @@ export function cut(texts, n) {
     const from = [head.lastIndexOf(" ") + 1, head.search(/[\p{L}\p{N}]*$/u), same].find((at) => same - at <= room - 2)
     const ends = cut(group.map((i) => texts[i].slice(from)),
       Math.min(room, Math.max(...group.map((i) => texts[i].length - from))))
-    group.forEach((i, at) => { short[i] = texts[i].slice(0, n - 1 - ends[at].length).trimEnd() + "…" + ends[at] })
+    group.forEach((i, at) => { short[i] = start(texts[i], n - 1 - ends[at].length) + ends[at] })
   }
-  return short.map((text) => text.replace(/\p{Cs}/gu, ""))   // no half of such a letter
+  return short
 }
 
 const LINE = 16                 // the height of a name
@@ -126,7 +127,7 @@ class Picture {
       double click, a click beside all pages. */
   constructor(canvas, legend, act) {
     Object.assign(this, { canvas, legend, pen: canvas.getContext("2d"), wide: 0, high: 0, camera: null, at: null,
-      shown: [], hover: null, lit: null, selected: null, place: 0, colours: new Map(), widths: new Map(),
+      shown: [], hover: null, lit: null, selected: null, whole: null, place: 0, colours: new Map(), widths: new Map(),
       rest: { names: new Map() }, over: { names: new Map() } })
     let from = null, dragged = false, timer = 0
     const place = (event) => {
@@ -205,7 +206,8 @@ class Picture {
     this.canvas.width = Math.round(wide * devicePixelRatio)
     this.canvas.height = Math.round(high * devicePixelRatio)
     if (!this.at || !wide) return
-    if (this.whole || !this.camera) this.fit()
+    if (this.whole) this.refit()
+    else if (!this.camera) this.fit()
     if (this.selected !== null && !this.inside(this.selected)) this.centre(this.selected)
     this.draw()             // at once: a canvas that was resized is empty
   }
@@ -233,10 +235,15 @@ class Picture {
     return beside.k > above.k ? beside : above
   }
 
-  /** All of these pages in view. While that is the whole graph (`whole`), a resize fits it again. */
-  fit(pages = this.shown) {
+  /** All of these pages in view, if possible at the place `first` (see below). When that is the whole graph, `whole` is
+      its pages until something else moves the picture: a canvas or a legend of another size fits it again (refit). */
+  fit(pages = this.shown, first = 0) {
     if (!this.at || !this.wide) return
-    if (!pages.length) return void (this.camera ??= { ...this.room(), k: 1 })
+    if (!pages.length) {
+      this.camera ??= { ...this.room(), k: 1 }
+      this.whole ??= pages
+      return
+    }
     let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity]
     for (const i of pages) {
       left = Math.min(left, this.at[2 * i]); right = Math.max(right, this.at[2 * i])
@@ -244,14 +251,14 @@ class Picture {
     }
     const across = right - left || 1, down = bottom - top || 1, room = this.room(across, down)
     const { offsetLeft, offsetWidth, offsetTop } = this.legend, edge = offsetLeft + offsetWidth + 20
-    if (!this.whole) Object.assign(this, { rest: { names: new Map() }, place: 0 })      // as at first sight
+    if (!this.whole) this.rest = { names: new Map() }           // the names as at first sight
     const at = (k, x, y) => ({ k, x: x - (left + right) / 2 * k, y: y - (top + bottom) / 2 * k })
     const [wide, high] = [this.wide - MARGIN[0], this.high - MARGIN[1]]
     this.camera = at(Math.max(0.05, Math.min(2.2, room.k)), room.x, room.y)
     // Larger than in that room, if some place on the whole canvas has no page under the legend.
     for (let k = Math.min(2.2, wide / across, high / down), found; !found && k > this.camera.k; k *= 0.97) {
-      for (let m = -1; !found && m < 25; m++) {             // from the middle to the right, then higher
-        const n = m < 0 ? this.place : m                    // but first where it was: a panel may be getting wider
+      for (let m = -1; !found && m < 25; m++) {             // `first`, then from the middle to the right, then higher
+        const n = m < 0 ? first : m
         const x = (this.wide + n % 5 / 4 * (wide - across * k)) / 2
         const y = (this.high - Math.floor(n / 5) / 4 * (high - down * k)) / 2, there = at(k, x, y)
         found = !pages.some((i) => there.x + this.at[2 * i] * k < edge &&
@@ -259,18 +266,25 @@ class Picture {
         if (found) Object.assign(this, { camera: there, place: n })
       }
     }
-    this.whole = pages === this.shown
+    this.whole = pages === this.shown ? pages : null
     this.redraw()
+  }
+
+  /** The pages that were in view stay so, switched off or not, and those that are shown since come into view. */
+  refit() {
+    const pages = [...new Set([...this.whole, ...this.shown])]
+    this.fit(pages, this.place)
+    this.whole = pages
   }
 
   /** As at first sight: also the names, which else stay where a page that was switched off left them. */
   restore() {
-    this.whole = false
+    this.whole = null
     this.fit()
   }
 
   move(camera) {
-    Object.assign(this, { camera, whole: false })
+    Object.assign(this, { camera, whole: null })
     this.redraw()
   }
 
@@ -511,7 +525,12 @@ function mount(root, ctx) {
     { open: select, go: (i) => ctx.go("wiki", graph.nodes[i].key), clear: () => light(null) })
   const watch = new ResizeObserver(([{ contentRect: box }]) => picture.resize(box.width, box.height))
   watch.observe(field)
-  const grown = new ResizeObserver(() => { if (picture.whole) picture.fit() })          // no page under the legend
+  const grown = new ResizeObserver(() => {                  // no page under the legend, and back when it is small again
+    if (!picture.whole) return
+    const { place } = picture
+    picture.refit()
+    picture.place = place
+  })
   grown.observe(legend)
   addEventListener("themechange", picture.recolour)
   frame.addEventListener("keydown", (event) => {
