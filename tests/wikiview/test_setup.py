@@ -57,7 +57,8 @@ class Killed(BaseException):
 class World(Home):
     """Real here: the configs, the marks, the vaults, `config`, `checkpoint`, `vault`, `agents`, `tasks`, `elevated` and
     `manage.py schedule`, over a task store of the test's own. Made up: the answers of the fetch steps, of a capture,
-    the scan, pip and `collect`, and what an index holds. `now` is what doctor says of the machine."""
+    the scan, pip and `collect`, what an index holds, and which keys open a room (`opening`): so pycryptodome need not
+    be there. `now` is what doctor says of the machine."""
 
     def setUp(self):
         super().setUp()
@@ -65,7 +66,7 @@ class World(Home):
         self.store, self.never, self.last, self.ends = {}, set(), {}, {}
         self.admin, self.prompt, self.precheck, self.library, self.key = False, "done", None, True, b'{"a": {}}'
         self.pc, self.installed, self.talks, self.ahead, self.busy = "this", None, 7, 0, ()
-        self.rooms = dict.fromkeys(ROOMS, 1)
+        self.rooms, self.opening = dict.fromkeys(ROOMS, 1), set()
         self.now = {"git": {"found": True}, "checkout": {"under_profile": True, "work_tree": True, "foreign": False},
                     "data_parent": {"exists": True, "acl": "ok", "search": "ok", "in_work_tree": False}}
         for where, name, value in (
@@ -75,6 +76,7 @@ class World(Home):
                 (setup, "_now", self.time), (B, "_now", lambda: f"{self.time():%Y-%m-%dT%H:%M:%SZ}"),
                 (B, "pc", lambda: self.pc), (B, "_of_windows", lambda _key, _name: self.installed),
                 (B, "importable", lambda _module: self.library), (B, "_run", self.manage),
+                (provision, "keychain", mock.Mock(verify_dek=lambda key, _room: key.hex() in self.opening)),
                 (elevate, "ask", self.elevate), (schedule, "schtasks", self.schtasks),
                 (schedule, "elevated", lambda: self.admin), (precheck, "check", self.check),
                 (conf, "profile_sid", lambda _home: fsio.token_user_sid())):
@@ -526,17 +528,17 @@ class TheWay(World):
         self.set_up("kakaotalk", to="register")
         self.key_of_a_room()
         self.ends["kakaotalk"] = ("capture done suspect=1\n  edb status=suspect put=3 absent=0", 3)
-        with mock.patch.object(provision.keychain, "verify_dek", lambda *_a: opens):
-            self.ends_with(reason, says, do="register", replace=[])
-            self.assertEqual(self.at()[0], card)
+        self.opening = {"0a" * 32} if opens else set()
+        self.ends_with(reason, says, do="register", replace=[])
+        self.assertEqual(self.at()[0], card)
 
     def test_a_key_of_another_pc_that_opens_a_room_stays(self):
         """The data came with the client's own folder."""
         self.set_up("kakaotalk", to="register")
         self.key_of_a_room()
         self.pc = "another"
-        for opens, card in ((True, "register"), (False, "key")):
-            with self.subTest(opens=opens), mock.patch.object(provision.keychain, "verify_dek", lambda *_a, o=opens: o):
+        for self.opening, card in (({"0a" * 32}, "register"), (set(), "key")):
+            with self.subTest(opening=self.opening):
                 self.assertEqual(self.at()[0], card)
 
     def key_of_a_room(self):
