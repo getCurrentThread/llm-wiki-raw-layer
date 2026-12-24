@@ -203,11 +203,11 @@ const LITTLE = {claudecode: "대화 파일 20개", discord: "채널 5개", notio
                 mattermost: "채널 20개"};
 /** Days without a run from which on something is wrong with a task. */
 const QUIET = 2;
-/** The chosen apps whose task has not run for that long. Only one that has a task can be late: its last check on this
- *  Windows was good, or the card `register` is done. */
+/** The chosen apps whose task has not run for that long, and does not run now. Only one that has a task can be late: its
+ *  last check on this Windows was good, or the card `register` is done. */
 export function quiet(state) {
   const all = state.cards.some(row => row.card === "register" && row.state === "done") && ripe(state).ready || [];
-  return chosen(state).filter(app => state.apps[app].quiet_days >= QUIET
+  return chosen(state).filter(app => state.apps[app].quiet_days >= QUIET && !state.apps[app].unfinished
     && (state.apps[app].checked || state.apps[app].task === "registered" || all.includes(app)));
 }
 /** The chosen apps that a press of a card of all apps is for now. The card itself stays open while another app is still

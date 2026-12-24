@@ -457,6 +457,7 @@ function mount(root, ctx) {
       const job = going.find(job => job.app === app);
       const [chip, kind, more] = job ? ["실행 중", "", `‘${stepOf(cardOf(job))}’ 단계를 실행하고 있습니다.`]
         : !info.chosen ? ["빠짐", "", "여기서 고르지 않은 앱입니다. 모은 글과 예약은 그대로 있습니다."]
+        : info.step === "9" && info.unfinished ? ["켜짐", "on", "수집 중이거나 중간에 멈췄습니다."]
         : info.step === "9" ? ["확인 필요", "bad", "마지막 수집이 오류로 끝났거나 설정을 읽지 못했습니다."]
         : back ? ["건너뜀", "", "이 앱의 설정을 건너뛰었습니다."]
         : todo ? ["설정 중", "", [`다음은 ‘${stepOf(todo)}’ 단계입니다.`, CARDS[todo.card].mine && " 직접 할 일이 있습니다."]]
@@ -467,8 +468,9 @@ function mount(root, ctx) {
       const facts = [info.total > 0 && `${unit(app)} ${count(info.total)}개`,
                      info.last_run && `마지막 실행 ${when(info.last_run)}`].filter(Boolean).join(", ");
       const small = (words, ref) => button(words, ref, "btn small"), [word, card] = AFRESH[app] ?? [];
-      return row(nameOf(app), [facts, facts && more && ". ", more, info.step === "9" && info.why && h("details", null,
-          h("summary", null, "Claude Code에 물어볼 때 보여 줄 내용"), h("code", null, `llm.md ${app}: ${info.why}`))],
+      const ask = info.step === "9" && !info.unfinished && info.why;
+      return row(nameOf(app), [facts, facts && more && ". ", more, ask && h("details", null,
+          h("summary", null, "Claude Code에 물어볼 때 보여 줄 내용"), h("code", null, `llm.md ${app}: ${ask}`))],
         h("span", {class: `chip ${kind}`}, chip),
         job ? small("진행 보기", cardOf(job)) : back ? small("다시 하기", back) : todo && small("이어서 설정", todo),
         info.chosen && [word && !todo && !back && small(word, {card, app}),

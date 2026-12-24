@@ -189,7 +189,8 @@ def setup_state(*cards, apps=None, wiki=None, **more):
         card, _, app = ref.partition(":")
         rows.append({"card": card, "app": app or None, "state": how})
     entry = {"chosen": True, "configured": True, "step": "5.5", "why": "", "need": "", "total": None, "replace": "",
-             "task": "unknown", "checked": None, "last_run": None, "quiet_days": 0, "sent": False}
+             "task": "unknown", "checked": None, "last_run": None, "unfinished": False, "quiet_days": 0,
+             "sent": False}
     used = {row["app"] for row in rows if row["app"]}
     left = [row for row in rows if row["card"] in setup.PATH and row["state"] != "done"]
     apps = {app: entry | {"at": next((row["card"] for row in left if row["app"] in (app, None)), "")}
@@ -559,6 +560,19 @@ tell([said, card()]);""")
         self.assertRegex(said, "Discord\n+메시지 1,234개")
         self.assertRegex(said, "Mattermost\n+여기서 고르지 않은 앱입니다")
         self.assertRegex(at, "(?s)Windows 권한 창.*예약 확인")
+
+    def test_an_app_whose_run_is_not_over(self):
+        """The task runs at night and by day: nothing is wrong with it. The one that was cut off is an error."""
+        own = ("all:discord done", "all:notion done", "register done", "verify done")
+        nine = {"step": "9", "why": "the newest run has no step=index line", "quiet_days": 3, "checked": "x"}
+        state = setup_state(*own, apps={"discord": {**nine, "unfinished": True}, "notion": nine})
+        said, chips = self.done(state, "overview", """
+tell([root.innerText, [...root.querySelectorAll(".chip")].map(chip => [chip.innerText, chip.className])]);""")
+        self.assertRegex(said, "Discord\n+수집 중이거나 중간에 멈췄습니다.\n+켜짐")
+        self.assertRegex(said, "Notion\n+마지막 수집이 오류로 끝났거나")
+        self.assertIn("\n\nNotion의 예약이 3일 동안", said)
+        self.assertEqual(said.count("보여 줄 내용"), 1)
+        self.assertEqual(chips[:2], [["켜짐", "chip on"], ["확인 필요", "chip bad"]])
 
     def test_a_question_is_of_one_card_and_one_text(self):
         """It closes when the look of a window that comes back finds another card in its place, or something else to

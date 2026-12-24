@@ -76,6 +76,11 @@ def fetches(app):
     return row(app).archive is not None
 
 
+def limit(app):
+    """The seconds after which Windows ends a scheduled run of the app."""
+    return row(app).schedule["limit_hours"] * 3600
+
+
 def kept(file):
     """Beside a file that a job replaces: what it was, empty when there was none, and of a config only the values that
     the job sets, null for one it did not have. It goes when the job ends. After one that was stopped it is still there
@@ -533,7 +538,24 @@ def _app(facts, app):
             "replace": APPS[app].secret[1] if has_secret(app) else "", "task": task,
             "differs": facts.jobs["pc"]["differs"].get(app, []) if task == "differs" else [],
             "checked": entry["checkpoints"].get("5.10", {}).get("at"), "last_run": last,
-            "quiet_days": max(0, (_now() - moment(last)).days) if last else 0, "sent": sent(app)}
+            "quiet_days": max(0, (_now() - moment(last)).days) if last else 0, "unfinished": _unfinished(app, entry),
+            "sent": sent(app)}
+
+
+def _unfinished(app, entry):
+    """Whether the app's newest run has no end in its log yet, and could still come to one: it goes on, or was stopped.
+    Of its begin the log has no time: its last write is that, until the first step, whose line has its end and length."""
+    log, root = entry.get("log") or {}, paths.data_root(app)
+    if log.get("complete", True) and not log.get("newer_started"):
+        return False
+    try:
+        began = (root / "reports" / "task.log").stat().st_mtime
+    except OSError:
+        return False
+    if not log["newer_started"] and (steps := (schedule.last_run(root) or {}).get("steps")):
+        at, seconds = re.fullmatch(r"(\S+) .* seconds=(-?[0-9]+)", steps[0][0]).groups()
+        began = moment(at).timestamp() - int(seconds)
+    return _now().timestamp() - began < limit(app)
 
 
 def need(app, entry):

@@ -519,11 +519,7 @@ def in_time(job):
 def slow(app):
     """Whether the newest run took more than three quarters of what a scheduled one may."""
     seconds = [int(s) for line, _step, _rc in last_steps(app) for s in re.findall(r"seconds=(\d+)", line)]
-    return sum(seconds) >= limit(app) * 3 / 4
-
-
-def limit(app):
-    return setup.row(app).schedule["limit_hours"] * 3600
+    return sum(seconds) >= setup.limit(app) * 3 / 4
 
 
 # ---------- the tasks of the apps
@@ -649,7 +645,7 @@ def wait(job, apps, since):
                     bad[app] = run_problem(job, app)
                 else:
                     job.mark(app, "5.9")
-            elif passed > limit(app):
+            elif passed > setup.limit(app):
                 bad[app] = "limit"
             elif passed > SILENT and not begun(app, since):
                 bad[app] = "no_run"

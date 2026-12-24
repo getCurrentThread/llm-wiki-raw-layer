@@ -1149,6 +1149,23 @@ class Tasks(World):
         self.done(do="verify")
         self.assertEqual(self.at(), ("wiki", None))
 
+    def test_a_run_that_is_not_over(self):
+        """is no error as long as its task may take. It has written nothing yet but that it began, or its first step."""
+        self.set_up("discord", to="wiki")
+        file = paths.data_root("discord") / "reports/task.log"
+        whole = file.read_text("utf-8")
+        for minutes, seconds, more, unfinished in (
+                (0, 0, "run\n", True), (59, 0, "run\n", True), (61, 0, "run\n", False),
+                (30, 1500, "run\n{at} step=capture rc=0 seconds=1500\n", True),           # it began 55 minutes ago
+                (30, 2100, "run\n{at} step=capture rc=0 seconds=2100\n", False),
+                (0, 0, "", False), (0, 0, "run\n{at} step=capture rc=2 seconds=1\n{at} step=index rc=0 seconds=1\n", False)):
+            with self.subTest(more=more, minutes=minutes, seconds=seconds):
+                self.ahead = 0
+                file.write_text(whole + more.format(at=f"{self.time():%Y-%m-%dT%H:%M:%SZ}"), encoding="utf-8", newline="\n")
+                self.ahead = minutes
+                entry = self.look()["apps"]["discord"]
+                self.assertEqual((entry["step"], entry["unfinished"]), ("9" if more else "8", unfinished))
+
     def test_days_without_a_run(self):
         self.set_up("discord", to="wiki")
         file = paths.data_root("discord") / "reports/task.log"
