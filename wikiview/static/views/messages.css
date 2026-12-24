@@ -5,7 +5,8 @@
 .messages .options .filters { margin: 0; }
 .messages .options label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .messages [type="checkbox"] { margin: 0; accent-color: var(--accent); }
-.messages [type="date"] {
+.messages .options [type="text"] { width: 130px; }
+.messages .options :is([type="date"], [type="text"]) {
   padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg);
 }
 .messages .found { display: grid; gap: 2px; }

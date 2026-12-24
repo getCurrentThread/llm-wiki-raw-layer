@@ -94,14 +94,27 @@ class Search(Asked):
 
     def test_a_query_that_looks_like_an_option(self):
         """is searched for as the words it is."""
-        for query, words in ((r"--config=C:\toy\x.json", r"--config=C:\toy\x.json"), ("-q x", "-q x"),
-                             ("-word", "-word"), ("--help", "--help"), (" --help 설명", "--help")):
+        for query, words in ((r"--config=C:\toy\x.json", r"--config=C:\toy\x.json"), ('"-q x"', "-q x"),
+                             ("-word", "-word"), (" --help ", "--help")):
             with self.subTest(query):
                 self.assertEqual({shown(row) for row in self.messages(query)["rows"]}, holding(words))
         for query in ("--data=C:\\", "--limit=1", "--json", "--", "-"):
             with self.subTest(query):
                 self.assertEqual(self.messages(query, app="kakaotalk")["rows"], [])
         self.assertEqual(self.messages("회의 -떡볶이", app="discord")["total"], 1)       # the language's own excluded word
+
+    def test_who_and_when_without_words(self):
+        """The newest first."""
+        got = self.messages("", sender="영희", sort="rank")
+        self.assertEqual([(row["date"], row["sender"]) for row in got["rows"]], [
+            (row[0], row[2]) for row in sorted((row for app in ("discord", "kakaotalk") for row in ROWS[app]
+                                                if "영희" in row[2]), reverse=True)])
+        got = self.messages("회의", sender="영희")
+        self.assertEqual({row["date"] for row in got["rows"]}, {"2026-11-02 20:01", "2026-11-03 18:40"})
+        got = self.messages("", since="2026-11-06")
+        self.assertEqual([(row["app"], row["date"]) for row in got["rows"]], [("gmail", "2026-11-06 18:00")])
+        for option in ("--limit=1", "-영희", "--json"):
+            self.assertEqual(self.messages("", sender=option)["rows"], [])
 
     def test_a_hostile_text_is_a_text(self):
         row, = self.messages("위험한글")["rows"]
@@ -115,7 +128,8 @@ class Search(Asked):
     def test_what_is_refused(self):
         """before any process starts."""
         with mock.patch.object(subprocess, "Popen", side_effect=AssertionError):
-            for query in ({"q": ""}, {"q": "  "}, {}, {"q": '"회의'}, {"q": "가" * 1001}, {"q": "a\0b"}, *(
+            for query in ({"q": ""}, {"q": "  "}, {}, {"q": '"회의'}, {"q": "가" * 1001}, {"q": "a\0b"},
+                          {"q": "-회의 떡볶이"}, {"sender": "a\0b"}, {"sender": "가" * 1001}, {"sender": " "}, *(
                     {"q": "회의", name: value} for name, values in {
                         "app": ("toy", "all", "--config", "../gmail", "Gmail"), "sort": ("oldest", "-1", "rank\n"),
                         "limit": ("0", "201", "-1", "x", "１", "1 "), "context": ("10", "-1", "x"),

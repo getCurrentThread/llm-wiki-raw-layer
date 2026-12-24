@@ -4,7 +4,7 @@
 
 Each process is told the viewer's data folder and the app's config in it, so a toy folder never answers with the
 owner's messages. What the browser sends must have a form of PARAMS before one starts, and the query goes as the value
-of --query in a single argument, so that none of it is read as an option."""
+of --query in a single argument, as the sender does, so that none of it is read as an option."""
 import re
 import subprocess
 import threading
@@ -18,7 +18,7 @@ from rawlayer.search import fts
 from .find import MARK
 
 SECONDS = 20                # for an app's answer; the app itself waits up to 15 for an index that is being written
-MAX_QUERY = 1000            # characters; a command line holds 32,767
+MAX_QUERY = 1000            # characters, also of a sender; a command line holds 32,767
 MAX_TEXT = 20_000           # characters of a message that are sent
 SHORT = 300                 # characters of a long message while it is folded, and of a message around a hit
 FOLDED = (400, 8)           # a message with more characters or line breaks than this is long
@@ -34,16 +34,22 @@ def apps(site, _query, _body):
 
 
 def messages(site, query, _body):
-    """The rows hold find.MARK around the words found. An app that could only match some of the words gives its rows
+    """GET /api/messages?q=&sender=&since=&until=, one of them at least; without words the newest are first. The rows
+    hold find.MARK around the words found. An app that could only match some of the words gives its rows
     when no app matched all of them, as `search wiki` does with the vaults."""
     try:
         words, marks = _words(query.get("q", ""))
         given = _params(query)
+        sender = _line(query.get("sender", ""))
+        if not (words or sender or given["since"] or given["until"]):
+            raise core.usage("give words, a sender or a date")
         asked = _apps(query.get("app", ""))
     except core.Fail as e:
         return 400, {"error": "query", "message": e.args[1]}
-    argv = [f"--query={words}", "--json", "--width", str(SHORT), "--max-text", "0",
-            *(part for name, value in given.items() if value for part in ("--" + name, value))]
+    if not words:
+        given["sort"] = "newest"
+    argv = ["--json", "--width", str(SHORT), "--max-text", "0",
+            *(f"--{name}={value}" for name, value in {"query": words, "sender": sender, **given}.items() if value)]
     search = Search()
 
     def one(app):
@@ -100,12 +106,16 @@ class Search:
 # ---------- what the browser sent
 
 def _words(query):
-    """(the query for the apps, its marks). The language refuses a query that begins with an excluded word, so there
-    "-word" can only be meant as text: it is quoted."""
-    query = re.sub(r'^-[^\s"“”＂]+(?!\S)', r'"\g<0>"', query.strip())
-    if not query or len(query) > MAX_QUERY or "\0" in query:
-        raise core.usage(f"a query has 1 to {MAX_QUERY} characters")
-    return query, core.compile_query(query)[0].marks
+    """(the query for the apps, its marks). The language refuses a query of an excluded word alone, so there "-word"
+    can only be meant as text: it is quoted."""
+    query = re.sub(r'^-[^\s"“”＂]+$', r'"\g<0>"', _line(query))
+    return query, core.compile_query(query)[0].marks if query else ()
+
+
+def _line(text):
+    if len(text) > MAX_QUERY or "\0" in text:
+        raise core.usage(f"a text to search for has at most {MAX_QUERY} characters")
+    return text.strip()
 
 
 def _params(query):

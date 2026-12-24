@@ -10,7 +10,7 @@ const APPS = {gmail: "Gmail", discord: "Discord", notion: "Notion", mattermost: 
 const FAILED = {timeout: "시간 안에 답하지 않음", busy: "색인을 고치는 중", usage: "색인이나 설정을 읽지 못함"};
 const appName = app => APPS[app] ?? app;
 const names = apps => apps.map(app => appName(app.name)).join(", ");
-const chosen = {app: "", since: "", until: "", sort: "rank", around: false};    // stays until the window is closed
+const chosen = {app: "", sender: "", since: "", until: "", sort: "rank", around: false};    // stays until the window closes
 
 function mount(root, ctx) {
   let asked = 0, apps = [], totals = {}, timer;
@@ -36,6 +36,8 @@ function mount(root, ctx) {
     order.replaceChildren(chip("sort", "rank", "관련 높은 순"), chip("sort", "newest", "최신순"));
   }
 
+  const sender = h("input", {type: "text", value: chosen.sender, placeholder: "보낸 사람", "aria-label": "보낸 사람",
+                             autocomplete: "off", spellcheck: "false"});
   const day = (key, label) => h("input", {type: "date", value: chosen[key], max: "9999-12-31", "aria-label": label,
                                           onchange: event => {
                                             chosen[key] = event.target.value;
@@ -48,7 +50,9 @@ function mount(root, ctx) {
     count.replaceChildren(...lines.map(line => h("span", null, line)));
   }
 
-  /** Before there is a word to look for. */
+  const nothing = () => !(input.value.trim() || chosen.sender || chosen.since || chosen.until);
+
+  /** Before there is something to look for. */
   function start() {
     const ready = apps.filter(app => app.ready), missing = apps.filter(app => !app.ready);
     totals = {};
@@ -77,14 +81,21 @@ function mount(root, ctx) {
 
   function ask() {
     const query = input.value.trim(), call = ++asked, {app, since, until, sort} = chosen;
+    chosen.sender = sender.value.trim();
+    order.hidden = !query;                              // without words the newest are first
     clearTimeout(timer);
     ctx.rename(query);                                  // back from a page comes to these results
     ctx.setTitle(query ? `메시지: ${query}` : "메시지");
     list.ariaBusy = null;
-    if (!query) return start();
+    if (nothing()) return start();
+    if (since && until && since > until) {
+      list.replaceChildren();
+      return say("시작 날짜가 끝 날짜보다 늦습니다.");
+    }
     say("찾는 중입니다.");
     list.ariaBusy = "true";
-    const params = {q: query, app, since, until, sort, limit: LIMIT, context: chosen.around ? AROUND : null};
+    const params = {q: query, sender: chosen.sender, app, since, until, sort, limit: LIMIT,
+                    context: chosen.around ? AROUND : null};
     ctx.api.get("/api/messages", params).then(answer => call === asked && draw(answer)).catch(error => {
       if (call !== asked) return;
       list.replaceChildren();
@@ -100,20 +111,22 @@ function mount(root, ctx) {
     asked++;                                            // an answer that is under way is to other words
   }
 
-  input.addEventListener("input", later);
-  input.addEventListener("keydown", event => {
-    if (event.key === "Enter" && !event.isComposing) ask();     // composing: the Enter is the Korean input's
-  });
+  for (const field of [input, sender]) {
+    field.addEventListener("input", later);
+    field.addEventListener("keydown", event => {
+      if (event.key === "Enter" && !event.isComposing) ask();   // composing: the Enter is the Korean input's
+    });
+  }
 
   root.replaceChildren(h("div", {class: "search messages"}, searchBox(input), filters,
-    h("div", {class: "options"}, h("span", null, day("since", "시작 날짜"), " ~ ", day("until", "끝 날짜")), order,
+    h("div", {class: "options"}, sender, h("span", null, day("since", "시작 날짜"), " ~ ", day("until", "끝 날짜")), order,
       h("label", null, around, " 앞뒤 메시지도 보기")),
     count, list));
   ctx.api.get("/api/messages/apps").then(answer => {
     ({apps} = answer);
     if (!apps.some(app => app.ready && app.name === chosen.app)) chosen.app = "";
     drawChips();
-    if (!input.value.trim()) start();
+    if (nothing()) start();
   }).catch(error => say(error.message));
   ask();
   input.select();
