@@ -445,6 +445,12 @@ class TheWay(World):
         self.done(do="verify")                                  # a gate that passes again names the PC from then on
         self.assertEqual(B.read_checkpoints(paths.data_root("discord"))["5.10"]["pc"], "this")
 
+    def test_what_was_put_off_puts_off_what_needs_it(self):
+        self.set_up("discord", to="register")
+        self.press(do="skip", card="register", app=None)
+        rows = {row["card"]: row["state"] for row in self.look()["cards"]}
+        self.assertEqual((rows["register"], rows["verify"], self.at()), ("skipped", "skipped", ("wiki", None)))
+
     def test_a_file_that_cannot_be_read_hides_nothing_else(self):
         self.set_up("discord", to="send")
         self.put("llm-wiki-data/jobs/wiki-ingest/state.json", b"")

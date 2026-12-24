@@ -303,7 +303,7 @@ CARDS = {
     "first": Card(_past("first"), ("yours", "key"), "app", True),
     "all": Card(_past("all"), ("first",), "app", True, lambda _facts, app: fetches(app)),
     "register": Card(_all_past("register"), key="pc"),
-    "verify": Card(_all_past("verify"), key="pc"),
+    "verify": Card(_all_past("verify"), ("register",), "pc"),
     "wiki": Card(lambda facts, _app: facts.wanted is not None, skip=False),
     "skills": Card(lambda facts, _app: not facts.changes, (), "pc", applies=_wiki),
     "vault": Card(lambda facts, _app: not facts.missing, (), "pc", applies=_wiki),
