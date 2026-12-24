@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
 """kakaotalk's own key derivation: the RFC vectors of keychain.py / keystore.py and the derive -> capture path (a
-synthetic appstate.dat wrapping the keys of synthetic rooms), and provision.fill_defaults. Not covered, on purpose: the
-setup command end to end and the ActionLogDB userId lookup, the memory scan's process reading."""
+synthetic appstate.dat wrapping the keys of synthetic rooms), the keys a capture unwraps itself, and
+provision.fill_defaults. Not covered, on purpose: the setup command end to end and the ActionLogDB userId lookup, the
+memory scan's process reading."""
 import contextlib
+import gzip
 import io
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -12,9 +15,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from Crypto.Cipher import AES
 
+from rawlayer.capture import canon
 from kakaotalk import keychain, keystore, provision, wincrypt
 from kakaotalk.tests import edbfix as E
 from kakaotalk.tests.fixtures import Fixture
@@ -57,6 +62,16 @@ def wrap_dek(relpath, dek):
     return aes_kw_wrap(keychain.hkdf_sha256(ROOT, SALT, ("v2:" + relpath).encode("latin1"), 32), dek)
 
 
+def store(deks):
+    """The client's store: {relpath: DEK} wrapped under ROOT."""
+    return _cbor_enc({"info_prefix": b"v2:", "salt": SALT,
+                      "wrapped_dek_map": [[rel, wrap_dek(rel, dek)] for rel, dek in deks.items()]})
+
+
+def room(chat):
+    return f"chat_data\\chatLogs_{chat}.edb"
+
+
 class TestVectors(unittest.TestCase):
     def test_keychain_vectors(self):
         """RFC 5869 / 3394 vectors, the unwrap chain round trip and the relpath-verbatim contract."""
@@ -94,12 +109,9 @@ class TestKeystoreDerivation(unittest.TestCase):
     def setUp(self):
         self.fx = Fixture()
         self.addCleanup(shutil.rmtree, self.fx.base, onexc=h._force)
-        wrapped = {}
         for chat in (31, 32):
             E.place_room(self.fx, chat, [E.msg(chat, i) for i in (1, 2, 3)], E.key_for(chat))
-            wrapped[f"chat_data\\chatLogs_{chat}.edb"] = wrap_dek(f"chat_data\\chatLogs_{chat}.edb", E.key_for(chat))
-        (self.fx.user_dir / "appstate.dat").write_bytes(_cbor_enc(
-            {"info_prefix": b"v2:", "salt": SALT, "wrapped_dek_map": [[rel, w] for rel, w in wrapped.items()]}))
+        (self.fx.user_dir / "appstate.dat").write_bytes(store({room(chat): E.key_for(chat) for chat in (31, 32)}))
 
     def derive(self, root):
         cfg = {"data_root": str(self.fx.data_root),
@@ -119,6 +131,100 @@ class TestKeystoreDerivation(unittest.TestCase):
         self.assertLessEqual({"kakao:31:msg:1", "kakao:32:msg:3"}, {r["key"] for r in h.records(self.fx)})
         self.assertTrue(self.derive(b"\x22" * 32))                          # a rotated root: the attention line, an empty keystore
         self.assertEqual(json.loads(self.fx.keystore.read_text(encoding="utf-8")), {})
+
+
+class TestCaptureUnwraps(unittest.TestCase):
+    """A capture reads what the keystore has no good key for with the DEK that the installed root unwraps of the
+    client's store. The keystore has the key of room 41, the store those of 41 and 42."""
+
+    def setUp(self):
+        self.fx = Fixture()
+        self.addCleanup(shutil.rmtree, self.fx.base, onexc=h._force)
+        self.appstate, self.root = self.fx.user_dir / "appstate.dat", self.fx.data_root / "keys" / "root_v2.hex"
+        for chat in (41, 42):
+            E.place_room(self.fx, chat, [E.msg(chat, i) for i in (1, 2, 3)], E.key_for(chat))
+        E.write_keystore(self.fx.keystore, {41: E.key_for(41)})
+        self.deks = {room(chat): E.key_for(chat) for chat in (41, 42)}
+        self.appstate.write_bytes(store(self.deks))
+        self.root.parent.mkdir()
+        self.root.write_text(ROOT.hex(), encoding="ascii")
+        # SYSTEM's own profile has no client
+        self.enterContext(mock.patch.dict(os.environ, LOCALAPPDATA=str(self.fx.base / "system")))
+
+    def capture(self):
+        """(exit code, the rooms' statuses in the order of their chats, the messages recorded so far)."""
+        rc = h.capture(self.fx, ["edb"])
+        return rc, h.manifests(self.fx)[-1]["origins"]["edb"], [r for r in h.records(self.fx) if r["kind"] == "msg"]
+
+    def statuses(self, edb, *chats):
+        return [edb["containers"][canon.source_id(f"chat_data/chatLogs_{chat}.edb")]["status"] for chat in chats]
+
+    def test_a_room_that_the_keystore_does_not_know_is_read(self):
+        inputs = {p: p.read_bytes() for p in (self.fx.keystore, self.appstate, self.root)}
+        rc, edb, msgs = self.capture()
+        self.assertEqual((rc, self.statuses(edb, 41, 42)), (0, ["clean", "clean"]))
+        self.assertEqual(sorted(r["key"] for r in msgs), [f"kakao:{c}:msg:{i}" for c in (41, 42) for i in (1, 2, 3)])
+        self.assertEqual({p: p.read_bytes() for p in inputs}, inputs)
+        written = [p.read_bytes() for p in self.fx.data_root.rglob("*") if p.is_file() and p != self.root]
+        self.assertTrue(written)
+        for data in written:                                        # the key itself is nowhere
+            data = gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
+            self.assertNotIn(E.key_for(42), data)
+            self.assertNotIn(E.key_for(42).hex().encode(), data)
+
+    def test_a_room_whose_entry_opens_its_file_no_more_is_read(self):
+        """The client made the file of room 41 anew, with a key of its own that is in the store."""
+        self.assertEqual(self.capture()[0], 0)
+        E.place_room(self.fx, 41, [E.msg(41, i) for i in (4, 5)], E.key_for(410), salt=b"\x09" * 16)
+        self.appstate.write_bytes(store({**self.deks, room(41): E.key_for(410)}))
+        rc, edb, msgs = self.capture()
+        self.assertEqual((rc, edb["status"], edb["notes"], {c["status"] for c in edb["containers"].values()}),
+                         (0, "ok", {}, {"clean"}))
+        self.assertLessEqual({"kakao:41:msg:4", "kakao:41:msg:5"}, {r["key"] for r in msgs})
+
+    def test_the_titles_and_the_names_are_read(self):
+        """The chat list and the user database, without an entry and with one that does not open them."""
+        dbs = {"chat_data\\chatListInfo.edb": "CREATE TABLE chatRoomList(chatId INTEGER, chatRoomTitle TEXT);"
+                                              "INSERT INTO chatRoomList VALUES (41, 'one room');",
+               "TalkUserDB.edb": "CREATE TABLE talkUser(userId INTEGER, nickName TEXT);"
+                                 "INSERT INTO talkUser VALUES (7, 'Alpha');"}
+        for n, (rel, sql) in enumerate(dbs.items(), 1):
+            E.place_db(self.fx.user_dir / rel, sql, E.key_for(n))
+            self.deks[rel] = E.key_for(n)
+        self.appstate.write_bytes(store(self.deks))
+        kept = json.loads(self.fx.keystore.read_text(encoding="utf-8"))
+        for wrong in (False, True):
+            with self.subTest(wrong=wrong):
+                if wrong:
+                    kept |= {rel: {"key_hex": "0a" * 32, "header_ok": True} for rel in dbs}
+                    self.fx.keystore.write_text(json.dumps(kept), encoding="utf-8")
+                rc, edb, _msgs = self.capture()
+                self.assertEqual((rc, edb["notes"].get("titled"), edb["notes"].get("named")), (0, 1, 1))
+        recs = h.by_key(h.records(self.fx))
+        self.assertEqual((recs["kakao:41"][-1]["derived"], recs["kakao:42:msg:1"][-1]["derived"]),
+                         ({"title": "one room"}, {"sender": "Alpha"}))
+
+    def test_without_a_live_root_or_a_store_the_room_has_no_key(self):
+        """As a room without a key always read, whatever is where the root and the store should be."""
+        def wrapped(m):
+            return _cbor_enc({"info_prefix": b"v2:", "salt": SALT, "wrapped_dek_map": m})
+        whole = self.appstate.read_bytes()
+        stores = {"none": None, "empty": b"", "text": b"not a store", "a number": b"\x01", "nested": b"\x81" * 100_000,
+                  "no map": _cbor_enc({"info_prefix": b"v2:", "salt": SALT}), "a list": _cbor_enc([b"v2:"]),
+                  "entries of another shape": wrapped([b"x", [b"y"], []]),
+                  "a short wrap": wrapped([[room(42), b"\x01" * 5]]),
+                  "another file's key": store({room(42): E.key_for(99)}),
+                  **{f"cut at {n}": whole[:n] for n in range(1, len(whole), 29)}}
+        roots = {"no root": None, "a dead root": "22" * 32, "a root of another shape": "no hex"}
+        for what, (data, held) in {**{k: (v, ROOT.hex()) for k, v in stores.items()},
+                                   **{k: (whole, v) for k, v in roots.items()}}.items():
+            with self.subTest(what):
+                for file, value in ((self.appstate, data), (self.root, held and held.encode())):
+                    file.unlink(missing_ok=True)
+                    if value is not None:
+                        file.write_bytes(value)
+                rc, edb, _msgs = self.capture()
+                self.assertEqual((rc, edb["status"], self.statuses(edb, 41, 42)), (0, "ok", ["clean", "no_key"]))
 
 
 class TestDefaults(unittest.TestCase):

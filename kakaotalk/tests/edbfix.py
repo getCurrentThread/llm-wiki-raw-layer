@@ -137,6 +137,16 @@ def write_edb(chat_dir, chat, main_enc, wal_enc=b""):
         sidecar(p, "-wal").write_bytes(wal_enc)
 
 
+def place_db(path, sql, key):
+    """Another database of the client, made by `sql`, encrypted in its place."""
+    path = Path(path)
+    reserve_db(path)
+    con = sqlite3.connect(path, isolation_level=None)
+    con.executescript(sql)
+    con.close()
+    path.write_bytes(enc_main(key, hashlib.sha256(path.name.encode()).digest()[:16], path.read_bytes()))
+
+
 def write_keystore(path, keys):
     d = {f"chat_data\\chatLogs_{c}.edb": {"chatId": int(c), "key_hex": k.hex(), "header_ok": True} for c, k in keys.items()}
     Path(path).write_text(json.dumps(d), encoding="utf-8")
