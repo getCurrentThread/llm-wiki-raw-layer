@@ -168,6 +168,8 @@ class Pack(Build):
         (self.repo / "manage.py").write_text("changed")
         self.assertIn("not committed", self.pack())
         self.assertEqual(self.git("remote", at=self.folder), "")
+        self.assertEqual([p for p in self.folder.rglob("*") if p.is_file() and self.home.name.encode() in p.read_bytes()],
+                         [])
         self.assertEqual((self.folder / "manage.py").read_text(), "manage.py")
 
     def test_an_address_with_a_key_is_refused(self):

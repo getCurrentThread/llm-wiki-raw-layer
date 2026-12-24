@@ -152,6 +152,7 @@ def pack(home, folder, origin):
         print("pack: note: what is not committed is not in it")
     run(["git", "clone", "--quiet", "--no-hardlinks", "--single-branch", home, folder])
     run(["git", "-C", folder, "remote", *(["set-url", "origin", origin] if origin else ["remove", "origin"])])
+    shutil.rmtree(folder / ".git" / "logs")     # it names this PC's folder and its git user
     shutil.copytree(home / "runtime", folder / "runtime")
     shutil.copy2(home / "llm-wiki.exe", folder)
 
