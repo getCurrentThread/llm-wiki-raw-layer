@@ -431,6 +431,38 @@ class TestEdbNewFile(EdbBase):
         self.assertEqual(self.run_(), (0, "ok", 6, 0, []))
         self.assertNotEqual(self.src(), sid(61))
 
+    def torn(self, chat):
+        """The client has written half of the first page of a room's file when that page alone is read next."""
+        real, left = fsio.read_shared, [chat]
+
+        def read(path, limit=None, retries=6):
+            data = real(path, limit, retries)
+            if limit == E.PAGE and left and Path(path).name == f"chatLogs_{left[0]}.edb":
+                left.clear()
+                return data[:E.PAGE // 2] + bytes(E.PAGE // 2)
+            return data
+        return mock.patch.object(fsio, "read_shared", read)
+
+    def test_a_new_file_whose_first_page_was_half_written_is_read_the_next_time(self):
+        """It has the new salt and does not open yet, so its rows would be filed under the old container for good."""
+        for n, first, put in ((1, 81, 6), (2, 86, 6), (1, 81, 1)):          # the last as a restored folder brings it
+            with self.subTest(n=n, put=put):
+                held = self.src()
+                self.new_file(n, rows(61, first, first + 4))
+                with self.torn(61):
+                    self.assertEqual(self.run_(), (0, "ok", 0, 0, []))
+                self.assertEqual((self.src(), self.edb()["containers"][held]["status"], self.edb()["notes"]),
+                                 (held, "unstable", {"unstable": 1}))
+                self.assertEqual([self.run_(), self.run_()], [(0, "ok", put, 0, []), (0, "ok", 0, 0, [])])
+                self.assertNotEqual(self.src(), held)
+
+    def test_a_half_written_first_page_of_a_file_that_is_not_new(self):
+        """The room is read then, as is one that no run has read before."""
+        self.room(63, rows(63, 1, 3))
+        for chat, put in ((63, 6), (61, 0)):
+            with self.subTest(chat=chat), self.torn(chat):
+                self.assertEqual((self.run_(), self.cont(chat)["status"]), ((0, "ok", put, 0, []), "clean"))
+
     def test_a_new_file_that_was_taken_for_the_old_one(self):
         """An older capture recorded its salt under the container of the old file, so each run since is suspect. With
         the first salt back in edb_salt by hand the next run sees the new file, and the table is the ledger's again."""
