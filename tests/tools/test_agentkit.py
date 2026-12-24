@@ -67,6 +67,19 @@ class InstallUninstall(Home):
         self.assertEqual(len(self.kit().uninstall()[1]), 1)
         self.assertTrue(skill.exists())
 
+    def test_a_file_put_there_by_hand_that_equals_its_template_becomes_installs_own(self):
+        """It was left out of the manifest: `current`, until its template changed and it was `foreign`, refused."""
+        skills = self.home / ".claude/skills"
+        shutil.copytree(K.TEMPLATES / "skills", skills, ignore=shutil.ignore_patterns("SKILL.md", "__pycache__"))
+        self.kit().install()
+        self.assertEqual(set(self.kit().status()[0].values()), {"current"})
+        newer = {rel: text + "# newer\n" for rel, text in self.kit().files().items()}
+        with mock.patch.object(K.Kit, "files", lambda kit: newer):
+            self.assertEqual(set(self.kit().status()[0].values()), {"stale"})
+            self.assertEqual(len(self.kit().install()), len(newer))
+            self.kit().uninstall()                      # as what install wrote
+        self.assertEqual([p for p in skills.rglob("*") if p.is_file()], [])
+
     def test_foreign_items_are_refused(self):
         for rel, raw in ((".claude/skills/llm-wiki-setup/SKILL.md", "남의 스킬\r\n".encode("cp949")),):   # not even UTF-8
             with self.subTest(rel=rel):

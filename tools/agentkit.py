@@ -5,10 +5,12 @@ tools/agent_templates/ rendered into Claude Code's global configuration: the ski
 the files beside it copied. Standard library only.
 
   status                              each item absent, current, stale (an older version this tool wrote), modified
-                                      (changed by hand since), foreign (not written by this tool),
+                                      (changed by hand since), foreign (not written or recorded by this tool),
                                       and project_mismatch; exit 0 only when every item is current
-  install [--dry-run]                 writes what is absent or stale, refusing a modified or foreign item
-  uninstall [--dry-run]               removes what install wrote and nobody changed since; the rest is kept, named
+  install [--dry-run]                 writes what is absent or stale, refusing a modified or foreign item, and records
+                                      a file that already equals its template as its own, whoever put it there
+  uninstall [--dry-run]               removes what install wrote or recorded and nobody changed since, and any file
+                                      equal to its template: install makes each again; the rest is kept, named
 
 --dry-run prints the diff (paths masked). The manifest lives in %LOCALAPPDATA%\\llm-wiki-raw-layer\\agentkit.
 
@@ -130,7 +132,7 @@ class Kit:
 
     @staticmethod
     def _empty():
-        # files: path -> sha256 written; dirs: folders install created
+        # files: path -> sha256 written, or found equal to the template; dirs: folders install created
         return {"v": 1, "project": None, "files": {}, "dirs": []}
 
     def _save(self):
@@ -182,7 +184,9 @@ class Kit:
         plan = self.plan_install()
         if dry_run:
             return plan
-        if plan:
+        equal = {rel: _sha(body) for rel, body in self.files().items() if self.file_state(rel, body) == "current"}
+        if plan or not equal.items() <= self.manifest["files"].items():
+            self.manifest["files"].update(equal)
             self.manifest["project"] = str(PROJECT)
             self._save()
         for _label, _old, _new, apply in plan:
@@ -210,8 +214,8 @@ class Kit:
 
     # ---- uninstall
     def plan_uninstall(self):
-        """([(label, old, new, apply)], kept): what this tool wrote and nobody changed since is removed; an item
-        changed by hand is kept and named."""
+        """([(label, old, new, apply)], kept): what this tool wrote or recorded and nobody changed since is removed, as
+        is what equals its template; an item changed by hand is kept and named."""
         plan, kept = [], []
         for rel, body in self.files().items():
             st = self.file_state(rel, body)
