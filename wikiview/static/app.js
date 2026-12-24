@@ -210,7 +210,7 @@ function openSearch() {
 
 /** Each entry of the tab's history carries its place in it, so an unsaved page can be gone back to from either side. */
 function arrived() {
-  if (location.hash.startsWith("#t=")) return location.reload();      // the address of a new start, in this tab
+  if (api.hasKey()) return location.reload();           // the address of a new start, in this tab
   if (history.state?.n == null) {                       // a new entry: those that were ahead are gone
     if (at.n > here) at.n = null;                      // the editor may have been in one of them
     last = here + 1;
@@ -336,7 +336,10 @@ function make({vault, view: name, arg}) {
 const styled = new Set();
 
 async function load(name) {
-  const module = (await import(`./views/${name}.js`)).default;
+  const {default: module} = await import(`./views/${name}.js`).catch(async error => {
+    await api.get("/api/vaults");                       // a server that ended is told as that
+    throw error;
+  });
   if (module.css && !styled.has(module.css)) {
     styled.add(module.css);
     await new Promise(done => document.head.append(
@@ -348,13 +351,19 @@ async function load(name) {
 /** Wait until the server has read the vault. False when another address was opened meanwhile. */
 async function ready(name, call) {
   for (let told = false; ; told = true) {
-    ({vaults} = await api.get("/api/vaults"));
+    await readVaults();
     if (call !== latest) return false;
     drawVaults(name);
     if (vaults.find(v => v.name === name)?.ready) return true;
     if (!told) message(`${name}을 읽는 중입니다`, "컴퓨터를 켠 뒤 처음 열 때는 10초쯤 걸립니다.", h("div", {class: "spinner"}));
     await new Promise(done => setTimeout(done, 300));
   }
+}
+
+async function readVaults() {
+  const got = await api.get("/api/vaults");
+  ({vaults} = got);
+  if (got.open) go(got.open, "", at.vault ?? vaults[0]?.name);      // from the menu of the app's icon
 }
 
 function drawVaults(name) {
@@ -376,7 +385,7 @@ function take(got) {
 /** Read the tree and the state of the vaults again: the owner or an ingest may have changed pages. */
 async function refresh() {
   const {vault} = at;
-  ({vaults} = await api.get("/api/vaults"));
+  await readVaults();
   if (vault !== at.vault) return;
   drawVaults(vault);
   const got = await api.get("/api/tree", {vault});
@@ -398,8 +407,8 @@ async function countWarnings(vault) {
 
 function failed(error) {
   const retry = h("button", {class: "btn btn-primary", onclick: () => location.reload()}, "다시 시도");
-  if (error.status === 0) message("서버가 답하지 않습니다", "manage.py view가 실행 중인지 확인합니다.", retry);
-  else if (error.status === 403) message("이 주소로는 열 수 없습니다", "manage.py view를 실행한 창에 표시된 주소로 엽니다.");
+  if (error.status === 0) message("서버가 답하지 않습니다", api.reopen(), retry);
+  else if (error.status === 403) message("이 주소로는 열 수 없습니다", api.reopen());
   else message("화면을 열지 못했습니다", error.message, retry);
 }
 
@@ -421,9 +430,9 @@ system.addEventListener("change", drawTheme);
 document.body.replaceChildren(rail, left, leftHandle, center, rightHandle, right, toasts);
 drawTheme();
 sizes();
-api.takeToken();
 try {
-  ({vaults} = await api.get("/api/vaults"));
+  if (api.hasKey()) await api.takeKey();
+  await readVaults();
   left.hidden = !vaults.length;
   for (const button of rail.querySelectorAll("[data-view]")) {
     button.disabled = !usable(button.dataset.view);

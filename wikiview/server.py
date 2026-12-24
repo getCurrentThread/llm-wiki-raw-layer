@@ -7,6 +7,9 @@ start in a header (a page of another site can send no such header), a Host that 
 127.0.0.1 is not) and no foreign Origin. A request names no file: it names a vault, a page key or a source, each looked
 up in what the server listed itself. Nothing is logged: a request line holds a page's name or a search.
 
+The address of the app's window holds no token but a ticket: a browser's history and a command line keep addresses, and
+/api/session gives the token for a ticket only once.
+
 A route is `handler(site, query, body) -> (status, answer)`, query a dict of strings, body the JSON object of a PUT or
 POST. It raises LookupError for a vault or page that is not there."""
 import json
@@ -15,6 +18,7 @@ import secrets
 import socket
 import socketserver
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePath
 from urllib.parse import parse_qsl
@@ -37,6 +41,7 @@ HEADERS = {
 MAX_BODY = 4 * 1024 * 1024
 MAX_ROWS = 200          # of one search
 SNIPPET = 160           # characters around a link to the page
+TICKET = 120            # seconds a ticket is good for
 LINK = re.compile(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|((?:(?!\[\[)[^\]])*))?\]\]")       # lint's, with the alias
 
 
@@ -47,6 +52,7 @@ class Site:
         self.data = Path(data)
         self._vaults, self._indexes = {}, {}
         self._unread = set(self.names())    # those there at the start that warm() has yet to read
+        self.asked = ""                 # the view the app's menu asked for; the next /api/vaults carries it, once
         self._loading = {name: threading.Lock() for name in vault.STATES}
         self._indexing = {name: threading.Lock() for name in vault.STATES}
         self.started, self.starting = {}, threading.Lock()      # vault -> the ingest.Started of this server
@@ -102,7 +108,8 @@ class Site:
 # ---------- the routes that read pages
 
 def vaults(site, _query, _body):
-    return 200, {"vaults": [site.state(name) for name in site.names()]}
+    asked, site.asked = site.asked, ""
+    return 200, {"vaults": [site.state(name) for name in site.names()], **({"open": asked} if asked else {})}
 
 
 def tree(site, query, _body):
@@ -225,6 +232,10 @@ class Handler(BaseHTTPRequestHandler):
         """(status, answer) of an /api/ request."""
         if not path.startswith("/api/"):
             raise Refused(404, "not-found")
+        if (self.command, path) == ("POST", "/api/session"):
+            if not self.server.redeem(self._body().get("ticket")):
+                raise Refused(403, "ticket")
+            return 200, {"token": self.server.token}
         if not secrets.compare_digest(self.headers.get("X-Wiki-Token", "").encode(), self.server.token.encode()):
             raise Refused(403, "token")
         handler = self.server.routes.get((self.command, path))
@@ -293,6 +304,7 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, data, port):
         self.site, self.token = Site(data), secrets.token_urlsafe(32)       # first: a refused port calls server_close
+        self._tickets, self._ticketing = {}, threading.Lock()               # {ticket: when it ends}
         super().__init__(("127.0.0.1", port), Handler)
         self.hosts = [f"{name}:{self.server_port}" for name in ("127.0.0.1", "localhost")]
         self.url = f"http://{self.hosts[0]}/#t={self.token}"
@@ -301,6 +313,21 @@ class Server(ThreadingHTTPServer):
         for feature in FEATURES:
             self.routes |= feature.ROUTES
         self.reader = threading.Thread(target=self.site.warm, daemon=True)
+
+    def ticket(self):
+        """A new ticket, for the address http://<host>/#k=<ticket>."""
+        new = secrets.token_urlsafe(32)
+        with self._ticketing:
+            self._tickets[new] = time.monotonic() + TICKET
+        return new
+
+    def redeem(self, ticket):
+        """Whether `ticket`, whatever a request sent, is one that was not used and is not too old. It is used now."""
+        given, now = str(ticket).encode("utf-8", "replace"), time.monotonic()
+        with self._ticketing:
+            good = [t for t, end in self._tickets.items() if secrets.compare_digest(t.encode(), given) and now < end]
+            self._tickets = {t: end for t, end in self._tickets.items() if t not in good and now < end}
+        return bool(good)
 
     def server_bind(self):
         # HTTPServer's looks up the machine's name in DNS, which can take seconds, for a variable nothing here reads

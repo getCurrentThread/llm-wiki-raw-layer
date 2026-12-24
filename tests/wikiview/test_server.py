@@ -77,6 +77,39 @@ class Access(Served):
                 with self.subTest(token=token, path=path):
                     self.refused(403, "token", path, X_Wiki_Token=token)
 
+    def session(self, ticket, **headers):
+        body = json.dumps({"ticket": ticket}).encode()
+        return self.ask("/api/session", "POST", body, **{
+            "X_Wiki_Token": None, "Content_Type": "application/json", "Content_Length": str(len(body)), **headers})
+
+    def test_a_ticket_gives_the_token_once(self):
+        first, second = self.httpd.ticket(), self.httpd.ticket()
+        self.refused(403, "token", PAGE, X_Wiki_Token=first)
+        for ticket in (None, "", "x", first[:-1], "é" * 43, 1, [first], self.httpd.token):
+            with self.subTest(ticket=ticket):
+                status, _headers, body = self.session(ticket)
+                self.assertEqual((status, json.loads(body)), (403, {"error": "ticket"}))
+        for ticket in (second, first):
+            status, _headers, body = self.session(ticket)
+            self.assertEqual((status, json.loads(body)), (200, {"token": self.httpd.token}))
+            self.assertEqual(self.session(ticket)[0], 403)
+
+    def test_a_ticket_does_not_wait_for_ever(self):
+        now = server.time.monotonic()
+        old, new = self.httpd.ticket(), None
+        with mock.patch.object(server.time, "monotonic", return_value=now + server.TICKET + 1):
+            new = self.httpd.ticket()
+            self.assertEqual(self.session(old)[0], 403)
+        self.assertEqual((self.session(old)[0], self.session(new)[0]), (403, 200))
+
+    def test_a_ticket_is_of_no_use_to_another_site(self):
+        ticket = self.httpd.ticket()
+        for error, headers in (("host", {"Host": "evil.example"}), ("origin", {"Origin": "http://evil.example"}),
+                               ("content-type", {"Content_Type": "text/plain"})):
+            with self.subTest(error):
+                self.assertEqual(json.loads(self.session(ticket, **headers)[2]), {"error": error})
+        self.assertEqual(self.session(ticket)[0], 200)
+
     def test_host_and_origin(self):
         port = self.httpd.server_port
         for name in ("127.0.0.1", "localhost"):
@@ -181,6 +214,8 @@ class Pages(Served):
                          [("second-brain", "failed"), ("dev-brain", "failed")])     # the toy logs end in an error
         with runner.locked(self.data / "jobs/ingest/ingest.lock"):
             self.assertEqual([v["ingest"] for v in self.get("/api/vaults")[1]["vaults"]], ["running", "failed"])
+        self.httpd.site.asked = "progress"          # the menu of the app's icon
+        self.assertEqual([self.get("/api/vaults")[1].get("open") for _ in range(2)], ["progress", None])
         _status, body = self.get("/api/tree", vault="second-brain")
         self.assertEqual((list(body), len(body["pages"])),
                          (["version", "pages"], len(vault.load("second-brain", self.data).pages)))
