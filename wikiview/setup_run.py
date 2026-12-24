@@ -149,6 +149,7 @@ WHY = [(re.compile(pattern), reason) for pattern, reason in (
     ("no schema.md|wiki project", "vault"), ("skill is not installed", "skills"), ("is there and differs", "differs"),
     ("time limit", "limit"), ("interpreter", "python"),
     ("config.json is already there|config refused|config unreadable|requires", "config"))]
+ROOM = re.compile(r"chatLogs_[0-9]+\.edb")
 FETCH = {"collector_busy": "busy", "archive_busy": "busy", "source_missing": "desktop_missing",
          "unsupported_cache_schema": "desktop_new", "bad_response": "api_error",
          **{name: name for name in ("auth_required", "auth_failed", "account_changed", "mfa_required",
@@ -290,16 +291,50 @@ def library(job):
 
 
 def find_key(job):
-    """It ends well with a key for one room at least: the client gives those of the others when they are opened."""
+    """It ends well with a key that this search found. Where the client holds no key for all rooms at once, the search
+    finds those of the rooms that are open in it and writes the keystore anew, of them alone. A key of the old one that
+    still opens its file stays."""
     if setup.has_secret(job.app) and not job.replace:
         raise Failed("replace")
+    was, old = None, {}
     if file := setup.secret_file(job.app):
+        was, old = fsio.snap(file), entries(file)
         job.keep(file)
     rc, out, err = job.run("manage.py", "setup", job.app, "--provision", "--scan", "--restart-client")
     file = setup.secret_file(job.app)
-    if rc not in (0, 3) or not file or not setup.holds(file):
+    if rc not in (0, 3) or not file or fsio.snap(file) == was or not setup.holds(file):
         raise Failed(why(out + err) or "no_key")
+    from kakaotalk import provision  # noqa: PLC0415 -- of this app alone
+    folder, now = Path(setup.config(job.app)["sources"]["kakao_user_dir"]), entries(file)
+
+    def opens(rel, entry):
+        with contextlib.suppress(KeyError, TypeError, ValueError):          # an entry that holds no key
+            return provision.keychain.verify_dek(bytes.fromhex(entry["key_hex"]), str(folder / rel))
+        return False
+    stay = {rel: {**entry, "header_ok": True} for rel, entry in old.items()
+            if not opened(now, rel) and opens(rel, entry)}
+    if stay:
+        now |= stay
+        provision.write_keystore(str(file), now)
+    rooms = [p.name for p in folder.glob("chat_data/*.edb") if ROOM.fullmatch(p.name)]
+    keys = sum(opened(now, f"chat_data\\{name}") for name in rooms)
+    if rooms and not keys:
+        raise Failed("no_key")
+    job.count(keys=keys, rooms=len(rooms))
     job.seen[job.app]["checkpoints"].pop("6.5.2", None)     # a new key, a new mark
+
+
+def entries(keystore):
+    try:
+        found = fsio.read_json(keystore)
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def opened(keystore, rel):
+    entry = keystore.get(rel)
+    return isinstance(entry, dict) and entry.get("header_ok") is True       # what capture asks for
 
 
 def collect_some(job, most):
@@ -853,6 +888,10 @@ def done_text(job):
         if counts["held"]:
             return "아직 보낼 글이 없습니다. 끝난 달의 글만 보내므로, 이번 달 글은 다음 달에 보낼 수 있습니다."
         return "보낼 글이 없습니다. 더 앞선 달부터 고릅니다."
+    if job.what == "key" and counts["rooms"]:
+        return "카카오톡 대화방 {rooms}개를 모두 열 수 있습니다.".format(**counts) if counts["keys"] == counts["rooms"] else (
+            "카카오톡 대화방 {rooms}개 가운데 {keys}개를 열 수 있습니다. 나머지는 열쇠를 다시 찾을 때, 카카오톡이 다시 켜지면 그 대화방을 "
+            "열어 둡니다. 그러면 그 열쇠도 찾을 수 있습니다.").format(**counts)
     return DONE[job.what].format(name=job.app and APPS[job.app].name)
 
 

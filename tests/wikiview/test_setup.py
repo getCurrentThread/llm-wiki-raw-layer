@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from appkit import archive
+from kakaotalk import provision
 from rawlayer import cli, conf, registry, schedule
 from rawlayer.capture import fsio, paths, precheck
 from rawlayer.capture.config import ConfigError
@@ -748,6 +749,43 @@ class SignIn(World):
         with mock.patch.object(self, "manage", self.breaks_the_key(self.manage)):
             self.ends_with("no_key", "니다", do="key", app="kakaotalk", confirm="restart", replace=True)
         self.assertEqual(file.read_bytes(), b'{"a": {}}')               # the one that opened something is back
+
+    def test_a_scan_that_wrote_no_keystore_found_no_key(self):
+        self.set_up("kakaotalk", to="first")
+        held = setup.secret_file("kakaotalk").read_bytes()
+        self.says["setup"] = [(3, "", "the scan ended")]
+        self.ends_with("no_key", "니다", **KAKAO, replace=True)
+        self.assertEqual(setup.secret_file("kakaotalk").read_bytes(), held)
+
+    def test_a_key_of_before_that_still_opens_its_room_stays(self):
+        """The scan writes the keystore anew, with the keys of the rooms that are open in KakaoTalk now."""
+        self.set_up("kakaotalk", to="first")
+        chats = Path(self.config("kakaotalk")["sources"]["kakao_user_dir"]) / "chat_data"
+        chats.mkdir()
+        for name in ("chatLogs_1.edb", "chatLogs_2.edb", "chatLogs_3.edb", "chatLogs_3.edb-wal", "chatList.edb"):
+            (chats / name).touch()
+
+        def of(*rooms, key):
+            return {f"chat_data\\chatLogs_{n}.edb": {"chatId": n, "key_hex": key * 32, "header_ok": True} for n in rooms}
+        file, opening = setup.secret_file("kakaotalk"), {1, 2}
+        chain = mock.Mock(verify_dek=lambda _key, path: int(re.search(r"_(\d)\.edb$", path)[1]) in opening)
+        self.enterContext(mock.patch.object(provision, "keychain", chain))
+        file.write_text(json.dumps({**of(1, 2, key="0a"), "chat_data\\chatLogs_9.edb": "no entry"}), encoding="utf-8")
+        self.key = json.dumps(of(2, 3, key="0b")).encode()
+        job = self.done(**KAKAO, replace=True)
+        self.assertEqual((job["counts"], json.loads(file.read_text("utf-8"))),
+                         ({"keys": 3, "rooms": 3}, {**of(2, 3, key="0b"), **of(1, key="0a")}))
+        self.assertRegex(job["message"], "3개를 모두")
+        opening.clear()                             # what was in the keystore opens nothing any more
+        self.key = json.dumps({**of(3, key="0c"), **{k: {**v, "header_ok": False} for k, v in of(2, key="0c").items()}}
+                              ).encode()
+        job = self.done(**KAKAO, replace=True)
+        self.assertEqual((job["counts"], [*json.loads(file.read_text("utf-8"))]),
+                         ({"keys": 1, "rooms": 3}, [*of(3, 2, key="0c")]))
+        self.assertRegex(job["message"], "3개 가운데 1개.*그 대화방을 열어 둡니다")
+        held, self.key = file.read_bytes(), json.dumps({"chat_data\\chatLogs_2.edb": {"header_ok": False}}).encode()
+        self.ends_with("no_key", "니다", **KAKAO, replace=True)
+        self.assertEqual(file.read_bytes(), held)
 
     @staticmethod
     def breaks_the_key(manage):
