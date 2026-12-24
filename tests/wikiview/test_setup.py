@@ -445,6 +445,17 @@ class TheWay(World):
         self.done(do="verify")                                  # a gate that passes again names the PC from then on
         self.assertEqual(B.read_checkpoints(paths.data_root("discord"))["5.10"]["pc"], "this")
 
+    def test_a_file_that_cannot_be_read_hides_nothing_else(self):
+        self.set_up("discord", to="send")
+        self.put("llm-wiki-data/jobs/wiki-ingest/state.json", b"")
+        for said in (b"", b"[]", b'{"apps": ["discord"]}'):
+            with self.subTest(said=said):
+                (setup.folder(self.data) / "setup.json").write_bytes(said)
+                look = self.look()
+                self.assertEqual((look["started"], look["apps"]["discord"]["chosen"]), (False, True))
+        self.press(do="choose", apps=["discord"])
+        self.assertEqual((self.look()["started"], self.at()), (True, ("send", "discord")))
+
     def test_a_key_that_opened_nothing_is_looked_for_again(self):
         self.set_up("kakaotalk", to="first")
         self.talks = 0

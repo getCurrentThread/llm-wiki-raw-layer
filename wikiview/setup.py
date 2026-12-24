@@ -233,7 +233,7 @@ class Facts:
         self.changes, self.blocked = skill_files()
         self.tasks = {name: bool(self.report.get("wiki", {}).get(name, {}).get("registered"))
                       for name in (*TASKS, "morning-brief", "schedule-refresh", "images")}
-        self.ingested = [name for name in self.vaults if status.ingested(site.data, name)]
+        self.ingested = [name for name in self.vaults if _ingested(site.data, name)]
         self.engine = (site.data / "jobs" / "engines.json").is_file() or bool(self.ingested)
         self.live = []          # the chosen apps that were not put off, known once their own cards are
 
@@ -242,6 +242,13 @@ class Facts:
         return (all(p["state"] == "ok" for p in self.programs if p["id"] != "claude")
                 and folder_problem(self.report)[0] != "git"
                 and not any(re.match(r"machine 0\.[12]:", line) for line in self.report["attention"]))
+
+
+def _ingested(data, name):
+    try:
+        return status.ingested(data, name)
+    except (OSError, ValueError):       # its state.json was cut off, or a run writes it: no one knows
+        return False
 
 
 def missing_vaults(data, apps):
@@ -368,12 +375,15 @@ def folder(data):
 
 
 def settings(data):
-    """(whether setup.json is there, what it says). Without it the apps that have a config count as chosen."""
+    """(whether setup.json is there, what it says). Without one that can be read the apps that have a config count as
+    chosen, and the next press writes it anew."""
+    there = {"v": 1, "apps": [app for app in APPS if registry.default_config(app).is_file()], "wiki": None,
+             "skipped": []}
     try:
-        return True, fsio.read_json(folder(data) / "setup.json")
-    except FileNotFoundError:
-        there = [app for app in APPS if registry.default_config(app).is_file()]
-        return False, {"v": 1, "apps": there, "wiki": None, "skipped": []}
+        found = fsio.read_json(folder(data) / "setup.json")
+    except (OSError, ValueError):
+        return False, there
+    return (True, found) if isinstance(found, dict) and there.keys() <= found.keys() else (False, there)
 
 
 def _store(site, change):
