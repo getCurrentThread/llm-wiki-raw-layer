@@ -23,6 +23,7 @@ from rawlayer.registry import default_config
 from tests.tools.test_bootstrap import run
 from tools import bootstrap as B
 from tools import elevate, setupkit
+from wikiview import server
 from wikiview import vault as V
 
 import hub_sync
@@ -356,6 +357,18 @@ class Vaults(Folder):
         before = {p: p.stat().st_mtime_ns for p in root.rglob("*")}
         self.assertEqual(run("vault", "dev-brain")[0], 2)
         self.assertEqual({p: p.stat().st_mtime_ns for p in root.rglob("*")}, before)
+
+    def test_a_folder_that_is_no_vault_is_left_alone_and_named_so(self):
+        for rel in ("second-brain/note.md", "dev-brain/wiki/index.md"):         # wiki/ alone is none either
+            (self.data / rel).parent.mkdir(parents=True)
+            (self.data / rel).write_text("mine", encoding="utf-8")
+        before = sorted(self.data.rglob("*"))
+        for name in setupkit.VAULTS:
+            rc, _out, err = run("vault", name)
+            self.assertEqual(rc, 2)
+            self.assertIn("no vault", err)
+            self.assertNotIn(name, server.Site(self.data).names())
+        self.assertEqual(sorted(self.data.rglob("*")), before)
 
     def test_a_stop_half_way_leaves_no_vault_and_the_next_one_finishes(self):
         with mock.patch.object(Path, "rename", side_effect=PermissionError), contextlib.suppress(AssertionError):

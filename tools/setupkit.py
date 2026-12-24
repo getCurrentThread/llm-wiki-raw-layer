@@ -17,7 +17,7 @@ administrator, the wiki layer's tasks and a new vault, as commands. Paths are pr
           what is still wrong}; refused when the ACL is fine
   tasks [install <name>... [--dry-run] [--replace]]   the wiki layer's tasks: tools/wikitasks.py
   vault <second-brain | dev-brain>   a new, empty vault in the data folder (llm.md 13.2); refused when its folder is
-          there. The text is tools/vault_templates/
+          there, whatever it holds. The text is tools/vault_templates/
 
 Exit codes: 0 ok | 3 needs attention: declined, failed, a code in the answer that is not 0, a task left alone | 2
 refused or usage, nothing done | 1 error."""
@@ -182,9 +182,11 @@ def protect(_a):
 
 def vault(a):
     """The folder is made beside its place and renamed: it is there whole, or not at all."""
+    from rawlayer.collect import is_vault  # noqa: PLC0415
     data = _data_folder()
     if (data / a.name).exists():
-        raise B.Refused(f"{a.name} is there already")
+        raise B.Refused(f"{a.name} is there already" if is_vault(data / a.name) else f"{a.name}: the data folder has "
+                        "something of that name that is no vault (schema.md and wiki/): the owner moves or renames it")
     part, today = data / f".{a.name}.part", datetime.date.today().isoformat()
     rules = (TEMPLATES / "rules.md").read_text(encoding="utf-8").rstrip("\n")
     for folder in ("raw/sources", *(f"wiki/{name}" for name in VAULTS[a.name])):

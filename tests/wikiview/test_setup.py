@@ -789,6 +789,16 @@ class Wiki(World):
         self.assertEqual(self.done(do="vault")["message"], setup_run.ALREADY)
         self.assertEqual((self.look()["wiki"]["vaults"], self.look()["wiki"]["missing"]), (["second-brain"], []))
 
+    def test_a_folder_of_that_name_that_is_no_vault(self):
+        self.set_up("discord", to="vault")
+        mine = self.put("llm-wiki-data/second-brain/notes.md", b"mine")
+        self.assertEqual((self.at(), self.look()["wiki"]["vaults"]), (("vault", None), []))
+        self.ends_with("no_vault", "이름을 바꾸거나 다른 곳으로 옮긴 뒤", do="vault")
+        self.assertEqual([p.name for p in mine.parent.iterdir()], ["notes.md"])
+        mine.parent.rename(self.data / "mine")
+        self.done(do="vault")
+        self.assertEqual(self.at(), ("engine", None))
+
     def test_the_engines(self):
         self.set_up("discord", to="engine")
         ask = {"do": "engine", "vaults": ["second-brain"], "engine": "claude-api"}
@@ -954,7 +964,7 @@ class Texts(unittest.TestCase):
         source = "".join(Path(m.__file__).read_text(encoding="utf-8") for m in (setup, setup_run))
         reasons = {*re.findall(r'Failed\("(\w+)"', source), *(reason for _p, reason in setup_run.WHY),
                    *setup_run.FETCH.values(), *setup.FOLDER,
-                   "differs", "disabled", "absent", "unread", "install", "unrun"}
+                   "differs", "disabled", "absent", "unread", "install", "unrun", "no_vault"}
         self.assertGreater(len(reasons), 40)
         for reason, app in itertools.product(sorted(reasons), (*setup.APPS, None)):
             with self.subTest(reason=reason, app=app):

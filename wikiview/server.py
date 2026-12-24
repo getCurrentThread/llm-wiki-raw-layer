@@ -25,6 +25,7 @@ from urllib.parse import parse_qsl
 
 from lint_structural import CODE, FM
 
+from rawlayer import collect
 from rawlayer.capture.publicout import fault
 from rawlayer.core.search import Fail
 
@@ -58,7 +59,7 @@ class Site:
         self.started, self.starting = {}, threading.Lock()      # vault -> the ingest.Started of this server
 
     def names(self):
-        return [name for name in vault.STATES if (self.data / name / "wiki").is_dir()]
+        return [name for name in vault.STATES if collect.is_vault(self.data / name)]
 
     def warm(self):
         """Read the vaults, then index them. The first read after a start of the machine takes seconds."""

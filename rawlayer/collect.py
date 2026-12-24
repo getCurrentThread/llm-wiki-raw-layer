@@ -141,6 +141,11 @@ def name(label, container):
     return f"{safe} ({hashlib.sha256(str(container).encode('utf-8')).hexdigest()[:8]})"
 
 
+def is_vault(folder):
+    """Whether a folder is a wiki vault: what `collect` writes to, and what the viewer shows."""
+    return (Path(folder) / "schema.md").is_file() and (Path(folder) / "wiki").is_dir()
+
+
 def target(project, data_parent, key="<p>_wiki_project"):
     """The vault root: set, under the protected data parent, and a wiki vault (schema.md and wiki/, llm.md 13.2)."""
     if not project:
@@ -148,7 +153,7 @@ def target(project, data_parent, key="<p>_wiki_project"):
     p = Path(project)
     if not p.resolve().is_relative_to(Path(data_parent).resolve()):
         raise Refused("the wiki project is not under the data parent")
-    if not ((p / "schema.md").is_file() and (p / "wiki").is_dir()):
+    if not is_vault(p):
         raise Refused("the wiki vault has no schema.md and wiki/: set it up first (llm.md 13.2)")
     return p
 

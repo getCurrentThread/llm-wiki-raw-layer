@@ -223,7 +223,7 @@ class Facts:
 
 
 def missing_vaults(data, apps):
-    return [name for name in STATES if name in {APPS[app].vault for app in apps} and not (data / name).exists()]
+    return [name for name in STATES if name in {APPS[app].vault for app in apps} and not collect.is_vault(data / name)]
 
 
 def skill_files():

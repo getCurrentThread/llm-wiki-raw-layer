@@ -554,11 +554,12 @@ def skills(job):
 
 
 def vaults(job):
-    missing = setup.missing_vaults(data(), setup.settings(data())[1]["apps"])
+    apps = setup.settings(data())[1]["apps"]
+    missing = setup.missing_vaults(data(), apps)
     for name in missing:
-        rc, out, err = job.run(BOOT, "vault", name)
-        if not (data() / name).exists():        # another one may have made it meanwhile
-            raise Failed(why(out + err) or "error")
+        _rc, out, err = job.run(BOOT, "vault", name)
+        if name in setup.missing_vaults(data(), apps):      # another one may have made it meanwhile
+            raise Failed("no_vault" if (data() / name).exists() else why(out + err) or "error")
     return bool(missing)
 
 
@@ -800,6 +801,8 @@ TEXTS = {
     "changed": "그사이 내용이 바뀌어 시작하지 않았습니다. 바뀐 수를 확인하고 다시 누릅니다.",
     "blocked": "직접 고친 파일이 있어 아무것도 설치하지 않았습니다. 목록에 보이는 그 파일을 다른 곳으로 옮긴 뒤 다시 누릅니다.",
     "vault": "위키 폴더가 없거나 비어 있습니다. ‘위키 폴더’ 단계부터 합니다.",
+    "no_vault": "데이터 폴더에 위키와 이름이 같은 폴더가 있지만 위키에 있어야 할 파일이 없어 그대로 두었습니다. 그 폴더의 이름을 바꾸거나 "
+                "다른 곳으로 옮긴 뒤 다시 누릅니다.",
     "setup": "{engine} 프로그램을 찾지 못했습니다. 설치한 뒤 다시 누릅니다.",
     "signin": "{engine}에 로그인되어 있지 않거나, 요금제가 아닌 방법으로 로그인되어 있습니다. 로그인 창에서 요금제를 쓰는 계정으로 로그인한 뒤 "
               "다시 누릅니다.",

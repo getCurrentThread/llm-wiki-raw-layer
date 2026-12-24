@@ -840,6 +840,7 @@ paths, which carry channel, room and session labels.
 
 **13.2 Vault (owner).** The vault is `<DATA_PARENT>\second-brain`; dev-brain, beside it, holds the Claude Code work.
 `python -s -B tools/bootstrap.py vault second-brain` (or `dev-brain`) makes one that is not there yet, with these files.
+A folder of that name that is no vault it leaves alone: **[human]** the owner moves or renames it.
 Its `purpose.md` says what the wiki is for, the output language and how people are to be named: the owner makes it theirs
 before the first ingest. Its `schema.md` holds the page types (every page cites its `sources`; no long quotes);
 `wiki\index.md` and `wiki\log.md` are the catalog and the log that ingest appends to.
