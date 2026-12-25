@@ -7,7 +7,6 @@ import html
 import json
 import re
 import sqlite3
-import subprocess
 import tempfile
 import time
 import unittest
@@ -18,8 +17,7 @@ from urllib.parse import quote, unquote
 from config.apps import GMAIL_EXCLUDED
 from rawlayer.capture import fsio
 from tests.wikiview import fixtures, ledgers, test_server, test_setup
-from tests.wikiview.edge import Edge
-from tests.wikiview.test_machine import EDGE
+from tests.wikiview.edge import EDGE, Edge, dump
 from wikiview import ingest, setup, setup_run, status
 
 import engines
@@ -33,19 +31,9 @@ OFFER = {"by": "", "plan": PLAN, "refused": None, "started": None,
 @unittest.skipUnless(EDGE.is_file(), "Edge draws the page")
 class Drawn(test_server.Served):
     def draw(self, script, given=None):
-        """The page after 25 s of its own time, which is much shorter here, in a tab that has the token. `script` is a
-        module and finds `given`."""
+        """The page 25 s after `script`, which finds `given`."""
         with tempfile.TemporaryDirectory(prefix="llmw-screen-", ignore_cleanup_errors=True) as disk:
-            for name, text in (("start.html", '<body><script type="module" src="/static/start.js"></script>'),
-                               ("start.js", f"sessionStorage.setItem('token', {json.dumps(self.httpd.token)});\n"
-                                            f"const given = {json.dumps(given)};\n{script}")):
-                fixtures.write(Path(disk, name), text)
-                self.httpd.files[f"/static/{name}"] = Path(disk, name)
-                self.addCleanup(self.httpd.files.pop, f"/static/{name}", None)
-            return subprocess.run(
-                [EDGE, "--headless=new", "--no-first-run", f"--user-data-dir={disk}/profile",
-                 "--virtual-time-budget=25000", "--dump-dom", f"http://{self.host}/static/start.html"],
-                capture_output=True, timeout=120).stdout.decode()
+            return dump(self.httpd, disk, f"const given = {json.dumps(given)};\n{script}", 25)
 
     def told(self, script, given=None):
         """What `script` gives to tell()."""

@@ -14,13 +14,11 @@ from pathlib import Path
 from unittest import mock
 from urllib.request import Request, urlopen
 
-from tests.wikiview import fixtures
+from tests.wikiview import edge, fixtures
 from wikiview import machine, server
 
 import engine_cli
 
-EDGE = Path(os.environ.get("ProgramFiles(x86)", ""), "Microsoft/Edge/Application/msedge.exe")
-run = subprocess.run            # Pc replaces it
 MACHINE = r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
 
 
@@ -199,21 +197,14 @@ class NoVault(Pc):
     def screen(self, address=""):
         """{title, view: the one that is open, rail: {view: whether it can be chosen}, list: whether the list of pages
         shows} at the address, in a tab that has the token."""
-        httpd = self.serve()
-        for name, text in (("start.html", '<script type="module" src="/static/start.js"></script>'), ("start.js", (
-                f"sessionStorage.setItem('token', '{httpd.token}'); location.replace({json.dumps('/' + address)})"))):
-            fixtures.write(self.disk / name, text)
-            httpd.files[f"/static/{name}"] = self.disk / name
-        dom = run([EDGE, "--headless=new", "--no-first-run", f"--user-data-dir={self.disk / 'profile'}",
-                   "--virtual-time-budget=10000", "--dump-dom", f"http://{httpd.hosts[0]}/static/start.html"],
-                  capture_output=True, timeout=120).stdout.decode()
+        dom = edge.dump(self.serve(), self.disk, f"location.replace({json.dumps('/' + address)})", 10)
         return {"title": re.search("<title>(.*?)</title>", dom)[1],
                 "view": re.search('<div class="view"[^>]* data-view="(.*?)"', dom)[1],
                 "rail": {name: "disabled" not in rest for name, rest in
                          re.findall(r'<button class="rail-btn" data-view="(\w+)"([^>]*)>', dom)},
                 "list": "hidden" not in re.search('<aside class="left[^>]*>', dom)[0]}
 
-    @unittest.skipUnless(EDGE.is_file(), "Edge draws the page")
+    @unittest.skipUnless(edge.EDGE.is_file(), "Edge draws the page")
     def test_the_shell(self):
         """It opens on the setup, also at the address of a view that needs a vault; those cannot be chosen."""
         for address in ("", "#/second-brain/progress/x", "#//setup/"):
@@ -223,7 +214,7 @@ class NoVault(Pc):
                 self.assertEqual((got["rail"]["setup"], got["rail"]["wiki"], got["rail"]["search"]),
                                  (True, False, False))
 
-    @unittest.skipUnless(EDGE.is_file(), "Edge draws the page")
+    @unittest.skipUnless(edge.EDGE.is_file(), "Edge draws the page")
     def test_the_shell_with_a_vault(self):
         fixtures.make(self.data)
         got = self.screen()

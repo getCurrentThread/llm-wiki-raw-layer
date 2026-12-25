@@ -1,16 +1,33 @@
 # -*- coding: utf-8 -*-
-"""A headless Edge that is pressed as its owner does it: the mouse and the keys go in where real ones do, by the
-DevTools protocol over two pipes."""
+"""A headless Edge: what it makes of a page, and one that is pressed as its owner does it: the mouse and the keys go in
+where real ones do, by the DevTools protocol over two pipes."""
 import contextlib
 import json
 import msvcrt
 import os
 import subprocess
 import time
+from pathlib import Path
+from unittest import mock
 
-from tests.wikiview.test_machine import EDGE
+from tests.wikiview import fixtures
 
+EDGE = Path(os.environ.get("ProgramFiles(x86)", ""), "Microsoft/Edge/Application/msedge.exe")
+run = subprocess.run            # test_machine.Pc replaces it
 KEYS = {"Enter": (13, "\r"), "Tab": (9, ""), "Delete": (46, ""), "ArrowRight": (39, "")}
+
+
+def dump(httpd, folder, script, seconds):
+    """The page after `seconds` of its own time, which is much shorter here, in a tab that has the token. `script` is a
+    module, and `folder` is for it and for the profile."""
+    files = {"start.html": '<body><script type="module" src="/static/start.js"></script>',
+             "start.js": f"sessionStorage.setItem('token', {json.dumps(httpd.token)});\n{script}"}
+    for name, text in files.items():
+        fixtures.write(Path(folder, name), text)
+    with mock.patch.dict(httpd.files, {f"/static/{name}": Path(folder, name) for name in files}):
+        return run([EDGE, "--headless=new", "--no-first-run", f"--user-data-dir={Path(folder, 'profile')}",
+                    f"--virtual-time-budget={seconds * 1000}", "--dump-dom", f"http://{httpd.hosts[0]}/static/start.html"],
+                   capture_output=True, timeout=120).stdout.decode()
 
 
 class Edge:
