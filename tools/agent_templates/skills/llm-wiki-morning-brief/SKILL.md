@@ -27,11 +27,11 @@ Never print or read back either file.
 
 ## By hand (from any folder; the scheduled run does none of this)
 
-- Preview without sending: `python -s -B {{SKILLS}}\llm-wiki-morning-brief\scripts\morning_brief.py --date <date> --print`
+- Preview without sending: `python -s -B {{SKILLS_POSIX}}/llm-wiki-morning-brief/scripts/morning_brief.py --date <date> --print`
 - Verify without sending: same with `--dry-run` (refreshes the Kakao token). Send: no flag (only on the owner's request).
 - `auth_failed` in run.log (e.g. the refresh token lapsed after two months without a run): run `--auth` again.
 - To regenerate a brief, delete `out\<date>.txt` first. To send a date again, delete `out\<date>.sent.json` first.
-- Tests: `python -s -B {{SKILLS}}\llm-wiki-morning-brief\scripts\test_morning_brief.py`
+- Tests: `python -s -B {{SKILLS_POSIX}}/llm-wiki-morning-brief/scripts/test_morning_brief.py`
 
 ## Headless run rules (`allowed` in morning_brief.py is the list)
 

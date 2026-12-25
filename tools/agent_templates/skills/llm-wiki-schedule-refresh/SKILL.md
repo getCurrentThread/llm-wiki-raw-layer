@@ -118,4 +118,4 @@ month list between its `auto:months` markers. All are `type: schedule` in `wiki/
 
 ## Test
 
-`python -s -B <skill folder>\scripts\test_<script>.py` for each of the three scripts.
+`python -s -B <skill folder>/scripts/test_<script>.py` for each of the three scripts.

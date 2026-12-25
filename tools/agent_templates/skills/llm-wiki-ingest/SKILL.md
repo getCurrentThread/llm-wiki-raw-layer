@@ -40,11 +40,11 @@ log. One source can touch 10–15 pages.
 ## The runner (`scripts/ingest_runner.py`)
 
 ```
-python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [--state DIR] [--app NAME ...] [--limit N] [--skip-oversize] [--engine NAME] [--model NAME] [--dry-run]
+python -s -B {{SKILLS_POSIX}}/llm-wiki-ingest/scripts/ingest_runner.py [--vault DIR] [--state DIR] [--app NAME ...] [--limit N] [--skip-oversize] [--engine NAME] [--model NAME] [--dry-run]
 ```
 
 - `--vault`/`--state`: default second-brain and `jobs\ingest`. For dev-brain pass both:
-  `--vault {{DATA}}\dev-brain --state {{DATA}}\jobs\ingest-dev`.
+  `--vault {{DATA_POSIX}}/dev-brain --state {{DATA_POSIX}}/jobs/ingest-dev`.
 - `--skip-oversize`: run no oversize part; their progress and status stay as they are.
 - It finds the files under `raw/sources/` (`.md`, `.txt`) that are new or changed since they were done (SHA-256),
   and sends them to the vault's engine one call at a time: consecutive files of one app, up to 8 files and 24,000
@@ -72,7 +72,7 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [
 - Way back: a run commits `wiki/`, `schema.md` and `purpose.md` before its calls (also when it has none), after each
   call and after hub-sync to a local git history outside the vault, `{{DATA}}\jobs\vault-history\<vault name>.git`. When
   a commit fails it makes no further call and exits 1 (reason in `run.log`).
-  - Look at a page: `git --git-dir={{DATA}}\jobs\vault-history\second-brain.git log -p -- wiki/<folder>/<page>.md`.
+  - Look at a page: `git --git-dir={{DATA_POSIX}}/jobs/vault-history/second-brain.git log -p -- wiki/<folder>/<page>.md`.
     Restore it: the same with `restore --source=<commit>` in place of `log -p`. Never run `git init` in a vault.
   - After a call, a page whose `type`, `title` or `created` changed, that lost a source or more than 20% of its body
     gets its old text back, and the sources it names count as not done; an `index.md` or `log.md` that lost a line
@@ -127,7 +127,7 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [
    - `wiki/log.md`: append at the end of the file `## [YYYY-MM-DD] ingest | Title` plus bullets, with Edit.
    - Items needing human judgment (contradiction, duplicate, missing page, suggestion): report them; do not invent
      them.
-3. **Check.** By hand: run `python -s -B {{SKILLS}}\llm-wiki-lint\scripts\lint_structural.py`
+3. **Check.** By hand: run `python -s -B {{SKILLS_POSIX}}/llm-wiki-lint/scripts/lint_structural.py`
    and fix broken links or frontmatter errors on the pages you touched. The runner does this check itself.
 4. **Hubs.** Do not add new pages to hub pages by hand: `hub_sync.py --force` places them (the runner runs it).
 
@@ -192,10 +192,10 @@ In a part call (the prompt says "part i of n of raw/sources/…, lines A-B"):
 ## Digests (dev-brain, `scripts/digest_runner.py`)
 
 ```
-python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\digest_runner.py --vault {{DATA}}\dev-brain [--state DIR] [--project P] [--month YYYY-MM] [--limit N] [--engine NAME] [--model NAME] [--dry-run]
+python -s -B {{SKILLS_POSIX}}/llm-wiki-ingest/scripts/digest_runner.py --vault {{DATA_POSIX}}/dev-brain [--state DIR] [--project P] [--month YYYY-MM] [--limit N] [--engine NAME] [--model NAME] [--dry-run]
 ```
 
-- A project vault: `--vault <repo>\.dev-brain --state {{DATA}}\jobs\digest\<id>` (the id is in
+- A project vault: `--vault <repo>/.dev-brain --state {{DATA_POSIX}}/jobs/digest/<id>` (the id is in
   `jobs\project-vaults\registry.json`; never share one state between two vaults). Nothing runs it automatically.
 
 - A project-month is the worklogs of project P whose period overlaps the month. Calls go by project, then month:
@@ -244,7 +244,7 @@ Plan D (`{{DATA}}\jobs\project-vaults\plan.md`): the Claude Code pages of a repo
 stays central; no LLM call moves anything.
 
 ```
-python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\project_vaults.py plan | apply [--only ID] [--attic] | mirror | hook
+python -s -B {{SKILLS_POSIX}}/llm-wiki-ingest/scripts/project_vaults.py plan | apply [--only ID] [--attic] | mirror | hook
 ```
 
 - `apply` and `mirror` run by themselves only after a dev-brain ingest run (section "The runner"). The task that starts
@@ -272,7 +272,7 @@ sub-hubs and 개인 생활. They hold only `- [[stem|title]]` lines under `##` s
 `## 출처` › `### <channel>`, and `## Related`. A page sits in one topic hub. Ingest never adds new pages to hubs;
 `scripts/hub_sync.py` does.
 
-- Run: `python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\hub_sync.py [--dry-run] [--force]`.
+- Run: `python -s -B {{SKILLS_POSIX}}/llm-wiki-ingest/scripts/hub_sync.py [--dry-run] [--force]`.
   - Task Scheduler `\llm-wiki\hub-sync` runs it every 15 minutes (pythonw, hidden).
   - Without `--force` it skips while an ingest run holds `jobs\ingest\ingest.lock`, while wiki files changed in
     the last 2 minutes, or when nothing changed since the last run.

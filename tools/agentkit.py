@@ -69,8 +69,9 @@ def values(found, home=None):
     run = f'python -s -B "{posix}/manage.py"'
     return {"PROJECT": str(PROJECT), "APPS": ", ".join(found), "RUN": run,
             "BOOT": f'python -s -B "{posix}/tools/bootstrap.py"', "DOC": f"{posix}/",
-            "DATA": str(settings.DATA_PARENT), "SKILLS": str(skills),
-            "SKILLS_POSIX": skills.as_posix()}     # for a Bash command: the shell eats a backslash
+            "DATA": str(settings.DATA_PARENT),
+            # for a command: Bash eats a backslash, PowerShell takes both
+            "DATA_POSIX": settings.DATA_PARENT.as_posix(), "SKILLS_POSIX": skills.as_posix()}
 
 
 def render(name, vals):

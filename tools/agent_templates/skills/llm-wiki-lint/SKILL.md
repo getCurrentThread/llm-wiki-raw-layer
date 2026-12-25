@@ -19,17 +19,17 @@ from it on 2026-11-08) is checked separately, with `--project`, and has its own 
 ## 1. Structural lint (script)
 
 ```
-python -s -B {{SKILLS}}\llm-wiki-lint\scripts\lint_structural.py [--project DIR] [--json]
+python -s -B {{SKILLS_POSIX}}/llm-wiki-lint/scripts/lint_structural.py [--project DIR] [--json]
 ```
 
-- Without `--project` it checks second-brain. For dev-brain: `--project {{DATA}}\dev-brain`.
+- Without `--project` it checks second-brain. For dev-brain: `--project {{DATA_POSIX}}/dev-brain`.
   Each vault resolves links only to its own pages; a link to the other vault is an `obsidian://` link, which the
   lint does not check.
 - dev-brain baseline after the split (2026-11-08): its stub pages (`tags: [stub]`) have no outlinks by design,
   and many source and worklog pages are orphans because the hub that listed them stayed in second-brain; the
   project entity pages and the monthly digests are their entry points. Do not report or fix stubs.
 - Project vaults (`<repo>\.dev-brain`, plan D; list in `{{DATA}}\jobs\project-vaults\registry.json`)
-  are checked one at a time: `--project <repo>\.dev-brain`. Their pages were moved byte for byte; every page they
+  are checked one at a time: `--project <repo>/.dev-brain`. Their pages were moved byte for byte; every page they
   link to that is elsewhere (dev-brain, another vault, `_attic`) has a stub, so the broken-link baseline is each
   vault's `dangling_links` in the move's report (`jobs\project-vaults\plan-run.json`, 0 at the move) and dev-brain's
   `central.dangling_links`. Do not fix the moved pages or the stubs (they point elsewhere by `obsidian://`).
@@ -48,7 +48,7 @@ python -s -B {{SKILLS}}\llm-wiki-lint\scripts\lint_structural.py [--project DIR]
 
 - The script honors the ignore settings in `lint-config.json` at the vault root (`ignoreOrphan`,
   `ignoreNoOutlinks`, `ignorePages`; there is none yet). If the user wants to exclude a page, offer to add it there.
-- Test: `python -s -B {{SKILLS}}\llm-wiki-lint\scripts\test_lint_structural.py`
+- Test: `python -s -B {{SKILLS_POSIX}}/llm-wiki-lint/scripts/test_lint_structural.py`
 
 ## 2. Semantic lint (LLM review)
 
