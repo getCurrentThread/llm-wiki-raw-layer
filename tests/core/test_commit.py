@@ -565,7 +565,7 @@ class TestSlim(Fresh):
         container, one that left, an origin that failed (all its containers leave) and its return (all of them come
         back), each against the fold; the facts table is that fold."""
         fx = self.fresh()
-        shape = []
+        shape, sizes = [], []
         for step in (lambda: None, lambda: None,
                      lambda: fx.a_put("c1", [item(1, "changed"), item(2, "가나다라 테스트")]),
                      lambda: fx.remove(fx.a, "c2"),
@@ -575,9 +575,10 @@ class TestSlim(Fresh):
             self.assertIn(capture(fx), (0, 75))
             m, size = self.written(fx)
             self.assertEqual(m["v"], 2)
+            sizes.append(size)
             shape.append({o: (len(d["changed"]), len(d["left"]), d["held"]) for o, d in m["origins"].items()})
             self.sound(fx)
-        self.assertLess(size, 2048)
+        self.assertLess(sizes[1], 2048)
         self.assertEqual(shape, [{"toy_a": (2, 0, 2), "toy_b": (2, 0, 2), "toy_m": (2, 0, 2)},
                                  {"toy_a": (0, 0, 2), "toy_b": (0, 0, 2), "toy_m": (0, 0, 2)},
                                  {"toy_a": (1, 0, 2), "toy_b": (0, 0, 2), "toy_m": (0, 0, 2)},
