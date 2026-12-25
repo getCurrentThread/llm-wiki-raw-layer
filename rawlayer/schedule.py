@@ -58,7 +58,7 @@ _LAST_STEP = "index"
 _CSV_HEAD = re.compile(r'^"([^"]*)","([^"]*)","([^"]*)","([^"]*)","([^"]*)","([^"]*)","([^"]*)"')
 # Last Result: the capture command's exit code (the capture step's) or a Task Scheduler code
 RESULTS = {0: "ok", 1: "capture error", 2: "capture refused", 3: "capture suspect",
-           75: "capture busy, or an origin skipped", 124: "capture timed out",
+           75: "capture busy, or an origin skipped",
            0x41301: "running now", 0x41303: "has not run yet", 0x41306: "stopped (time limit, or by hand)",
            0x80070002: "the interpreter or a file the action names was not found"}
 RESULT_OK = (0, 0x41301, 0x41303)
