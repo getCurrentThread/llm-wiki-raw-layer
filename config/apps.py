@@ -10,10 +10,12 @@ from appkit.setup import credential_file, defaults, existing_path
 from rawlayer.registry import App, Option, boolean, identifiers, nonnegative, text
 
 GMAIL_EXCLUDED = ["SPAM", "TRASH", "DRAFT", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_UPDATES"]
+GMAIL_BODY_BYTES = 128 * 1024
+GMAIL_PARTITION = 1000      # mails of one partition; what 0 means too
 
 
 def _body_bytes(value):
-    # nonnegative caps integers at 100000; the body default is 128 KiB.
+    # nonnegative caps integers at 100000, less than GMAIL_BODY_BYTES
     if type(value) is not int or not 0 <= value <= 16 * 1024 * 1024:
         raise ValueError("body byte limit")
     return value
@@ -65,8 +67,8 @@ APPS = {app.label: app for app in (
         options=(Option("gm_sync", False, boolean), Option("gm_imap_user", "", text),
                  Option("gm_imap_password_file", "", text), Option("gm_exclude_labels", GMAIL_EXCLUDED, identifiers),
                  Option("gm_volatile_labels", ["UNREAD"], identifiers),
-                 Option("gm_body_max_bytes", 131072, _body_bytes),
-                 Option("gm_partition_max_messages", 1000, nonnegative)),
+                 Option("gm_body_max_bytes", GMAIL_BODY_BYTES, _body_bytes),
+                 Option("gm_partition_max_messages", GMAIL_PARTITION, nonnegative)),
         wiki=("gm", "mail"),
         schedule={"task": r"\llm-wiki\gmail-capture", "start": "00:44", "every_hours": 3, "limit_hours": 1,
                   "description": "Capture Gmail archive and update its search index"},

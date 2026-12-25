@@ -7,7 +7,7 @@ import time
 import uuid
 from appkit.archive import (FetchError, atomic, bind, inside, load, locked, now, partition_stamp, read_token,
                             same_account)
-from config.apps import GMAIL_EXCLUDED as EXCLUDED
+from config.apps import GMAIL_BODY_BYTES, GMAIL_EXCLUDED as EXCLUDED, GMAIL_PARTITION
 from .imap import ImapClient
 from .origins import MAX_BYTES, gm_id
 from .mime import extract
@@ -106,7 +106,7 @@ def _publish(root, man, states, labels, disk):
 class Writer:
     def __init__(self, root, man, stats, cap):
         self.root, self.man, self.stats = root, man, stats
-        self.cap, self.chunk, self.bytes = cap or 1000, [], 0
+        self.cap, self.chunk, self.bytes = cap or GMAIL_PARTITION, [], 0
 
     def add(self, obj):
         size = len(json.dumps(obj, ensure_ascii=True, sort_keys=True).encode("ascii")) + 2
@@ -128,8 +128,8 @@ class Writer:
         self.chunk, self.bytes = [], 0
 
 
-def sync(root, client, exclude_labels=EXCLUDED, volatile_labels=("UNREAD",), body_max_bytes=131072,
-         partition_max_messages=1000, max_items=0, time_budget=3000):
+def sync(root, client, exclude_labels=EXCLUDED, volatile_labels=("UNREAD",), body_max_bytes=GMAIL_BODY_BYTES,
+         partition_max_messages=GMAIL_PARTITION, max_items=0, time_budget=3000):
     """Every run lists the whole mailbox (IMAP keeps no change history), fetches the eligible messages the archive
     lacks, and rewrites each listed message's labels. Only a run that fetched all of them retires missing IDs."""
     root, stamp = Path(root), now()

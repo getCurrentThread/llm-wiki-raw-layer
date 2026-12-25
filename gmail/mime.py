@@ -6,6 +6,7 @@ from email.parser import BytesParser
 from html.parser import HTMLParser
 from urllib.parse import urlsplit, urlunsplit
 from appkit.archive import FetchError
+from config.apps import GMAIL_BODY_BYTES
 from .origins import gm_id, MAX_MS
 
 
@@ -57,7 +58,7 @@ def clean_text(value):
     return "\n".join(" ".join(line.split()) for line in value.splitlines() if line.strip())
 
 
-def extract(obj, body_max_bytes=131072):
+def extract(obj, body_max_bytes=GMAIL_BODY_BYTES):
     if gm_id(obj.get("id")) is None or gm_id(obj.get("threadId")) is None:
         raise FetchError("bad_response")
     try:
