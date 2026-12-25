@@ -14,7 +14,10 @@ import re
 
 from rawlayer.capture import fsio
 
-CHATLOG_RE = re.compile(r"chatLogs_(\d+)\.edb", re.IGNORECASE)
+CHATLOG_RE = re.compile(r"chatLogs_(\d+)\.edb", re.IGNORECASE)     # in a store's relpath
+ROOM_FILE = re.compile(r"chatLogs_([0-9]+)\.edb")                 # a room's file: what a capture reads (fullmatch)
+LIST_FILE = "chatListInfo.edb"
+LIST_REL = "chat_data\\" + LIST_FILE
 
 
 # ----------------------------------------------------------------- 미니 CBOR 디코더

@@ -44,9 +44,10 @@ import struct
 
 from Crypto.Cipher import AES
 
+from .wincrypt import PAGE, SC_RESERVE
+
 KW_IV = b"\xa6" * 8                      # RFC 3394 기본 IV(ICV)
 DEK_BYTES = 32
-
 
 
 # ----------------------------------------------------------------- HKDF (RFC 5869)
@@ -116,23 +117,23 @@ def root_status(root: bytes, store: dict, deks: dict | None = None) -> dict:
             "partial": 0 < ok < total}
 
 
-def verify_dek(dek: bytes, edb_path: str, page: int = 4096, reserve: int = 80) -> bool:
+def verify_dek(dek: bytes, edb_path: str) -> bool:
     """DEK가 이 .edb 를 여는지 — page1 SQLCipher 헤더 오라클.
     복호화한 page1 본문 첫 바이트들이 SQLite 헤더(page_size 4096 BE, reserve 80,
     인코딩 64/32/32)와 일치하는지 본다. 우연 일치 확률은 무시 가능(~2^-40)."""
     try:
         with open(edb_path, "rb") as f:
-            head = f.read(page)
+            head = f.read(PAGE)
     except OSError:
         return False
-    if len(head) < page - reserve + 16:
+    if len(head) < PAGE - SC_RESERVE + 16:
         return False
-    ct = head[16:page - reserve]
-    iv = head[page - reserve:page - reserve + 16]
+    ct = head[16:PAGE - SC_RESERVE]
+    iv = head[PAGE - SC_RESERVE:PAGE - SC_RESERVE + 16]
     pt = AES.new(dek, AES.MODE_CBC, iv).decrypt(ct)
     return (pt[0:2] == b"\x10\x00"          # page_size = 4096 (BE)
             and pt[2] in (1, 2) and pt[3] in (1, 2)
-            and pt[4] == reserve             # reserved = 80
+            and pt[4] == SC_RESERVE          # reserved = 80
             and pt[5:8] == b"\x40\x20\x20")  # max/min payload·leaf 64/32/32
 
 

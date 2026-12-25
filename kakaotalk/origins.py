@@ -22,6 +22,7 @@ from rawlayer.capture import fsio
 from rawlayer.core.capture import Guard, Policy
 
 from . import state as kstate
+from .keystore import ROOM_FILE
 from .readers import dumper, out
 
 
@@ -58,7 +59,7 @@ def edb_peak(inputs):
     d = Path(inputs.edb_dir)
     if d.is_dir():
         for p in d.iterdir():
-            if p.name.startswith("chatLogs_") and p.name.endswith(".edb"):
+            if ROOM_FILE.fullmatch(p.name):
                 room = max(room, fsio.size(p) + fsio.size(p.with_name(p.name + "-wal")))
     return 2 * room
 

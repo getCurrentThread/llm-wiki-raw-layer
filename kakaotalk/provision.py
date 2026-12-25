@@ -15,7 +15,6 @@ import contextlib
 import hmac
 import json
 import os
-import re
 import subprocess
 import time
 from pathlib import Path
@@ -197,8 +196,8 @@ def scan_fallback(udir, keyed_chats, note, have=()) -> dict:
     names = sorted(os.listdir(chat_data)) if os.path.isdir(chat_data) else []
     for name in names:
         p = os.path.join(chat_data, name)
-        if name == "chatListInfo.edb":
-            if "chat_data\\chatListInfo.edb" in have:
+        if name == kv.LIST_FILE:
+            if kv.LIST_REL in have:
                 continue
         else:
             cid = kv.chatid_of_relpath(name)
@@ -376,7 +375,7 @@ def provision(cfg, note, restart_client=False, scan=False, root_file=None) -> li
     # a room is read only when its keystore entry holds a verified key, so count those against the room files
     keyed = sum(1 for relpath in kept if opened(kept, relpath))
     # the capture's room files: chatLogs_<digits>.edb only (chatListInfo.edb, cli_http_*.edb etc. are not rooms)
-    rooms = sorted(n for n in os.listdir(os.path.join(udir, "chat_data")) if re.fullmatch(r"chatLogs_[0-9]+\.edb", n)) \
+    rooms = sorted(n for n in os.listdir(os.path.join(udir, "chat_data")) if kv.ROOM_FILE.fullmatch(n)) \
         if udir and os.path.isdir(os.path.join(udir, "chat_data")) else []
     keyed = min(keyed, len(rooms))
     if rooms and keyed == len(rooms):

@@ -19,7 +19,6 @@ title-bearing columns, so a room record changes only when its title does."""
 import functools
 import hashlib
 import json
-import re
 import secrets
 import sqlite3
 import struct
@@ -32,19 +31,15 @@ from rawlayer.capture import canon, fsio
 from rawlayer.core.capture import Failed
 
 from . import dumper
-from .. import keychain, keystore, provision, roomlist
+from .. import keychain, keystore, provision, roomlist, wincrypt
 from ..state import base_for, edb_salt
 
-PAGE = 4096
-RESERVE = 80
+PAGE, RESERVE = wincrypt.PAGE, wincrypt.SC_RESERVE
 CT_END = PAGE - RESERVE            # 4016
 IV_END = CT_END + 16               # 4032
 FRAME = 24 + PAGE
 SQLITE_MAGIC = b"SQLite format 3\x00"
 WAL_MAGICS = (0x377F0682, 0x377F0683)
-_FILE = re.compile(r"^chatLogs_([0-9]+)\.edb$")
-LIST_FILE = "chatListInfo.edb"
-LIST_REL = "chat_data\\" + LIST_FILE
 ATTEMPTS = 3
 
 
@@ -298,7 +293,7 @@ def edb_containers(ctx):
     # best-effort: the chat list only titles the rooms and the user database (nickName; the owner's own alias only
     # where the account has none) only names senders, so a missing key or an unreadable file is never an error
     notes = ctx.notes
-    if titles := read(d / LIST_FILE, LIST_REL, roomlist.chat_titles):
+    if titles := read(d / keystore.LIST_FILE, keystore.LIST_REL, roomlist.chat_titles):
         notes["titled"] = len(titles)
     if names := read(d.parent / USERS_FILE, USERS_FILE, roomlist.user_names):
         notes["named"] = len(names)
@@ -309,7 +304,7 @@ def edb_containers(ctx):
     for name in sorted(p.name for p in d.iterdir()):  # no chat_data directory is a broken input (origin error)
         if not name.endswith(".edb"):
             continue
-        m = _FILE.fullmatch(name)
+        m = keystore.ROOM_FILE.fullmatch(name)
         if not m:
             notes["not_room"] += 1
             continue
