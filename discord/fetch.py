@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import re
 import zlib
-from appkit.archive import FetchError, atomic, inside, load, locked, now, partition_stamp
+from appkit.archive import PARTITION_ROWS, FetchError, atomic, inside, load, locked, now, partition_stamp
 from .origins import snowflake_ms
 from .origins import _safe_rel, msg_native
 
@@ -224,8 +224,8 @@ def sync(root, source, patterns=(), selected=(), max_items=0):
                   "name": name, "topic": raw.get("topic", old.get("topic")), "category": old.get("category"),
                   "category_id": old.get("category_id"), "files": list(old["files"]),
                   "last_message_id": str(max([int(m["id"]) for m in values] + [int(old.get("last_message_id") or "0")])), "error": ""}
-            for start in range(0, len(delta), 10000):
-                chunk = delta[start:start + 10000]
+            for start in range(0, len(delta), PARTITION_ROWS):
+                chunk = delta[start:start + PARTITION_ROWS]
                 bucket = old["files"][0].split("/")[1] if old["files"] else gid
                 rel = f"exports/{bucket}/{cid}/{partition_stamp(ch['files'])}.json"
                 atomic(root, root / rel, {"guild": guild, "channel": {"id": cid, "name": name, "type": ch["type"]},

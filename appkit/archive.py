@@ -10,6 +10,8 @@ import sys
 
 from rawlayer.capture import fsio
 
+PARTITION_ROWS = 10_000     # rows of one immutable partition: the writers cut there, partitions() refuses more
+
 
 class FetchError(ValueError):
     def __init__(self, category, status=None):
@@ -132,7 +134,8 @@ def partitions(root, files, safe, within, items, count, owner, mismatch, project
                 raise ValueError("path")
             obj = strict_json(fsio.read_shared(path))
             values = obj.get(items)
-            if not isinstance(values, list) or len(values) > 10000 or not all(isinstance(v, dict) for v in values):
+            if not isinstance(values, list) or len(values) > PARTITION_ROWS \
+                    or not all(isinstance(v, dict) for v in values):
                 raise ValueError(items)
             if type(obj.get(count)) is not int or obj[count] != len(values):
                 return "count_mismatch", []

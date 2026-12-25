@@ -158,8 +158,8 @@ def _sync(root, claude_dir, max_items=0, full=False, clock=None):
                     known.add(row["uuid"])
             container = {"id": cid, "kind": kind, "session": session, "agent": agent, "project": project,
                          "files": list(old["files"])}
-            for start in range(0, len(rows), 10000):
-                chunk = rows[start:start + 10000]
+            for start in range(0, len(rows), archive.PARTITION_ROWS):
+                chunk = rows[start:start + archive.PARTITION_ROWS]
                 partition = f"exports/{cid}/{archive.partition_stamp(container['files'])}.json"
                 archive.atomic(root, root / partition,
                                {"container": cid, "rows": chunk,
