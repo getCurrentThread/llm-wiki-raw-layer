@@ -186,7 +186,7 @@ class Export(Project):
             with self.subTest(layout=layout):
                 files, *_ = W.plan(layout, [(c, *v) for c, v in data.items()], s.parse_tz(W.TZ), (), "", "2026-10")
                 (rel, entries), = files.items()
-                plain = W.render("toy", layout, rel, entries, s.parse_tz(W.TZ))
+                plain = W.render("toy", layout, entries, s.parse_tz(W.TZ))
                 self.assertEqual(self.export(data, layout, dry_run=True)["redacted"], n)
                 self.assertEqual(self.export(data, layout)["redacted"], n)
                 text = (self.project / "raw/sources/toy" / rel).read_text(encoding="utf-8")

@@ -221,7 +221,7 @@ def _front(**kv):
     return "---\n" + "".join(f"{k}: {json.dumps(v, ensure_ascii=False)}\n" for k, v in kv.items()) + "---\n\n"
 
 
-def render(app, kind, key, entries, tz):
+def render(app, kind, entries, tz):
     """One source file's Markdown."""
     units = [u for _, _, us in entries for u in us]
     span = dict(records=len({u[0] for u in units}), first=core.fmt_ts(min(u[1] for u in units), tz),
@@ -316,7 +316,7 @@ def export(app, kind, search, con, project, include=(), since="", dry_run=False,
     if undated:
         rep["undated"] = undated
     for key, entries in sorted(files.items()):
-        text, n = redact(render(app, kind, key, entries, tz))
+        text, n = redact(render(app, kind, entries, tz))
         rep["redacted"] += n
         changed = write(root, root / key, text.encode("utf-8"), dry_run)
         rep["written" if changed else "unchanged"] += 1
