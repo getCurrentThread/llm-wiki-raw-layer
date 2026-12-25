@@ -23,9 +23,8 @@ class Fixture:
         self.write_config()
 
     def write_config(self, **extra):
-        (self.base / "frozen").mkdir(exist_ok=True)
         self.data_root.mkdir(exist_ok=True)
-        cfg = {"v": 1, "impl": "claude", "data_root": str(self.data_root), "inputs_root": str(self.base / "frozen"),
+        cfg = {"v": 1, "impl": "claude", "data_root": str(self.data_root),
                "sources": {"mm_archive": str(self.mm)}, "mm_exclude_patterns": [], **extra}
         self.config_path.write_text(json.dumps(cfg), encoding="utf-8")
         return self.config_path
