@@ -304,9 +304,9 @@ class Command(Project):
         search = importlib.import_module(T.TOY + ".search")
         export = W.export
         with registry.use([T.TOY]), contextlib.redirect_stdout(io.StringIO()) as out, \
-                contextlib.redirect_stderr(io.StringIO()) as err, \
+                contextlib.redirect_stderr(io.StringIO()) as err, contextlib.closing(index(CHAT)) as con, \
                 mock.patch.dict(search.APP, hooks(CHAT)), \
-                mock.patch.object(s, "open_search", return_value=(index(CHAT), {}, {"stale": stale})), \
+                mock.patch.object(s, "open_search", return_value=(con, {}, {"stale": stale})), \
                 mock.patch.object(s, "stale_note", return_value=None), \
                 mock.patch.object(W, "export", lambda *a, **kw: export(*a, now=NOW, **kw)), \
                 mock.patch.object(command, "is_system", return_value=False):
