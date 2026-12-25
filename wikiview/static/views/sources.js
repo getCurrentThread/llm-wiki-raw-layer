@@ -91,7 +91,7 @@ function makeTree(vault) {
     return fold;
   }
 
-  // A folder of one file is shown as that file: dev-brain has 1,444 of them, a session each.
+  // A folder of one file is shown as that file: dev-brain has more than a thousand, a session each.
   const container = ([name, files]) => files.length === 1 ? file(files[0], name.replace(HASH, ""), label(files[0]))
     : group(`${files[0].app}/${name}`, name.replace(HASH, ""), files, false, () => files.map(plain));
   const app = ([name, files]) => group(name, name || "기타", files, true, () => {

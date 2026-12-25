@@ -129,7 +129,7 @@ def page(site, query, _body):
 
 
 def page_answer(site, v, p):
-    """What /api/page answers for the Page p of the Vault v; a save answers with it too."""
+    """What /api/page answers for the Page p of the Vault v."""
     related = [(name, vault.resolve(v, name)) for name in p.related]
     return {"key": p.key, "title": p.title, "type": p.type, "created": p.created, "updated": p.updated,
             "tags": p.tags, "path": _path(v, p), "text": p.text, "sha256": p.sha256, "locked": p.locked,

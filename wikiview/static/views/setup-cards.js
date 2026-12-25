@@ -429,7 +429,7 @@ const KEYS = {"claude-api": "https://platform.claude.com/keys/api-keys",
 
 // ---------- the tasks of the wiki
 
-/** [what it does, when it runs] of the tasks that belong to the owner. */
+/** [name, when it runs, what it does] of the tasks that belong to the owner. */
 export const TASKS = {
   "wiki-ingest": ["위키 정리", "매일 새벽 3시", "새로 보낸 글을 엔진이 읽고 위키 페이지를 씁니다."],
   "hub-sync": ["새 페이지 분류", "15분마다", "새 페이지를 알맞은 목록 페이지에 넣습니다. AI를 쓰지 않습니다."],
