@@ -8,7 +8,7 @@ gmail, discord, notion, claudecode(Claude Code 대화 기록)도 같은 방식�
 
 | | 읽기(수집과 검색) | 쓰기(전송) |
 |---|---|---|
-| Mattermost | REST API v4로 내가 볼 수 있는 채널과 DM | 채널·DM에 글과 답글, 채널·멤버·웹훅 만들기 |
+| Mattermost | REST API v4로 내가 들어가 있는 채널과 DM | 채널·DM에 글과 답글, 채널·멤버·웹훅 만들기 |
 | 카카오톡 | 이 PC에 로그인된 PC 카톡의 로컬 DB | 내 계정으로 한 번에 한 건, UTF-8 200바이트까지의 일반 텍스트 |
 
 ## 쓰기 전에 알아 둘 점
@@ -26,7 +26,9 @@ gmail, discord, notion, claudecode(Claude Code 대화 기록)도 같은 방식�
 - 카카오톡 읽기와 전체 테스트: `pip install pycryptodome`
 - 카카오톡 쓰기: `pip install frida`
 
-프로젝트 폴더는 사용자 폴더(`%USERPROFILE%`) 아래에 두고, 모든 명령은 그 폴더에서 실행합니다. 받은 상태를 먼저 확인합니다.
+프로젝트 폴더는 사용자 폴더(`%USERPROFILE%`) 아래에 두고, 모든 명령은 그 폴더에서 실행합니다. 폴더 이름은
+`llm-wiki-raw-layer` 그대로 두세요. 자동으로 실행되는 위키 스킬이 `%USERPROFILE%\llm-wiki-raw-layer`를 찾으므로, 이름이 다르면
+그 스킬은 실행되지 않습니다. 받은 상태를 먼저 확인합니다.
 
 ```powershell
 python -s -B manage.py test
@@ -38,7 +40,8 @@ python -s -B manage.py check
 ## Mattermost 읽기
 
 1. `python -s -B manage.py setup mattermost`로 데이터 폴더와 `config.json`을 만듭니다.
-2. `config.json`의 `mm_url`에 서버의 `https://` 주소를 적습니다.
+2. `config.json`의 `mm_url`에 서버의 `https://` 주소를 적습니다. `mm_exclude_patterns`에는 수집하지 않을 채널 이름의 일부를 적고, 없으면 `[]`로
+   둡니다.
 3. `python -s -B -m mattermost.fetch --login --config <CFG>`로 로그인합니다. 비밀번호는 저장하지 않고 세션 토큰만 남깁니다.
 4. `config.json`의 `mm_sync`를 `true`로 바꿉니다.
 5. `python -s -B manage.py capture mattermost --config <CFG>`로 수집합니다. 처음에는 전체 기록을 받으므로 여러 번 실행해야 할
@@ -69,7 +72,7 @@ python -s -B manage.py view
 
 데이터 폴더에 있는 위키(`second-brain`, `dev-brain`)를 브라우저에서 읽고, 검색하고, 고칩니다. 페이지 사이의 연결은 그래프로, 위키
 정리의 진행 상황은 표로 보여 줍니다. 수집한 메시지도 앱, 보낸 사람, 날짜를 골라 찾을 수 있고, 위키 정리는 진행 화면에서 예상 비용을 확인한 뒤
-바로 시작할 수 있습니다. 이 PC에서만 열리며 Ctrl+C로 끝냅니다. 출력되는 주소에는 키가 들어 있으니 공유하지 마세요. 위키 폴더가
+바로 시작할 수 있습니다. 설정 화면에서는 앱 설정, 첫 수집, 예약 등록, 위키 준비를 버튼으로 하나씩 진행합니다. 이 PC에서만 열리며 Ctrl+C로 끝냅니다. 출력되는 주소에는 키가 들어 있으니 공유하지 마세요. 위키 폴더가
 아직 없으면 실행되지 않습니다.
 
 터미널 없이 열려면 실행 파일을 한 번 만들어 둡니다.
@@ -121,7 +124,7 @@ python -s -B -m kakaotalk.admin send --template <TPL> --room "방 이름" --mess
 | `manage.py` | 모든 명령의 시작점: `setup`, `capture`, `search`, `check`, `schedule`, `collect`, `images`, `view`, `app`, `test` |
 | `rawlayer/` | 앱 공통 코어: 원장, 색인, 검색 |
 | `appkit/` | 앱들이 함께 쓰는 보조 코드 |
-| `mattermost/`, `kakaotalk/` 등 | 앱별 수집(`origins.py`), 검색(`search.py`), 전송(`admin.py`) |
+| `mattermost/`, `kakaotalk/` 등 | 앱별 수집(`fetch.py`, `origins.py`), 검색(`search.py`), 전송(`admin.py`) |
 | `wikiview/` | 위키를 읽고 고치는 뷰어(`manage.py view`, 창으로 여는 `manage.py app`) |
 | `tools/` | 점검 도구 `bootstrap.py`, `llm-wiki.exe`를 만드는 `build_exe.py`, Claude Code 스킬 템플릿 |
 | `llm.md` | AI 에이전트에게 설치를 맡길 때 읽히는 운영 안내서(영문) |
