@@ -27,7 +27,7 @@ from kakaotalk import provision
 from rawlayer import cli, conf, registry, schedule
 from rawlayer.capture import fsio, paths, precheck
 from rawlayer.capture.config import ConfigError
-from tests.tools.test_bootstrap import Home
+from tests.tools.test_bootstrap import Home, icacls
 from tools import bootstrap as B
 from tools import elevate
 from wikiview import ingest, machine, server, setup, setup_run
@@ -525,8 +525,8 @@ class TheWay(World):
         shutil.rmtree(setup.folder(self.data))
         self.store, self.pc, self.installed = {}, "new", self.time().timestamp() + 60
         self.ahead = 2
-        self.addCleanup(self.icacls, "/reset")
-        self.icacls("/deny", f"*{fsio.token_user_sid()}:(OI)(CI)(RD)")
+        self.addCleanup(icacls, self.data, "/reset")
+        icacls(self.data, "/deny", f"*{fsio.token_user_sid()}:(OI)(CI)(RD)")
         with self.assertRaises(PermissionError):
             os.listdir(self.data)
 
@@ -559,9 +559,6 @@ class TheWay(World):
         self.assertEqual(self.at(), ("register", None))
         self.done(do="register", replace=[])
         self.assertEqual(sorted(self.store), sorted(rf"\llm-wiki\{app}-capture" for app in apps))
-
-    def icacls(self, *args):
-        subprocess.run([str(conf.system_dir() / "icacls.exe"), str(self.data), *args], check=True, capture_output=True)
 
     def test_what_was_put_off_puts_off_what_needs_it(self):
         self.set_up("discord", to="register")
@@ -1666,14 +1663,14 @@ class Process(unittest.TestCase):
                      "jobs/engines.json", "jobs/ingest/state.json"):
             (self.data / file).parent.mkdir(parents=True, exist_ok=True)
             (self.data / file).write_text("{}")
-        self.addCleanup(self.icacls, "/reset")
+        self.addCleanup(icacls, self.data, "/reset")
         installed = {(B.version_of([exe, "--version"], 30) or ())[:2]: exe for exe in machine._pythons()}
         for version in ((3, 12), (3, 13), (3, 14)):
             with self.subTest(python=version):
                 if version not in installed:
                     self.skipTest("it is not installed")
-                self.icacls("/reset")
-                self.icacls("/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F")
+                icacls(self.data, "/reset")
+                icacls(self.data, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F")
                 doctor, *answers = self.on(installed[version], "-c", LOCKED, str(self.data))
                 self.assertTrue(doctor["machine"]["data_parent"]["locked"])
                 self.assertEqual({entry["config"]["exists"] for entry in doctor["apps"].values()}, {False})
@@ -1683,10 +1680,6 @@ class Process(unittest.TestCase):
                 self.assertEqual(self.on(installed[version], "tools/bootstrap.py", "protect"),
                                  {"elevated": None, "acl": "ok"})
                 self.assertEqual((self.data / config).read_text(), "{}")
-
-    def icacls(self, *args):
-        subprocess.run([str(conf.system_dir() / "icacls.exe"), str(self.data), *args], check=True, capture_output=True,
-                       creationflags=subprocess.CREATE_NO_WINDOW)
 
     def on(self, python, *argv):
         """What a program of the project prints on that Python."""
