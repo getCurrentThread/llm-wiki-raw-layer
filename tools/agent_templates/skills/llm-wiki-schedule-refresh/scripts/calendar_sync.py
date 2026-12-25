@@ -28,7 +28,7 @@ STATE = DATA / "calendar.json"
 BRIEF = pathlib.Path(__file__).resolve().parents[2] / "llm-wiki-morning-brief" / "scripts"
 API = "https://kapi.kakao.com/v2/api/calendar"
 KST = dt.timezone(dt.timedelta(hours=9))     # Korea has no DST
-WINDOW = 30                                  # days ahead, today included
+WINDOW = 30                                  # days ahead of today
 DAY_START, DAY_END = "09:00", "18:00"
 # shortcut: one event per category per day (the key is date|category); give it a slot if two ever share a day
 
@@ -47,7 +47,7 @@ def check(e, today, categories):
     except (KeyError, ValueError):
         return "bad date"
     if not today <= d <= today + dt.timedelta(days=WINDOW):
-        return "outside today..+30 days"
+        return f"outside today..+{WINDOW} days"
     if not e.get("title"):
         return "no title"
     if e.get("start"):
@@ -59,7 +59,7 @@ def check(e, today, categories):
         if s % 5 or t % 5:
             return "time not in 5-minute steps"
         if not hm(DAY_START) <= s < t <= hm(DAY_END):
-            return "not within 09:00-18:00"
+            return f"not within {DAY_START}-{DAY_END}"
     return None
 
 
