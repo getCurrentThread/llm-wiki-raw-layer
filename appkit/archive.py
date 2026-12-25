@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 import sys
 
-from rawlayer.capture.fsio import lock_fd, unlock_fd
 from rawlayer.capture import fsio
 
 
@@ -59,7 +58,6 @@ def atomic(root, path, value, immutable=False, skip_same=False):
     retried as capture retries its own replaces (a reader or a scanner may hold the old file). skip_same: leave a
     file that already holds exactly these bytes alone (only for a file whose mtime no record carries)."""
     import uuid
-    from rawlayer.capture.fsio import fsync_write, replace_retry
     path = inside(root, path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if immutable and path.exists():
@@ -74,9 +72,9 @@ def atomic(root, path, value, immutable=False, skip_same=False):
             pass                    # absent or unreadable: written as always
     tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     try:
-        fsync_write(tmp, value)
+        fsio.fsync_write(tmp, value)
         try:
-            replace_retry(tmp, path)
+            fsio.replace_retry(tmp, path)
         except PermissionError:
             raise FetchError("archive_busy") from None
     finally:
@@ -164,13 +162,13 @@ def locked(root):
             fh.flush()
         fh.seek(0)
         try:
-            lock_fd(fh.fileno())
+            fsio.lock_fd(fh.fileno())
         except OSError:
             raise FetchError("collector_busy") from None
         try:
             yield
         finally:
-            unlock_fd(fh.fileno())
+            fsio.unlock_fd(fh.fileno())
 
 
 def _digest(ident):
