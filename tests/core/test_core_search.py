@@ -760,7 +760,8 @@ class TestOutputForms(unittest.TestCase):
     def test_search_all_passes_on_a_query_after_the_end_of_the_options(self):
         """`search all ... -- QUERY`, the form that the refusal of a query starting with "-" names: every app gets the query
         and the options that `search all` adds."""
-        for argv in (["--limit", "3", "--", "-w b"], ["--limit", "3", "b"], ["b", "--limit", "3", "--since", "7d"]):
+        for argv in (["--limit", "3", "--", "-w b"], ["--limit", "3", "b"], ["b", "--limit", "3", "--since", "7d"],
+                     ["b", "--limit", "3", "--sor", "newest"]):     # a shortened option does not reach the app alone
             asked = []
 
             def fake_run(cmd, **_kw):
@@ -769,7 +770,8 @@ class TestOutputForms(unittest.TestCase):
             with self.subTest(argv=argv), mock.patch("subprocess.run", fake_run), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(search_cmd.search_all(["toy"], argv), 0)
                 a, = asked
-                self.assertEqual((a.query, a.limit, a.json, a.max_text), ("-w b" if "--" in argv else "b", 3, True, 0))
+                self.assertEqual((a.query, a.limit, a.json, a.max_text, a.sort),
+                                 ("-w b" if "--" in argv else "b", 3, True, 0, "rank"))
 
     def test_cut_texts(self):
         """For all rows (context rows nested in them) holding strings, other values or none under "text", "tools",
