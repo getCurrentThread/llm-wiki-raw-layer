@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """kakaotalk's side of `manage.py setup` (setup_defaults / setup_provision): the config's default source paths,
 and the inputs the app derives itself (the root key and the keystore). `setup --provision` reruns
-it on an existing config.json (the recovery path when a credential rotated), with `--scan` (the client's memory
-fallback), `--root` (a root file to install, verified first) and `--restart-client`.
+it on an existing config.json (the recovery path when a credential rotated), with `--scan` (the keys of single rooms
+from the client's memory too; the root is looked for there without it), `--root` (a root file to install, verified first)
+and `--restart-client`.
 
 The root is the one input capture cannot read anywhere else: every room's DEK is wrapped under it, and no on-disk
 artifact holds it. It is installed from `--root`, kept, or scanned from the running client's memory, in that

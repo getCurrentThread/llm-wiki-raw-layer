@@ -24,7 +24,9 @@ searches is in the code: `kakaotalk/origins.py` (two origins, `backup_decrypted`
 - Rooms that read as `no_key` mean a rotated root (logout, re-login, device added): rerun
   `manage.py setup kakaotalk --provision --scan` (the running client's memory) or `--root <hex file>` (verified
   before it is installed). A key of the keystore that still opens its room stays when the new keystore has none for it.
-- Never run the memory scan unless the owner asks.
+- Never run the memory scan unless the owner asks. `--scan` adds the keys of single rooms; the root is looked for in the
+  memory of a running client without it too, by every `setup kakaotalk` (`--provision` or not) without `--root` that finds
+  no live root installed. With the client closed nothing is scanned.
 
 ## Administration (admin.py)
 
