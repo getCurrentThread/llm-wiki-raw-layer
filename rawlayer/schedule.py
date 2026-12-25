@@ -390,8 +390,7 @@ def install(a, app):
     problem = python_problem(python)
     if problem:
         return _refuse(problem)
-    from .registry import default_config  # noqa: PLC0415
-    project, config = _project(), Path(a.config or default_config(app)).resolve()
+    project, config = _project(), Path(a.config or registry.default_config(app)).resolve()
     problem = _ready(config)
     if problem:
         return _refuse(problem)
