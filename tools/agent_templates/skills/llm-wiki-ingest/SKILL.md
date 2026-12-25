@@ -312,5 +312,5 @@ sub-hubs and 개인 생활. They hold only `- [[stem|title]]` lines under `##` s
   Obsidian also updates links when a page is renamed inside Obsidian.
 - The runner keeps `index.md` and `log.md` growing only: a call that drops a line from either gets the old file
   back and counts as failed.
-- Privacy (CLAUDE.md): do not quote message bodies at length. Mask phone numbers, email addresses, credentials and
+- Privacy: do not quote message bodies at length. Mask phone numbers, email addresses, credentials and
   student names.
