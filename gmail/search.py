@@ -154,7 +154,7 @@ def label_counts(con, a, sql, params, tz):
     for r in con.execute(f"SELECT m.label_id AS gid,count(*) AS n,min(t.ts) AS f,max(t.ts) AS l {sql} GROUP BY gid "
                          "ORDER BY n DESC,gid LIMIT ?", params + [a.limit]).fetchall():
         found = con.execute("SELECT name FROM labels WHERE label_id=?", (r["gid"],)).fetchone()
-        rows.append({"id": r["gid"], "label": r["gid"] if found is None or found[0] is None else found[0], "n": r["n"],
+        rows.append({"id": r["gid"], "label": r["gid"] if found is None else found[0], "n": r["n"],
                      **s.day_span(r["f"], r["l"], tz)})
     return {"mode": "places", "total": total, "rows": rows}
 
