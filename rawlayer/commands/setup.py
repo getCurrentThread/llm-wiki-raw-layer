@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""manage.py setup <app> [--from CFG|-] [--force] [--restart-client] -- a machine ready for an app's capture (SPEC 10.1).
+"""manage.py setup <app> [--from CFG|-] [--force] [--provision] [--scan] [--root HEXFILE] [--restart-client]
+-- a machine ready for an app's capture (SPEC 10.1).
 
   1. the data parent (settings.DATA_PARENT): created when missing, with a protected ACL that gives full control,
      inherited (OI)(CI), to SYSTEM, Administrators and the user whose home holds the project (Windows; elsewhere
@@ -11,9 +12,9 @@
      from CFG (- reads it from stdin), with v, impl and data_root set for this machine; nothing of it
      is printed. The app's own defaults (its setup_defaults, config/apps.py) fill the placeholders it can resolve
      itself before the write, and after it the app's provisioning (its setup_provision; --restart-client lets it
-     restart the app's client to rescan it, --scan adds its memory-scan fallback, --root installs a key file)
-     derives what only the app can. Placeholders still left in it (<...>) are named by key, and the file is
-     loaded as capture would load it.
+     restart the app's client to rescan it, --scan also scans it for the keys of the rooms the root does not open,
+     --root installs a key file) derives what only the app can. Placeholders still left in it (<...>) are named by
+     key, and the file is loaded as capture would load it.
 
   --provision skips 1-4 and reruns only that provisioning against the config.json that is already there: the
   recovery path when a credential has rotated (nothing is written but what the app derives).
@@ -125,7 +126,8 @@ def main(app, argv):
     ap.add_argument("--provision", action="store_true",
                     help="rerun only the app's provisioning on the config.json that is already there")
     ap.add_argument("--scan", action="store_true",
-                    help="provisioning also scans the running client's memory (the app's fallback)")
+                    help="also scan the running client's memory for the keys of rooms the root does not open (without a "
+                         "working root the plain run already scans it for the root)")
     ap.add_argument("--root", default=None, metavar="HEXFILE", help="install this key file (the app verifies it)")
     ap.add_argument("--restart-client", action="store_true",
                     help="let the app's provisioning restart its client to rescan it")
