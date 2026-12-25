@@ -41,8 +41,8 @@ def acl_info(paths):
     # A PSModulePath inherited from pwsh 7 stops Windows PowerShell 5.1 from loading
     # Microsoft.PowerShell.Security (Get-Acl fails silently into an empty result).
     env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
-    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True,
-                       env=env)
+    exe = conf.system_dir() / "WindowsPowerShell" / "v1.0" / "powershell.exe"        # System32's, never PATH's
+    r = subprocess.run([str(exe), "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, env=env)
     if r.returncode != 0:
         raise RuntimeError(f"powershell rc={r.returncode}")
     out = r.stdout.decode("utf-8", "replace")

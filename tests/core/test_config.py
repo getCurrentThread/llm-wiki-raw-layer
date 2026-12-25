@@ -290,6 +290,12 @@ class TestPrecheck(unittest.TestCase):
                           refusal(rules=out + [("x", "c:\\data\\raw", 1)])],
                          [None, "data root ACL unreadable", "data root ACL entry without (OI)(CI)", not_excluded, not_excluded])
 
+    def test_the_acl_is_read_without_the_path(self):
+        """PowerShell is System32's: one that PATH names first would run with the rights of capture (SYSTEM)."""
+        folder = self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-acl-"))
+        with mock.patch.dict(os.environ, PATH=""):
+            self.assertTrue(precheck.acl_info([folder])[folder]["rules"])
+
 
 class TestGit(unittest.TestCase):
     def test_a_git_failure_is_never_clean(self):
