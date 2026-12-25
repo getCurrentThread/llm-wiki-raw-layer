@@ -8,8 +8,8 @@ import {reopen as openAgain} from "../api.js";
 import {h, icon} from "../dom.js";
 import {appName as nameOf} from "./messages.js";
 import {count, length} from "./runs.js";
-import {AGAIN, CARDS, DONE, engineOf, locked, OFFERED, open, OWN, programs, quiet, standing, stepOf, TASK, TASKS, unit,
-        unregistered, unusable, vaultOf} from "./setup-cards.js";
+import {AGAIN, CARDS, DONE, engineOf, LACKING, locked, OFFERED, open, OWN, programs, quiet, standing, stepOf, TASK, TASKS,
+        unit, unregistered, unusable, vaultOf} from "./setup-cards.js";
 
 const FRESH = 3000;                                     // ms for which an answer is not asked for again
 // ms in which a press cannot be meant for what has just come up: nobody reacts that fast, and a question has to be read
@@ -446,7 +446,7 @@ function mount(root, ctx) {
                      h("span", {class: there ? "chip on" : "chip"}, there ? "등록됨" : "없음"), enter);
         })),
       h("section", null, h("h2", null, "프로그램"), h("p", null, state.programs.map(row =>
-        `${row.name} ${row.state === "ok" ? row.version : "없음"}`).join(", ")),
+        `${row.name} ${LACKING[row.state] ?? row.version}`).join(", ")),
         h("div", {class: "buttons"}, button("프로그램 확인", {card: "programs"}))),
     ].filter(Boolean));
     if ([document.body, root].includes(document.activeElement)) title.focus({preventScroll: true});

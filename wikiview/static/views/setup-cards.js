@@ -84,12 +84,12 @@ function tick({type = "checkbox", ...props}, label, ...more) {
 
 // ---------- the programs, also on a PC where nothing else can be set up
 
+export const LACKING = {missing: "없음", old: "다시 설치 필요"};
 export function programs(rows) {
   const {true: there = [], false: lacking = []} = Object.groupBy(rows, row => row.state === "ok");
-  const states = {missing: "없음", old: "다시 설치 필요"};
   return [lacking.map(({id, name, state, version, why, how, url}) => h("section", {class: "program"},
     h("h3", null, name, LATER.includes(id) ? h("span", {class: "chip"}, "나중에 설치해도 됩니다")
-      : h("span", {class: "chip bad"}, version ? `${states[state]}, 지금 ${version}` : states[state])),
+      : h("span", {class: "chip bad"}, version ? `${LACKING[state]}, 지금 ${version}` : LACKING[state])),
     h("p", null, why), h("p", null, code(how)),
     h("a", {class: "btn", href: url, target: "_blank", rel: "noreferrer", "aria-label": `${name} 설치 페이지 열기`},
       "설치 페이지 열기"))),

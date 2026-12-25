@@ -553,7 +553,9 @@ tell([said, card()]);""")
     def test_the_overview(self):
         """What comes next, and a warning for an app that has not run for two days: its task may be gone."""
         state = setup_state("all:discord done", "all:notion done", "yours:gmail", "register done", "verify done", apps={
-            "discord": {"quiet_days": 1, "total": 1234}, "notion": {"quiet_days": 2}, "mattermost": {"chosen": False}})
+            "discord": {"quiet_days": 1, "total": 1234}, "notion": {"quiet_days": 2}, "mattermost": {"chosen": False}},
+            programs=[*PROGRAMS, PROGRAMS[0] | {"name": "PowerShell", "state": "old", "version": "7.2.0"},
+                      PROGRAMS[0] | {"name": "Node.js", "state": "missing", "version": ""}])
         said, at = self.done(state | {"started": False}, "overview", """
 const said = root.innerText;
 await press("예약 확인");
@@ -562,6 +564,7 @@ tell([said, card()]);""")
         self.assertRegex(said, "Notion의 예약이 2일 동안 실행되지 않았습니다")
         self.assertRegex(said, "Discord\n+메시지 1,234개")
         self.assertRegex(said, "Mattermost\n+여기서 고르지 않은 앱입니다")
+        self.assertIn("Git 2.56.1, PowerShell 다시 설치 필요, Node.js 없음", said)
         self.assertRegex(at, "(?s)Windows 권한 창.*예약 확인")
 
     def test_an_app_whose_run_is_not_over(self):
