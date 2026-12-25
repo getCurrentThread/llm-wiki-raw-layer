@@ -12,7 +12,7 @@ from pathlib import Path
 from tests.core.toyfix import REPO, py_files
 
 SOURCE_WORDS = re.compile(r"kakao|edb|mm_archive|merged_out|live_out|backup_decrypted|decrypted_live|mattermost|"
-                          r"mattertok|kakatok|chatlog|keystore|mm:", re.I)
+                          r"mattertok|kakatok|chatlog|keystore|mm:|gmail|\b(?:cc|dc|gm|nt)_(?:archive|sync|wiki)", re.I)
 
 
 def source_words_in(path):
