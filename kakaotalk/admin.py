@@ -6,8 +6,7 @@ command posts only as the owner's own signed-in account on this machine, one mes
   check | calibrate | rooms | send | listen      (each one's --help; kakaotalk/README.md, "Administration": the rules)
 
 Exit codes: 0 ok | 1 a write happened but did not succeed (server_rejected, unconfirmed, failed_after_write) |
-2 refused before any write (listen:
-of the message that ended it)."""
+2 refused before any write (listen: before that of the message that ended it)."""
 import argparse
 import contextlib
 import ctypes
