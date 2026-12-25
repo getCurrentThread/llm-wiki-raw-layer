@@ -230,7 +230,7 @@ def data_path(value):
 def read_template(path, spec):
     try:
         data = load(path, None)
-    except FetchError:
+    except (OSError, ValueError):                    # FetchError is one; unreadable or not JSON
         bad("bad_template")
     if not isinstance(data, dict) or data.get("v") != 1:
         bad("bad_template")
@@ -596,7 +596,7 @@ def cmd_check(a):
     try:
         tpl = read_template(a.template, spec)
     except FetchError as e:
-        if e.category != "bad_template":     # a template not there yet: check still reports the client
+        if e.category != "bad_template":     # none yet, or a bad one: check still reports the client
             raise
         tpl = None
     state = read_state(state_path(a))
@@ -606,7 +606,8 @@ def cmd_check(a):
     return {"status": "ok", "pid": pid, "version": version,
             "supported_versions": sorted(VERSION_SPECS), "loco": "logined", "builder": "ok",
             "template": {"chatId": hex(tpl["chatId"]), "msgId": hex(tpl["msgId"]),
-                         "roomVtable": hex(tpl["roomVtable"]), "sender": "set"} if tpl else "missing",
+                         "roomVtable": hex(tpl["roomVtable"]), "sender": "set"} if tpl
+            else "bad" if Path(a.template).exists() else "missing",
             "state": {"msg_id_next": hex(state["msg_id_next"]) if state else None,
                       "live_msg_id_max": hex(state["live_msg_id_max"]) if "live_msg_id_max" in state else None,
                       "headroom": state["msg_id_next"] - max(known)

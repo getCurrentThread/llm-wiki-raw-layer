@@ -276,6 +276,18 @@ class TestRoomsAndPaths(unittest.TestCase):
                 self.assertEqual((code, json.loads(out.getvalue())["status"]), (2, category))
                 guards.assert_not_called()          # refused before anything touched the client
 
+    def test_check_tells_a_bad_template_from_a_missing_one(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(admin, "guards", lambda: (1, None, SPEC)):
+            path = Path(folder, "t.json")
+            for held, said in ((None, "missing"), (b"[]", "bad"), (b"{not json", "bad"), (b"\xff", "bad")):
+                with self.subTest(held):
+                    if held is not None:
+                        path.write_bytes(held)
+                    body, code = admin.cmd_check(SimpleNamespace(template=path))
+                    self.assertEqual((body["template"], code), (said, 0))
+                    refused(self, "bad_template", admin.read_template, path, SPEC)
+
     def test_a_template_under_an_archive_or_raw_folder_is_unsafe(self):
         from rawlayer.capture import paths, precheck
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(paths, "DATA_PARENT", Path(folder)), \
