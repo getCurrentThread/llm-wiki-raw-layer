@@ -84,8 +84,9 @@ repeating them.
    so read task.log only through the section 3 reader, or the 5.9 poll, which prints step lines only.
    `tools/bootstrap.py` masks its output the same way.
 4. Data, archives, configs and tokens live only under `<DATA_PARENT>`. The exceptions are sources read in place
-   and never copied: the discord and notion desktop sources (`dc_desktop_path`, `nt_desktop_path`), Claude Code's folder
-   (`cc_claude_dir`) and the KakaoTalk client's (`sources.kakao_user_dir`). Never copy any of them into the repository and never commit them
+   and never copied out of `<DATA_PARENT>`: the discord and notion desktop sources (`dc_desktop_path`,
+   `nt_desktop_path`), Claude Code's folder (`cc_claude_dir`) and the KakaoTalk client's (`sources.kakao_user_dir`; a
+   capture works on a copy under `raw\.work`). Never copy any of them into the repository and never commit them
    (`config.json`, `raw/`, `index/`, `*.sqlite`, `*.jsonl` and `reports/` are gitignored).
 5. Never ask a human to paste a secret into chat. Credentials move as files (the token file handshake, 7.4,
    or a download copied into `<DATA_ROOT>`), never as text.
