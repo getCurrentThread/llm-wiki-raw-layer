@@ -149,8 +149,9 @@ def search_all(apps, argv):
     # without --fields each app answers compact (core compact_rows), which the merge and --dedup read as well
     # shortcut: --max-text under --width cuts a text that kept no snippet, compact here instead if it matters
     full = ["--fields", "all"] if own.fields or own.format == "lines" else []
-    asked = [*rest, *full, "--limit", str(own.limit), "--sort", own.sort, "--width", own.width, "--json",
-             "--max-text", str(min(own.max_text, 0))]       # a negative one is the app's to refuse
+    asked = [*full, "--limit", str(own.limit), "--sort", own.sort, "--width", own.width, "--json",
+             "--max-text", str(min(own.max_text, 0)),       # a negative one is the app's to refuse
+             *rest]                                         # last: a "--" among them ends the options
     envs = each(apps, lambda app: ask(app, asked))
     s.setup_stdio()
     env = merge(envs, own.limit, own.sort, own.dedup,

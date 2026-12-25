@@ -755,6 +755,20 @@ class TestOutputForms(unittest.TestCase):
         h.forall(check, self.CASES)
         self.assertTrue(min(seen.values()) > 10, seen)
 
+    def test_search_all_passes_on_a_query_after_the_end_of_the_options(self):
+        """`search all ... -- QUERY`, the form that the refusal of a query starting with "-" names: every app gets the query
+        and the options that `search all` adds."""
+        for argv in (["--limit", "3", "--", "-w b"], ["--limit", "3", "b"], ["b", "--limit", "3", "--since", "7d"]):
+            asked = []
+
+            def fake_run(cmd, **_kw):
+                asked.append(s.search_parser(APP).parse_args(cmd[cmd.index("toy") + 1:]))
+                return types.SimpleNamespace(stdout='{"mode": "hits", "total": 0, "rows": []}', returncode=0)
+            with self.subTest(argv=argv), mock.patch("subprocess.run", fake_run), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(search_cmd.search_all(["toy"], argv), 0)
+                a, = asked
+                self.assertEqual((a.query, a.limit, a.json, a.max_text), ("-w b" if "--" in argv else "b", 3, True, 0))
+
     def test_cut_texts(self):
         """For all rows (context rows nested in them) holding strings, other values or none under "text", "tools",
         "recipients" and other keys, and n in 1..5: cut_texts leaves every such string at most n + 1 long, cuts the
