@@ -582,8 +582,8 @@ def registry(b, reg, today, made=None):
         if f and made is not None and p not in made and p not in out["targets"]:
             continue   # no vault yet: decided again next time
         if f:
-            t = out["targets"].setdefault(p, {"id": p, "folder": str(f), "root_commit": root_commit(f), "aliases": [],
-                                              "projects": [], "created": today, "status": "active"})
+            t = out["targets"].setdefault(p, {"id": p, "folder": str(f), "aliases": [], "projects": [],
+                                              "created": today})
             t["aliases"] = sorted(set(t["aliases"]) | {c})
         else:
             out["fixed"].setdefault(c, p)
@@ -595,15 +595,6 @@ def registry(b, reg, today, made=None):
         if rel.startswith("entities/") and (p == "attic" or p in out["targets"]):
             out["entities"].setdefault(rel, p)
     return out
-
-
-def root_commit(folder):
-    try:
-        p = subprocess.run(["git", "-C", str(folder), "rev-list", "--max-parents=0", "HEAD"], capture_output=True,
-                           text=True, timeout=60, creationflags=NO_WINDOW)
-        return sorted(p.stdout.split())[0] if p.returncode == 0 and p.stdout.split() else ""
-    except (OSError, subprocess.SubprocessError):
-        return ""
 
 
 def due_after(b, fresh):
