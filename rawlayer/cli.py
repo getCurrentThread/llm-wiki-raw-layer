@@ -7,8 +7,8 @@ A command that works on an app's data root takes the app right after its name (`
 project with a single app may leave it out. Such a command selects the app before it starts (one process, one app,
 one ledger: rawlayer/registry.py), and its --config defaults to <DATA_PARENT>/raw/<app>/config.json.
 
-Exit codes: 0 ok | 3 suspect (capture), or needs attention (schedule, setup) | 75 busy or skipped | 2 refused or
-usage | 1 error."""
+Exit codes: 0 ok | 3 suspect (capture), needs attention (schedule, setup), or told in a message box (app) | 75 busy or
+skipped | 2 refused or usage | 1 error."""
 import json
 import sys
 from typing import Callable, NamedTuple

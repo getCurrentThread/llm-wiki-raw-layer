@@ -1,1 +1,1 @@
-"""The apps' shared library (archive, setup). Apps import it; rawlayer/ never does."""
+"""The apps' shared library (archive, images, setup). Apps import it; of rawlayer/ only commands/images.py does."""
