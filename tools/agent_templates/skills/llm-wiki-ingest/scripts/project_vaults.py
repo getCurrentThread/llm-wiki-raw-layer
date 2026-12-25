@@ -104,7 +104,7 @@ WHOAMI = pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" 
 SKIP_DIRS = {"node_modules", ".git", "build", "target", ".venv"}
 
 
-# ---------- pages (as split_vault.py: links resolve as lint_structural.py does, outside code spans) ----------
+# ---------- pages (links resolve as lint_structural.py does, outside code spans) ----------
 
 def frontmatter(text):
     m = re.match(r"---\r?\n(.*?)\r?\n---", text, re.S)
@@ -548,7 +548,7 @@ def build(reg, only=None, attic=True, plan_only=False, pending=None, skip=()):
     n["central_attic_stubs"] = sum(moving[t] == "attic" for t in cstubs)
     n["central_stubs"] = len(cstubs)
 
-    # log.md: whole entries move, in order (split_vault.py)
+    # log.md: whole entries move, in order
     log_lines = v.text.get("log.md", "").splitlines(keepends=True)
     starts = [i for i, ln in enumerate(log_lines) if ln.startswith("## [")] + [len(log_lines)]
     log_keep, log_add = ["".join(log_lines[:starts[0]])], collections.defaultdict(list)
