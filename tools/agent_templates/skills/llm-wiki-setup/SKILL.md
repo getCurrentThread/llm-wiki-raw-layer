@@ -7,7 +7,7 @@ Operate the llm-wiki raw layer by its runbook, `llm.md`, and the checkout's rule
 - `{{DOC}}llm.md`
 - `{{DOC}}AGENTS.md`
 
-The tool the runbook uses, run {{WHERE}} (`BOOT` below):
+The tool the runbook uses, run from any folder (`BOOT` below):
 `{{BOOT}}`
 
 1. Read llm.md whole before running any step (its section 1). Its ground rules (section 2) bind every step:

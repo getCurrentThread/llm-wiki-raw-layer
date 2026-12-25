@@ -11,7 +11,7 @@ description: >-
 # llm-wiki-raw-layer (raw ledgers)
 
 Checkout: `{{PROJECT}}`. The owner's private conversations and documents (apps: {{APPS}}), captured into
-append-only ledgers that `{{RUN}} search all` (or `search <app>`) searches {{WHERE}}; `search --help` is the
+append-only ledgers that `{{RUN}} search all` (or `search <app>`) searches from any folder; `search --help` is the
 one page of every app's options. Inside the checkout, its `AGENTS.md` holds the rules.
 
 - Run `capture`, `collect`, `schedule` or an `admin.py` only when the owner asks. `collect` sends private

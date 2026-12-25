@@ -42,7 +42,7 @@ def _skills(rendered):
 # (template, path): each file is its template rendered, frontmatter included as written
 GLOBAL_FILES = _skills(True)
 COPIED_FILES = _skills(False)     # a skill's scripts: written as they are, no variables
-_VAR = re.compile(r"\{\{(include:)?([A-Za-z0-9_.-]+)\}\}")
+_VAR = re.compile(r"\{\{([A-Za-z0-9_.-]+)\}\}")
 
 
 from tools.bootstrap import Parser, Refused, _out, guarded  # noqa: E402 -- one masking and exit code for both tools
@@ -68,23 +68,19 @@ def values(found, home=None):
     skills = Path(home or Path.home()) / ".claude" / "skills"
     run = f'python -s -B "{posix}/manage.py"'
     return {"PROJECT": str(PROJECT), "APPS": ", ".join(found), "RUN": run,
-            "BOOT": f'python -s -B "{posix}/tools/bootstrap.py"', "DOC": f"{posix}/", "WHERE": "from any folder",
+            "BOOT": f'python -s -B "{posix}/tools/bootstrap.py"', "DOC": f"{posix}/",
             "DATA": str(settings.DATA_PARENT), "SKILLS": str(skills),
             "SKILLS_POSIX": skills.as_posix()}     # for a Bash command: the shell eats a backslash
 
 
-def render(name, vals, _depth=0):
-    """Template `name` with {{VAR}} and {{include:file}} substituted; a variable without a value is an error."""
+def render(name, vals):
+    """Template `name` with {{VAR}} substituted; a variable without a value is an error."""
     text = (TEMPLATES / name).read_text(encoding="utf-8").replace("\r\n", "\n")
 
     def sub(m):
-        if m.group(1):
-            if _depth >= 2:
-                raise ValueError(f"template {name}: includes nest too deep")
-            return render(m.group(2), vals, _depth + 1).rstrip("\n")
-        if vals.get(m.group(2)) is None:
-            raise ValueError(f"template {name}: {{{{{m.group(2)}}}}} has no value for this target")
-        return vals[m.group(2)]
+        if vals.get(m.group(1)) is None:
+            raise ValueError(f"template {name}: {{{{{m.group(1)}}}}} has no value")
+        return vals[m.group(1)]
     return _VAR.sub(sub, text)
 
 
