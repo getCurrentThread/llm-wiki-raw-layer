@@ -945,7 +945,7 @@ TEXTS = {
             "열쇠를 다시 찾습니다.",
     "ledger": "모은 기록에 맞지 않는 곳이 있어 멈췄습니다. 모은 글은 바뀌지 않았습니다. " + HELP,
     "config": "{name}의 설정 파일을 읽지 못했거나 맞지 않는 값이 있습니다. 바꾼 것은 없습니다. " + HELP,
-    "slow": "모은 글이 많아 한 번 수집하는 데 45분이 넘게 걸립니다. 예약 실행은 그 전에 끊길 수 있어 여기서 멈췄습니다. " + HELP,
+    "slow": "모은 글이 많아 한 번 수집하는 데 {minutes}분이 넘게 걸립니다. 예약 실행은 그 전에 끊길 수 있어 여기서 멈췄습니다. " + HELP,
     "replace": "이미 있는 것을 바꾸지 않았습니다. 바꾸려면 한 번 더 확인합니다.",
     "declined": "Windows 권한 창에서 ‘예’를 누르지 않아 바꾼 것이 없습니다. 다시 누르고 권한 창에서 ‘예’를 누릅니다.",
     "elevation": "Windows가 관리자 권한으로 실행하지 못했습니다. 다시 누릅니다. 계속 같으면 PC를 다시 시작한 뒤 누릅니다.",
@@ -982,7 +982,8 @@ TEXTS = {
 
 def text(reason, app=None, engine=None):
     return (TEXTS.get((reason, app)) or TEXTS[reason]).format(
-        name=APPS[app].name if app else "llm-wiki", engine=engine and engines.ENGINES[engine].label)
+        name=APPS[app].name if app else "llm-wiki", engine=engine and engines.ENGINES[engine].label,
+        minutes=app and setup.limit(app) * 3 // 4 // 60)                # as slow()
 
 
 def done_text(job):

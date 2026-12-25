@@ -714,6 +714,7 @@ class Collecting(World):
         with mock.patch.object(setup_run, "last_steps", return_value=steps):
             self.ends_with("slow", "45분", do="all", app="discord")
         self.assertIs(self.config("discord")["dc_sync"], False)         # nothing is turned on that cannot run
+        self.assertIn(" 90분이 넘게", setup_run.text("slow", "kakaotalk"))    # its task may run for two hours
 
     def test_the_ends_of_a_collection(self):
         """What a run says (llm.md 9) against what the owner reads."""
@@ -1490,6 +1491,8 @@ class Texts(unittest.TestCase):
             with self.subTest(reason=reason, app=app):
                 if reason == "desktop_missing" and app in ("gmail", "mattermost", None):
                     continue                                    # these read no program of this PC
+                if (reason, app) == ("slow", None):
+                    continue                                    # the time is that of an app's task
                 said = setup_run.text(reason, app, "claude-code")
                 self.assertRegex(said, r"니다\.$")
                 self.assertRegex(said, r"(누릅니다|합니다|고칩니다|옮깁니다|연다|엽니다|넣습니다|적습니다|찾습니다|지웁니다|보냅니다|확인합니다"
