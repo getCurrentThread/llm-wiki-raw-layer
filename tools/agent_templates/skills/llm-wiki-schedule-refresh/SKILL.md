@@ -100,7 +100,7 @@ month list between its `auto:months` markers. All are `type: schedule` in `wiki/
    yourself. Record the change as an event titled `커리큘럼 변경: ...` and list it in the summary for a manual update.
 8. **Wrap up.**
    - Append `## [<today>] schedule-refresh | new N, changed M, pages K` and 1–3 bullets in Korean to `wiki/log.md`.
-     Put the entry at the **end of the file**, as ingest does. Ignore schema.md's "reverse chronological" wording.
+     Put the entry at the **end of the file**, as ingest does.
    - Set `state.json`'s `last_run` to this run's start time (the second argument).
    - Print the result in Korean in 6 lines or fewer: events added, changed and cancelled, pages updated, Talk
      Calendar created/updated/deleted and orphans, any stale index, and items needing manual follow-up.

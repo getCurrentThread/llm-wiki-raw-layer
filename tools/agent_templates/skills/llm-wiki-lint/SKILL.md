@@ -25,7 +25,7 @@ python -s -B {{SKILLS}}\llm-wiki-lint\scripts\lint_structural.py [--project DIR]
 - Without `--project` it checks second-brain. For dev-brain: `--project {{DATA}}\dev-brain`.
   Each vault resolves links only to its own pages; a link to the other vault is an `obsidian://` link, which the
   lint does not check.
-- dev-brain baseline after the split (2026-11-08): its stub pages (`tags: [stub]`, 73) have no outlinks by design,
+- dev-brain baseline after the split (2026-11-08): its stub pages (`tags: [stub]`) have no outlinks by design,
   and many source and worklog pages are orphans because the hub that listed them stayed in second-brain; the
   project entity pages and the monthly digests are their entry points. Do not report or fix stubs.
 - Project vaults (`<repo>\.dev-brain`, plan D; list in `{{DATA}}\jobs\project-vaults\registry.json`)
@@ -85,8 +85,6 @@ Only report genuine issues. Do not invent problems. Output ONLY the ---LINT--- b
 
 List warnings first, grouped by type. For each finding give the page path, a one-line reason and a proposed fix.
 Mark findings in this wiki that the user should know as patterns:
-- `synthesis/log-append-*.md` and `synthesis/로그-항목-*.md` are leftovers where the former desktop app's ingest
-  wrote log entries as separate pages. Suggest cleaning them up; do not delete them on your own.
 - `wiki/schedules/` (`일정-일간-*`, `일정-주간-*`, `일정-월간-*`, `일간-일정`) are script-managed schedule pages.
   Their dates being past is not stale; do not fix them by hand (llm-wiki-schedule-refresh rebuilds them).
 - Timelines (`*-타임라인`) should carry `period_start`/`period_end`/`kind` and year-dated entries (schema.md

@@ -3,7 +3,7 @@ name: llm-wiki-ingest
 description: >-
   Ingest sources into the wiki vaults (Obsidian): second-brain (work and training,
   education, personal) and dev-brain (Claude Code sessions), with headless
-  Claude Code calls run by scripts/ingest_runner.py (Task Scheduler \llm-wiki\wiki-ingest, \llm-wiki\wiki-ingest-dev),
+  Claude Code calls run by scripts/ingest_runner.py (Task Scheduler \llm-wiki\wiki-ingest: second-brain),
   or by hand with the same two-step rules; and write dev-brain's monthly project digests with scripts/digest_runner.py.
   Use for "위키에 넣어줘", "인제스트/ingest", "이 문서 위키에 정리", "소스 추가", "raw/sources에 넣기", "월간 작업요약",
   "digest", for checking ingest progress, failures or oversize files, and for placing new pages into hubs ("허브 배치",
@@ -85,7 +85,8 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [
 - Task Scheduler (pythonw, hidden, 5 h time limit; neither runs `collect`):
   - `\llm-wiki\wiki-ingest`: second-brain, daily 03:00, `--limit 150`. 150 calls (about $50 of usage) leave room in
     the 5-hour usage window for the 06:57 morning brief.
-  - `\llm-wiki\wiki-ingest-dev` (optional): dev-brain, daily 02:00, `--skip-oversize --limit 50`.
+  - `\llm-wiki\wiki-ingest-dev` (optional, off by the owner's choice: do not register it): dev-brain, daily 02:00,
+    `--skip-oversize --limit 50`.
 - Engine: Claude Code (`claude -p`) unless the owner chose another for the vault with `scripts/engines.py` (its
   `--help`; without arguments it lists the engines and what each vault may use). A run whose engine may not be used
   exits 2 with the reason and never takes another. Only the owner runs `engines.py allow`: it lets a company have the
@@ -123,8 +124,7 @@ python -s -B {{SKILLS}}\llm-wiki-ingest\scripts\ingest_runner.py [--vault DIR] [
      create in this ingest; otherwise leave the term unlinked.
    - `wiki/index.md`: add one line per new page to its section, `- [[dir/slug|Title]] — one-line summary`, with Edit.
      Never rewrite the file.
-   - `wiki/log.md`: append at the end of the file (despite schema.md's older "reverse chronological" wording)
-     `## [YYYY-MM-DD] ingest | Title` plus bullets, with Edit.
+   - `wiki/log.md`: append at the end of the file `## [YYYY-MM-DD] ingest | Title` plus bullets, with Edit.
    - Items needing human judgment (contradiction, duplicate, missing page, suggestion): report them; do not invent
      them.
 3. **Check.** By hand: run `python -s -B {{SKILLS}}\llm-wiki-lint\scripts\lint_structural.py`
