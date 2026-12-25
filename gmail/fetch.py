@@ -131,7 +131,8 @@ class Writer:
 def sync(root, client, exclude_labels=EXCLUDED, volatile_labels=("UNREAD",), body_max_bytes=GMAIL_BODY_BYTES,
          partition_max_messages=GMAIL_PARTITION, max_items=0, time_budget=3000):
     """Every run lists the whole mailbox (IMAP keeps no change history), fetches the eligible messages the archive
-    lacks, and rewrites each listed message's labels. Only a run that fetched all of them retires missing IDs."""
+    lacks, and rewrites each listed message's labels. Only a run that came to the end of the listing retires
+    missing IDs."""
     root, stamp = Path(root), now()
     deadline = time.monotonic() + time_budget
     stats = {"status": "ok", "messages_written": 0, "partitions_written": 0, "errors": 0,
