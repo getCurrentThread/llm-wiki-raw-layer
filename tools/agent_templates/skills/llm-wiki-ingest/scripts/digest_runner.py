@@ -399,7 +399,8 @@ def main(argv_=None):
     by = {}
     try:
         # the dev ingest's lock: a digest run and an ingest run of dev-brain both edit entity pages, index.md, log.md
-        INGEST_STATE.mkdir(parents=True, exist_ok=True)
+        if not a.dry_run:
+            INGEST_STATE.mkdir(parents=True, exist_ok=True)
         with (contextlib.nullcontext(True) if a.dry_run else R.locked(INGEST_STATE / "ingest.lock")) as got:
             if not got:
                 rep, rc = {"status": "busy", "reason": "a digest or dev ingest run holds the lock"}, 75
@@ -412,7 +413,8 @@ def main(argv_=None):
         rep, rc = R.refused(a.state, no, a.dry_run)
     except Exception:  # pythonw has no console: keep the traceback in run.log
         rep, rc = {"status": "error", **by, "traceback": traceback.format_exc()}, 1
-        R.log(a.state, dict(rep, time=datetime.datetime.now().isoformat(timespec="seconds"), kind="run"))
+        if not a.dry_run:
+            R.log(a.state, dict(rep, time=datetime.datetime.now().isoformat(timespec="seconds"), kind="run"))
     if sys.stdout:
         print(json.dumps(rep, ensure_ascii=False, indent=1))
     return rc

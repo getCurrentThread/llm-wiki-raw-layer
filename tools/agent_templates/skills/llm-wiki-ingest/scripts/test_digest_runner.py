@@ -368,6 +368,20 @@ class DigestTest(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 D.main(args + ["--month", "2026-13", "--dry-run"])
 
+    def test_a_dry_run_that_fails_leaves_no_run_in_the_log(self):
+        (self.state / "state.json").write_text("{", encoding="utf-8")
+        ing = self.root / "ingest-dev"
+        args = ["--vault", str(self.root), "--state", str(self.state)]
+        with mock.patch.object(D, "INGEST_STATE", ing):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(D.main([*args, "--dry-run"]), 1)
+            self.assertIn("JSONDecodeError", json.loads(out.getvalue())["traceback"])
+            self.assertEqual(((self.state / "run.log").exists(), ing.exists()), (False, False))
+            with mock.patch.object(D.engines, "open_session", return_value=Fake()), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(D.main(args), 1)
+        self.assertTrue((self.state / "run.log").exists())
+
     def test_main_takes_a_state_folder(self):
         own = self.root / "digest-own"
         ing = self.root / "ingest-dev"
