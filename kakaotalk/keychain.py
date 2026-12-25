@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""keychain.py — v2/v1 키저장소 언랩 체인 + 이중 루트 검증.
+"""keychain.py — v2/v1 키저장소 언랩 체인 (루트 → DEK).
 
 kakatok(sample/kakatok/keychain.py)에서 kakaotalk app으로 옮겼다(독립화, 2026-10).
 CLI(verify)는 setup 프로비저닝(`manage.py setup kakaotalk --provision`, kakaotalk/provision.py)이 대신한다.
@@ -17,20 +17,10 @@ info의 relpath는 map 키 문자열을 **원문 그대로**(역슬래시 포함
 루트만 있으면 메모리 스캔 없이 **전 방의 DEK를 한 번에** 파생할 수 있다. 이게
 "커버리지를 올리려면 방을 열어야 한다"는 기존 제약을 없앤다.
 
-이중 루트 (W → profile.dat, 회전·스트레일 판정)
-----------------------------------------------
-온디스크 래핑층도 재구성했다(research: P02 완결).
+루트의 유효성은 **appstate 언랩 성공률**로 판정한다(root_status): 전부 성공하면 유효, 0이면 회전됨.
+profile.dat 이 래핑한 루트는 실가동 루트가 아닌 스트레일 값일 수 있어(2026-10-02 실측) 읽지 않는다.
 
-  W         = HMAC-SHA256(key=엔트로피32B, msg=사용자문자열88B ‖ b"ikm-wrap")
-  profile.dat(40B) = AES-KW-wrap(W, root_file 32B)
-
-핵심 함정: profile.dat 의 평문 root_file 은 **실가동 루트가 아닌 스트레일 값**일 수
-있다(2026-10-02 실측). 실가동 루트는 서버발급 세션
-자료(엔트로피)의 Themida VM 변환으로만 생긴다. 그래서 root_file ≠ live root 라고
-해서 곧바로 "키 무효"가 아니다 — **appstate 언랩 성공률**이 권위 있는 판정이다
-(unwrap_store가 전부 성공하면 루트 유효, 0이면 회전됨).
-
-의존성: 표준 라이브러리 + pycryptodome(AES). keystore(CBOR 파서) 재사용.
+의존성: 표준 라이브러리 + pycryptodome(AES).
 프라이버시: DEK·루트는 키 자격증명 — 로그에는 절대 찍지 않고(개수/해시카운트만),
 보호된 data root 안에서만 다룬다.
 Scope: the owner's own, signed-in account's keystore on this machine (offline personal archival); keys never

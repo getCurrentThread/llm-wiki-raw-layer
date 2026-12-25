@@ -72,7 +72,7 @@ def memory_candidates(pid=None):
     return cands, pid
 
 def scan_memory_keys(targets, pid=None):
-    """targets: [(name, ct16, iv), ...]  → {name: key(32B)}  (private-writable, 8정렬, 엔트로피 필터)."""
+    """targets: [(name, ct16, iv), ...]  → ({name: key(32B)}, 후보 수)  (private-writable, 8정렬, 엔트로피 필터)."""
     cands, _pid = memory_candidates(pid)
     ECB=AES.MODE_ECB; hits={}; ntargets=len(targets)
     for key in cands:

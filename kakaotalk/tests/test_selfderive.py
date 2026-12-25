@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """kakaotalk's own key derivation: the RFC vectors of keychain.py / keystore.py and the derive -> capture path (a
 synthetic appstate.dat wrapping the keys of synthetic rooms), the keys a capture unwraps itself, and
-provision.fill_defaults. Not covered, on purpose: the setup command end to end and the ActionLogDB userId lookup, the
-memory scan's process reading."""
+provision.fill_defaults. Not covered, on purpose: the setup command end to end, the memory scan's
+process reading."""
 import contextlib
 import gzip
 import io

@@ -34,7 +34,7 @@ def _kakaotalk_defaults(cfg, note):
 
 
 def _kakaotalk_provision(cfg, note, restart_client=False, scan=False, root=None):
-    # the inputs no command can read anywhere else: the root key, the keystore, the decrypted backup
+    # the inputs no command can read anywhere else: the root key and the keystore
     from kakaotalk import provision  # noqa: PLC0415
     return provision.provision(cfg, note, restart_client, scan=scan, root_file=root)
 

@@ -60,14 +60,14 @@ def default_sources(cfg, users=None) -> dict:
     if udir:
         out["kakao_user_dir"] = udir
     data_root = Path(cfg["data_root"])
-    out["backup_decrypted"] = str(data_root / "backup_decrypted")   # backup's output
-    out["keystore"] = str(data_root / "keys" / "keystore.json")     # keys'/setup's output
+    out["backup_decrypted"] = str(data_root / "backup_decrypted")   # the owner's decrypted room DBs
+    out["keystore"] = str(data_root / "keys" / "keystore.json")     # setup's output
     return out
 
 
 def fill_defaults(cfg, users=None, note=None) -> list:
-    """Set the detected defaults for the config's unset sources, in place, and create the folder of backup's output;
-    the keys filled. A user directory that is gone counts as unset once the client has another one."""
+    """Set the detected defaults for the config's unset sources, in place, and create the folder of the decrypted
+    backup; the keys filled. A user directory that is gone counts as unset once the client has another one."""
     defaults = default_sources(cfg, users)
     udir = setup.get(cfg, "sources.kakao_user_dir")
     if "kakao_user_dir" in defaults and isinstance(udir, str) and not os.path.isdir(udir):
@@ -166,7 +166,7 @@ def relaunch_client(note):
     return None
 
 
-# ----------------------------------------------------------------- the keystore (the old keys command)
+# ----------------------------------------------------------------- the keystore
 def derive_entries(root: bytes, store: dict, udir: str, deks: dict | None = None) -> dict:
     """The keystore entries for every store entry the root unwraps: each key checked against its room file's
     page-1 header oracle when the file is there. Entries that do not unwrap are left out, so capture reads
@@ -267,9 +267,9 @@ def write_keystore(path: str, entries: dict) -> None:
 
 
 def write_keystore_for(cfg, note, root, store, udir, old, scan=False, deks=None) -> tuple[dict, list]:
-    """The old keys command's body: write the configured keystore source from `root` (or, with scan=True and no
-    root, from whatever the memory fallback recovers) and what the `old` one has beyond that (keep). Returns what it
-    holds then and the attention lines. No root and no scan writes nothing — the refusal the old command made."""
+    """Write the configured keystore source from `root` (or, with scan=True and no root, from whatever the memory
+    fallback recovers) and what the `old` one has beyond that (keep). Returns what it holds then and the attention
+    lines. No root and no scan writes nothing."""
     if root is None and not scan:
         return old, []
     entries = derive_entries(root, store, udir, deks) if root is not None else {}

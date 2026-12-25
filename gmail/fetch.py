@@ -223,7 +223,7 @@ def main(argv=None):
 
     class PublicStream:
         # appkit.archive owns the CLI semantics. Validate its aggregate JSON at
-        # this app boundary, without changing Discord/Notion's output.
+        # this app boundary, without changing the other apps' output.
         def __init__(self):
             self.buffer, self.rejected = "", False
 

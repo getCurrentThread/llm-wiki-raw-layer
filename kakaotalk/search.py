@@ -48,8 +48,7 @@ latest record of every origin for every key:
 * Facets: rooms(chat_id, title, n, senders, first_ts, last_ts, n_deleted, n_gone), n = rows not deleted.
 * Not indexed, only counted (counts table): hist, meta, attachment and schema records, bad keys, odd values.
 
-The producer's type_name labels are known to be wrong (26 is a reply, not 'deleted'), so the integer type is
-kept and labelled here (TYPE_NAMES) at display time only.
+The integer type is kept, and labelled (TYPE_NAMES; 26 is a reply) at display time only.
 
 Names and room titles are printed as they are -- this tool does no masking or pseudonymisation.
 """
@@ -98,7 +97,7 @@ CREATE TABLE kakao(
   deleted   INTEGER NOT NULL DEFAULT 0,
   gone      INTEGER NOT NULL DEFAULT 0,
   message   TEXT NOT NULL DEFAULT '',
-  ng        TEXT NOT NULL DEFAULT '',  -- n-gram shadow text (textindex.ng_text), indexed by kakao_fts
+  ng        TEXT NOT NULL DEFAULT '',  -- n-gram shadow text (fts.ng_text), indexed by kakao_fts
   UNIQUE(chat_id, log_id)
 );
 CREATE INDEX kakao_ctx ON kakao(chat_id, ts, log_no);

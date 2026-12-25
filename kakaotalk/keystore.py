@@ -1,12 +1,10 @@
 # -*- coding: utf-8 -*-
-"""The KakaoTalk v2/v1 keystore (CBOR) parser and the inventory of every room the client knows (the denominator of
-key coverage).
+"""The KakaoTalk v2/v1 keystore (CBOR) parser, and where the client keeps it.
 
   users/<hash>/appstate.dat (v2, live) and keystore.bin (v1, older): CBOR {info_prefix, salt, wrapped_dek_map}
   wrapped_dek_map = [[relpath, wrapped_dek (40 bytes)], ...], one per room
 
-The client writes byte strings as CBOR arrays of uint8, so the small decoder below turns both into bytes. The
-owner's own keystore on this machine: wrapped keys are logged as hashes only."""
+The client writes byte strings as CBOR arrays of uint8, so the small decoder below turns both into bytes."""
 from __future__ import annotations
 
 import os
@@ -26,8 +24,8 @@ class _CborError(ValueError):
 
 
 def _cbor_decode(buf: bytes):
-    """CBOR 바이트열 하나를 파이썬 객체로. 주요 타입 0~5,7 + 무한길이 지원.
-    반환 (value, next_offset). 카톡 keystore 에 필요한 부분집합을 견고하게 처리한다."""
+    """CBOR 바이트열 하나를 파이썬 객체로. 주요 타입 0~7 + 무한길이 지원.
+    카톡 keystore 에 필요한 부분집합을 견고하게 처리한다."""
     val, off = _dec(buf, 0)
     return val
 
@@ -159,7 +157,6 @@ def load_store(path: str) -> dict:
     return {"version": version, "salt": salt, "map": m}
 
 
-# ----------------------------------------------------------------- 인벤토리
 def chatid_of_relpath(relpath: str) -> str | None:
     m = CHATLOG_RE.search(relpath.replace("\\", "/"))
     return m.group(1) if m else None

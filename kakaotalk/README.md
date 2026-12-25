@@ -1,8 +1,9 @@
 # kakaotalk: the KakaoTalk raw layer
 
 Captures private KakaoTalk conversations into an append-only raw ledger and an FTS5 index. What it reads and how it
-searches is in the code: `kakaotalk/origins.py` (two origins, `backup_decrypted` and `edb`), the docstring of
-`kakaotalk/search.py`, `kakaotalk/config.example.json`, `python -s -B manage.py setup kakaotalk --help`.
+searches is in the code: `kakaotalk/origins.py` (three origins: `backup_decrypted`, `edb` and, for the text in
+photos, `kk_image_text`), the docstring of `kakaotalk/search.py`, `kakaotalk/config.example.json`,
+`python -s -B manage.py setup kakaotalk --help`.
 
 ## Scope and authorization
 
