@@ -50,7 +50,7 @@ import re
 import time
 from pathlib import Path
 
-from .capture import paths
+from .capture import fsio, paths
 from .core import search as core
 from .registry import Option, RegistryError, identifiers, text
 
@@ -291,18 +291,8 @@ def write(root, path, data, dry_run=False):
     import uuid  # noqa: PLC0415 -- selecting an app imports this module (options()), a search never writes
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        with tmp.open("xb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        for attempt in range(10):
-            try:
-                os.replace(tmp, path)
-                break
-            except PermissionError:     # the wiki app may hold it open for a moment
-                if attempt == 9:
-                    raise
-                time.sleep(0.2)
+        fsio.fsync_write(tmp, data)
+        fsio.replace_retry(tmp, path)       # the wiki app may hold it open for a moment
     finally:
         tmp.unlink(missing_ok=True)
     return True
