@@ -128,6 +128,7 @@ python -s -B {{SKILLS_POSIX}}/llm-wiki-ingest/scripts/ingest_runner.py [--vault 
    - Items needing human judgment (contradiction, duplicate, missing page, suggestion): report them; do not invent
      them.
 3. **Check.** By hand: run `python -s -B {{SKILLS_POSIX}}/llm-wiki-lint/scripts/lint_structural.py`
+   (dev-brain: `--project {{DATA_POSIX}}/dev-brain`; without it the script checks second-brain)
    and fix broken links or frontmatter errors on the pages you touched. The runner does this check itself.
 4. **Hubs.** Do not add new pages to hub pages by hand: `hub_sync.py --force` places them (the runner runs it).
 
@@ -147,9 +148,9 @@ source: then follow "Oversize parts" below as well). In that run:
   holds), unless the source is out of scope by `purpose.md`; then write the summary with a one-line note and no
   other pages.
 - Never create, edit or merge hub pages (`wiki/synthesis/*-허브.md`), schedule pages (`wiki/schedules/`,
-  `type: schedule`), stub pages (`tags: [stub]`), digests (`wiki/digests/`), `purpose.md` or `schema.md`. In
-  dev-brain a project whose entity page is a stub (it moved to a project vault): link the stub, do not write a new
-  page for that project.
+  `type: schedule`), stub pages (`tags: [stub]`), digests (`wiki/digests/`), `wiki/overview.md`,
+  `purpose.md` or `schema.md`. In dev-brain a project whose entity page is a stub (it moved to a project vault): link
+  the stub, do not write a new page for that project.
 - End with a short reply in Korean: per source, the pages created and updated; then the items needing human
   judgment. No message bodies, real names of private people, phone numbers, email addresses or credentials.
 
