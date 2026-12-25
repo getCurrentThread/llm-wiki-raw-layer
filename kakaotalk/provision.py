@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 from appkit import setup
+from rawlayer import conf
 from rawlayer.capture import fsio, paths
 
 from . import keystore as kv
@@ -121,8 +122,9 @@ def install_root(path: Path, root: bytes) -> Path:
 def client_exe() -> str | None:
     """Where KakaoTalk.exe lives: the running client's own path, else the standard install locations."""
     try:
+        exe = conf.system_dir() / "WindowsPowerShell" / "v1.0" / "powershell.exe"       # never PATH's
         out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
+            [str(exe), "-NoProfile", "-Command",
              "(Get-Process -Name KakaoTalk -ErrorAction SilentlyContinue).Path"],
             capture_output=True, text=True, timeout=30).stdout.strip()
         if out:

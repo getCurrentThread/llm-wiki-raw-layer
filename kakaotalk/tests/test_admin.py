@@ -288,6 +288,18 @@ class TestRoomsAndPaths(unittest.TestCase):
                     self.assertEqual((body["template"], code), (said, 0))
                     refused(self, "bad_template", admin.read_template, path, SPEC)
 
+    def test_a_client_that_powershell_does_not_name(self):
+        """The process and its version are asked of the system's own powershell.exe; each failure has its status."""
+        asked = []
+
+        def fail(argv, **_kw):
+            asked.append(Path(argv[0]))
+            raise OSError
+        with mock.patch.object(admin.subprocess, "check_output", fail):
+            refused(self, "client_not_running", admin.client_pid)
+            refused(self, "version_unreadable", admin.client_version)
+        self.assertEqual([p.is_absolute() and p.is_file() for p in asked], [True, True])
+
     def test_a_template_under_an_archive_or_raw_folder_is_unsafe(self):
         from rawlayer.capture import paths, precheck
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(paths, "DATA_PARENT", Path(folder)), \

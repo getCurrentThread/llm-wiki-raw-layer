@@ -20,6 +20,7 @@ import sys
 import time
 
 from appkit.archive import FetchError, atomic, credential_path, load, locked, now
+from rawlayer import conf
 
 VERSION_SPECS = {
     # One row per supported client FileVersion: every address, byte pattern and struct offset the scans and
@@ -83,7 +84,8 @@ def bad(category):
 
 def _powershell(command, failed):
     try:
-        return subprocess.check_output(["powershell", "-NoProfile", "-Command", command], timeout=30).strip()
+        exe = conf.system_dir() / "WindowsPowerShell" / "v1.0" / "powershell.exe"       # never PATH's
+        return subprocess.check_output([str(exe), "-NoProfile", "-Command", command], timeout=30).strip()
     except Exception:
         bad(failed)
 
