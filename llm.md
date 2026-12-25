@@ -921,7 +921,7 @@ as `& '<PY>' -s -B`. `hub-sync` and `wiki-ingest` start a skill's script; `morni
 with the script's exit code (`set rc=%errorlevel%` right after it, `exit /b %rc%` last): without that a refusal shows as
 0. Install the skills and put the private files in place first (section 11). A task that differs is replaced only with
 `--replace`. Gate: `tasks` calls each one that was installed `current`, and after its first time doctor's `wiki` block shows its last
-result as `0 (ok)` (75 from `wiki-ingest`: another run held the lock, or a limit; 2: its engine may not be used, 13.12).
+result as `0 (ok)` (75 from `wiki-ingest`: another run held the lock, or a limit; 2: its engine may not be used or is signed out, 13.12).
 The task `wiki-ingest-dev`, the ingest of dev-brain, is optional and off by the owner's choice: do not register it.
 Without it `project_vaults.py apply` and `mirror` run only after a dev-brain ingest started by hand, or by hand
 themselves (the `llm-wiki-ingest` skill, "Project vaults").
@@ -932,7 +932,9 @@ Obsidian may stay open beside it: a page changed there is shown anew when the vi
 browser shows the overview page, and the menu above the page list names every vault the machine has. Exit 75: the port
 is taken, by another viewer as a rule; `--port N` takes another one. Its 진행 screen starts an ingest with the installed
 `ingest_runner.py`: only the owner presses that button, since it sends sources to the company the screen names and uses
-the plan or money. The run goes on when the browser and the viewer are closed.
+the plan or money. The run goes on when the browser and the viewer are closed. Its 설정 screen does the steps of this
+file for the owner, from the apps' configs and first collection to the tasks and the wiki, each when its button is
+pressed: those presses are the owner's too.
 
 Without a terminal: `python -s -B tools/build_exe.py` makes `llm-wiki.exe` in the project folder, which opens the same viewer
 in a window with an icon beside the clock (`manage.py app --help`). It downloads Python's embeddable package from python.org,
