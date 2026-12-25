@@ -211,13 +211,9 @@ def _manage(*args):
     return _python(str(PROJECT / "manage.py"), *args)
 
 
-def is_placeholder(v):
-    """A <...> of config.example.json. "=" and a whole label (rawlayer/collect.py) is none, whatever the label holds."""
-    return isinstance(v, str) and not v.startswith("=") and "<" in v and ">" in v
-
-
 def path_state(v, kind="any"):
     """unset | placeholder | invalid | relative | there | missing | wrong_kind -- of a path value (stat only)."""
+    from rawlayer.commands.setup import is_placeholder  # noqa: PLC0415
     if v is None or v == "":
         return "unset"
     if not isinstance(v, str):
@@ -454,7 +450,7 @@ def probe(app):
     from rawlayer.capture import fsio, paths  # noqa: PLC0415
     from rawlayer.capture.config import Config, ConfigError  # noqa: PLC0415
     from rawlayer.registry import default_config  # noqa: PLC0415
-    from rawlayer.commands.setup import placeholders  # noqa: PLC0415
+    from rawlayer.commands.setup import is_placeholder, placeholders  # noqa: PLC0415
     reg = registry.select(app)
     a = reg.apps[0]
     out = {"app": app}
@@ -997,6 +993,7 @@ def config_moved(a_):
 
 
 def config_set(a_):
+    from rawlayer.commands.setup import is_placeholder  # noqa: PLC0415
     a, path, cfg = _app_config(a_.app)
     if a_.pairs == ["-"]:
         # bytes decoded as UTF-8: a pipe would otherwise be read in the ANSI code page and garble Korean values
@@ -1054,6 +1051,7 @@ def describe_value(v, data_root, key="", option=False):
     """What `config get` prints for a value: its state, never the value itself (a path, an organisation's value or
     a credential), except booleans and integers. `option`: an app option,
     whose default applies only when the key is missing."""
+    from rawlayer.commands.setup import is_placeholder  # noqa: PLC0415
     if v is MISSING:
         return "missing (the app's default applies)" if option else "missing"
     if v is None:
