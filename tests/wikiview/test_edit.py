@@ -366,6 +366,17 @@ sources: []
             self.assertEqual(self.create("entity", "새 쪽"), (423, {"error": "open"}))
         self.assertEqual((self.files(), self.commits()), (before, []))
 
+    def test_a_name_of_windows_on_the_oldest_python(self):
+        """os.path.isreserved came with Python 3.13; the project runs on 3.12."""
+        with mock.patch.object(os.path, "isreserved", side_effect=AttributeError, create=True):
+            self.assertEqual(self.create("entity", "새 쪽")[0], 201)
+            for title in ("CON", "prn", "AUX", "nul.", "com1", "LPT9", "com¹"):
+                with self.subTest(title):
+                    self.assertEqual(self.create("entity", title), (422, {"error": "title"}))
+            for title in ("con 안내", "com10", "com0"):
+                with self.subTest(title):
+                    self.assertEqual(self.create("entity", title)[0], 201)
+
     def test_an_end_between_two_steps_leaves_nothing(self):
         """Before and after each file and the commit; the folder of a type that had no page goes too."""
         shutil.rmtree(self.root / "wiki/synthesis")

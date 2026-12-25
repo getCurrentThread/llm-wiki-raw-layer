@@ -29,6 +29,7 @@ import lint_structural as lint
 
 NEW = ("entity", "concept", "query", "comparison", "synthesis")     # programs make the pages of the other types
 MAX_TITLE = 120         # characters: the path of its file stays below Windows' 260
+RESERVED = re.compile("con|prn|aux|nul|(com|lpt)[1-9¹²³]")     # by Windows, of file names; os.path tells since 3.13
 
 
 def save(site, _query, body):
@@ -91,7 +92,7 @@ def create(site, _query, body):
     name, type = body["vault"], body["type"]
     title = " ".join(unicodedata.normalize("NFC", body["title"]).split())
     stem = _file_name(title)
-    if not stem or len(title) > MAX_TITLE or "[[" in title or os.path.isreserved(stem):
+    if not stem or len(title) > MAX_TITLE or "[[" in title or RESERVED.fullmatch(stem):
         return 422, {"error": "title"}
     return _alone(site, name, lambda: _create(site, name, type, title, stem))
 
