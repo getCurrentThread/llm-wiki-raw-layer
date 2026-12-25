@@ -2,7 +2,7 @@
   "v": 1,
   "impl": "claude",
   "data_root": "<DATA_PARENT>\\raw\\notion",
-  "sources": {"nt_archive": "<abs dir>\\notiontok\\archive"},
+  "sources": {"nt_archive": "<DATA_PARENT>\\raw\\notion\\archive"},
   "nt_sync": false,
   "nt_desktop_path": "",
   "nt_page_ids": [],

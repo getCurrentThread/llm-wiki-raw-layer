@@ -2,7 +2,7 @@
   "v": 1,
   "impl": "claude",
   "data_root": "<DATA_PARENT>\\raw\\discord",
-  "sources": {"dc_archive": "<abs dir>\\discordtok\\archive"},
+  "sources": {"dc_archive": "<DATA_PARENT>\\raw\\discord\\archive"},
   "dc_exclude_patterns": [],
   "dc_sync": false,
   "dc_desktop_path": "",
