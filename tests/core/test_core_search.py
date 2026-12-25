@@ -41,7 +41,7 @@ def ipath(data_root):
 
 
 def dump(data_root):
-    """Everything the index derives from the ledger (row ids and build timestamps excluded)."""
+    """Everything the index derives from the ledger (build timestamps excluded)."""
     con = sqlite3.connect(fsio.ro_uri(ipath(data_root), immutable=False), uri=True)
     try:
         out = {t: sorted(con.execute(f"SELECT {COLS if t == 'item' else '*'} FROM {t}")) for t in ("item", "facet", "counts")}
