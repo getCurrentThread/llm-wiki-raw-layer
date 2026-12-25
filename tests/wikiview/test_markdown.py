@@ -1,18 +1,14 @@
 # -*- coding: utf-8 -*-
 """static/markdown.js, run in node: the tree parse() gives, and the nodes toDom() makes of it in a stand-in for the
 browser's document that has elements, attributes and text and nothing that reads HTML."""
-import json
-import shutil
-import subprocess
 import tempfile
 import unittest
 
 from tests.wikiview import fixtures
 from wikiview import server
 
-NODE = shutil.which("node")
 RUN = """
-const {parse, toDom} = await import(process.argv[1]);
+const {parse, toDom} = m;
 class Node {
   constructor(tag) { this.tag = tag; this.kids = []; this.attrs = {}; this.style = {}; }
   append(...kids) { for (const kid of kids) this.kids.push(...kid instanceof Node && !kid.tag ? kid.kids : [kid]); }
@@ -21,9 +17,7 @@ class Node {
   shape() { return [this.tag, this.attrs, ...this.kids.map(kid => kid instanceof Node ? kid.shape() : String(kid))]; }
 }
 globalThis.document = {createElement: tag => new Node(tag), createDocumentFragment: () => new Node("")};
-let input = "";
-for await (const part of process.stdin) input += part;
-console.log(JSON.stringify(JSON.parse(input).map(({text, ctx, clicks}) => {
+return given.map(({text, ctx, clicks}) => {
   const tree = parse(text), called = [];
   if (!ctx) return tree;
   const note = name => (...args) => called.push([name, ...args.filter(arg => typeof arg !== "object")]);
@@ -35,16 +29,12 @@ console.log(JSON.stringify(JSON.parse(input).map(({text, ctx, clicks}) => {
   };
   if (clicks) { visit(dom); return called; }
   return dom.kids.map(kid => kid.shape());
-})));
+});
 """
 
 
 def run(*asked):
-    done = subprocess.run([NODE, "--input-type=module", "-e", RUN, (server.STATIC / "markdown.js").as_uri()],
-                          input=json.dumps(asked), capture_output=True, encoding="utf-8", timeout=120)
-    if done.returncode:
-        raise AssertionError(done.stderr)
-    return json.loads(done.stdout)
+    return fixtures.node(server.STATIC / "markdown.js", RUN, asked)
 
 
 def parse(*texts):
@@ -66,7 +56,7 @@ def bare(tree):
     return [bare(x) for x in tree] if isinstance(tree, list) else tree
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@unittest.skipUnless(fixtures.NODE, "node is not installed")
 class Parse(unittest.TestCase):
     maxDiff = None
 
@@ -169,23 +159,19 @@ class Parse(unittest.TestCase):
                    "|-" * n + "\n" + "|-" * n, "- a" + "\n" * n + "b", "a" + " " * n + "b", "\\" * n,
                    "http://" + "a)" * n, "x|\n" * n, "<!--" * n,
                    "[x](" + " " * 8 * n + "y", "http://a" + "." * 8 * n + "x", "` " + "a" * 8 * n + "`"]
-        done = subprocess.run([NODE, "--input-type=module", "-e", """
-            const {parse} = await import(process.argv[1]);
-            let input = "";
-            for await (const part of process.stdin) input += part;
+        took = fixtures.node(server.STATIC / "markdown.js", """
             const depth = x => x && typeof x === "object" ? 1 + Math.max(0, ...Object.values(x).map(depth)) : 0;
-            console.log(JSON.stringify(JSON.parse(input).map(text => {
-              const start = performance.now(), tree = parse(text);
+            return given.map(text => {
+              const start = performance.now(), tree = m.parse(text);
               return [performance.now() - start, depth(tree.slice(0, 50))];
-            })));""", (server.STATIC / "markdown.js").as_uri()], input=json.dumps(hostile), capture_output=True,
-                              encoding="utf-8", timeout=120, check=True)
-        for text, (ms, depth) in zip(hostile, json.loads(done.stdout), strict=True):
+            });""", hostile)
+        for text, (ms, depth) in zip(hostile, took, strict=True):
             with self.subTest(text[:12]):
                 self.assertLess(ms, 3000)
                 self.assertLess(depth, 300)
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@unittest.skipUnless(fixtures.NODE, "node is not installed")
 class ToDom(unittest.TestCase):
     def test_a_hostile_page_is_text(self):
         """Whatever it holds, the only elements are Markdown's, no attribute is an on..., and what was typed is read."""

@@ -9,6 +9,8 @@ obsidian:// link in dev-brain's entities/; NOTICE has day headings, GUIDE none, 
 SESSION, which second-brain's sources/도구-대화 cites, is in dev-brain only. state.json is what the ingest runner makes
 of these sources (ingest_runner.scan), one of each status, so its --dry-run agrees."""
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import quote
@@ -21,6 +23,7 @@ CHAT = "kakaotalk/독서 모임 잡담 (5e6f7a8b)/2026-10.md"
 GUIDE = "manual/모임방-이용-안내.md"
 SESSION = "claudecode/책장 도구 (9c8d7e6f)/2026-11.md"
 LONG_DAY = 2500         # lines of CHAT's 2026-10-12
+NODE = shutil.which("node")
 LAMP = r"C:\toy\lamp\.dev-brain\wiki\entities\전등-도구"      # a page of a project vault, which is not there
 
 
@@ -47,6 +50,17 @@ def make(folder):
 def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(text.encode("utf-8"))
+
+
+def node(module, code, given):
+    """What `code`, the body of a function in node that finds the module as `m` and `given`, returns."""
+    script = ("const m = await import(process.argv[1]); let text = ''; for await (const part of process.stdin) text += part; "
+              "const given = JSON.parse(text); console.log(JSON.stringify(await (async () => {\n" + code + "\n})()));")
+    done = subprocess.run([NODE, "--input-type=module", "-e", script, module.as_uri()], input=json.dumps(given),
+                          capture_output=True, encoding="utf-8", timeout=120)
+    if done.returncode:
+        raise AssertionError(done.stderr)
+    return json.loads(done.stdout)
 
 
 def page(type, title, body, tags="", related="", sources=(), **more):

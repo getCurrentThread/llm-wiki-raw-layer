@@ -7,7 +7,6 @@ import json
 import math
 import os
 import random
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -241,19 +240,15 @@ class Toy(unittest.TestCase):
             handler(site, {}, None)
 
 
-@unittest.skipUnless(shutil.which("node"), "node lays the graph out")
+@unittest.skipUnless(fixtures.NODE, "node lays the graph out")
 class Layout(unittest.TestCase):
-    CODE = ("const { layout } = await import(process.argv[1]); let text = ''; for await (const part of process.stdin) "
-            "text += part; console.log(JSON.stringify(JSON.parse(text).map((graph) => [...layout(graph)])))")
-
     def places(self, *graphs, size=1):
         """[[(x, y) of each page] for each graph], a graph being (number of pages, links, the pages that are off)."""
         data = [{"keys": [f"concepts/쪽-{i}" for i in range(n)], "radii": [size * (4 + i % 7) for i in range(n)],
                  "edges": [[*pair, 5] for pair in links], "on": [i not in off for i in range(n)]}
                 for n, links, off in graphs]
-        done = subprocess.run([shutil.which("node"), "--input-type=module", "-e", self.CODE, LAYOUT.as_uri()],
-                              input=json.dumps(data).encode(), capture_output=True, check=True)
-        return [list(itertools.batched(flat, 2)) for flat in json.loads(done.stdout)]
+        flats = fixtures.node(LAYOUT, "return given.map((graph) => [...m.layout(graph)]);", data)
+        return [list(itertools.batched(flat, 2)) for flat in flats]
 
     def test_a_picture(self):
         """The same graph gives the same picture; no page covers another; linked ones are near; the parts stay near."""
@@ -287,18 +282,15 @@ class Layout(unittest.TestCase):
         self.assertTrue(all(math.isfinite(v) for place in (*one, *two, *off) for v in place))
 
 
-@unittest.skipUnless(shutil.which("node"), "node finds the pages")
+@unittest.skipUnless(fixtures.NODE, "node finds the pages")
 class ByName(unittest.TestCase):
-    CODE = ("const { matches } = await import(process.argv[1]); let text = ''; for await (const part of process.stdin) "
-            "text += part; const [nodes, typed] = JSON.parse(text); "
-            "console.log(JSON.stringify(typed.map((words) => matches(nodes, words).map((i) => nodes[i].title))))")
+    CODE = "const [nodes, typed] = given; return typed.map((words) => m.matches(nodes, words).map((i) => nodes[i].title));"
 
     def check_found(self, pages, expected):
         """pages: {title: number of links}; expected: {what is typed: the titles found, the best first}."""
         nodes = [{"title": title, "degree": degree} for title, degree in pages.items()]
-        done = subprocess.run([shutil.which("node"), "--input-type=module", "-e", self.CODE, VIEW.as_uri()],
-                              input=json.dumps([nodes, list(expected)]).encode(), capture_output=True, check=True)
-        self.assertEqual(dict(zip(expected, json.loads(done.stdout))), expected)
+        found = fixtures.node(VIEW, self.CODE, [nodes, list(expected)])
+        self.assertEqual(dict(zip(expected, found)), expected)
 
     def test_the_best_first(self):
         """The title, its beginning, that of a word, any place; the number of links decides among equals only."""
@@ -322,18 +314,14 @@ class ByName(unittest.TestCase):
             "c++": ["C++ (메모)"], "(메": ["C++ (메모)"], "a.b": ["a.b"], "정리": [unicodedata.normalize("NFD", "정리")]})
 
 
-@unittest.skipUnless(shutil.which("node"), "node names the pages")
+@unittest.skipUnless(fixtures.NODE, "node names the pages")
 class Names(unittest.TestCase):
-    CODE = ("const { cut, stand } = await import(process.argv[1]); let text = ''; for await (const part of "
-            "process.stdin) text += part; const data = JSON.parse(text); console.log(JSON.stringify(%s))")
     STAND = ("[...stand(data.x.map((_, i) => i), { ...data, width: (i) => data.width[i], gap: () => 4, "
              "may: (i) => data.may[i], last: new Map(data.last), stays: (i) => data.stays, "
              "seen: (box) => box.right < data.wide })].map(([i, { side, left, top }]) => [i, side, left, top])")
 
     def run_node(self, code, data):
-        done = subprocess.run([shutil.which("node"), "--input-type=module", "-e", self.CODE % code, VIEW.as_uri()],
-                              input=json.dumps(data).encode(), capture_output=True, check=True)
-        return json.loads(done.stdout)
+        return fixtures.node(VIEW, f"const {{ cut, stand }} = m, data = given; return {code};", data)
 
     def stand(self, discs, width, may, last=(), stays=False, wide=1e9):
         """{page: (side, its name's left, top, right, bottom)}, a name being 16 high."""
