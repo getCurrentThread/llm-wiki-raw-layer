@@ -92,8 +92,8 @@ Offer to save reusable comparisons, analyses and timelines. Save only when the u
     anything else to second-brain. In a project vault write only under `wiki/queries/` (plus its index and log
     lines): its other pages are moved in by a script and are not edited by hand.
 - Frontmatter: `type: query` (or the folder's type), `title: "<first line of the answer, max 60 chars>"`,
-  `created`, `tags: []`, plus `related` and `sources` when you have them.
+  `created` and `updated` (today), `tags: []`, `related: []`, `sources: []` (filled when you have them).
 - Body: the answer only, with no reasoning or tool output.
-- `index.md`: add `- [[queries/<filename without .md>|<title>]]` on the line right after `## Queries`.
+- `index.md`: add `- [[queries/<filename without .md>|<title>]] — one-line summary` on the line right after `## Queries`.
 - `log.md`: append `## [YYYY-MM-DD] query | <title>` and under it the bullet `- [[queries/<filename without .md>]]`
   (the page's own folder when it is another one). Older lines of another form stay as they are.
