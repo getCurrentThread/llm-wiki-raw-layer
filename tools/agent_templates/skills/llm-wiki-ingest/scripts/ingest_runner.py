@@ -37,8 +37,8 @@ result goes to run.log.
 
 Exit codes: 0 done (failures are recorded in state.json) | 75 another run holds the lock, or the run stopped (a limit,
 the sign-in, the service, the cost cap: `reason` of the last call in run.log) | 2 refused: the engine may not be used
-(engines.py), {"status": "refused", "reason": code} on stdout and in run.log, and nothing else is written | 1 error (the
-reason is in run.log; no call is made after a commit that fails).
+(engines.py) or its CLI is not ready (signed out), {"status": "refused", "reason": code} on stdout and in run.log, and
+nothing else is written | 1 error (the reason is in run.log; no call is made after a commit that fails).
 """
 import argparse
 import collections

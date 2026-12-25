@@ -57,9 +57,10 @@ python -s -B {{SKILLS_POSIX}}/llm-wiki-ingest/scripts/ingest_runner.py [--vault 
   once its lock is released and while `jobs\project-vaults\registry.json` exists, it runs `project_vaults.py apply`
   and `mirror`.
 - A source is `done` when a page under `wiki/sources/` written by its call names it in `sources`. Otherwise it
-  stays `pending`, and after 3 calls it is `failed`. What is not the source's fault (a limit, the sign-in, the
-  service, the cost cap) stops the run and leaves the files as they were (exit 75). To retry a failed file, delete
-  its entry from `state.json`.
+  stays `pending`, and after 3 calls it is `failed`. What is not the source's fault (a limit, a sign-in
+  that ends during the run, the service, the cost cap) stops the run and leaves the files as they were (exit 75);
+  signed out before the first call is exit 2, reason `signin`. To retry a failed file, delete its entry from
+  `state.json`.
 - `--dry-run` prints the plan (counts by app, the next batches, the failed files, counts for the oversize files,
   `done_without_page`: sources marked done that no page under `wiki/sources/` names, also in a run's `run.log` line)
   and calls nothing. It takes no lock, so it also works while a run goes. Its output and `run.log` hold source
