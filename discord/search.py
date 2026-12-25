@@ -198,30 +198,28 @@ def list_channels(con, a, tz, flt):
 
 
 def thread(con, a, query, tz):
-    """--thread: the root (the message's thread channel, else the first message of its reply chain), the messages of
-    the thread channel of that id, and the root's own channel's replies to it, to those and so on, in order."""
+    """--thread: the root (the first message of the reply chain that the message, or the one its thread channel hangs on,
+    is in), the replies to it, to those and so on, and the messages of the thread channels on any of them, in order."""
     mid = a.thread
     seed = con.execute("SELECT * FROM msgs WHERE msg_id=? ORDER BY channel_id LIMIT 1", (mid,)).fetchone()
     if seed is None:
         raise s.usage("message not in Discord index")
     channel = con.execute("SELECT parent_id FROM ch_src WHERE channel_id=?", (seed["channel_id"],)).fetchone()
-    if channel and channel[0]:
-        root, home = seed["channel_id"], channel[0]     # the message a thread hangs on is in the parent channel
-    else:
-        root, home, seen = mid, seed["channel_id"], set()
-        parent = seed["reference_id"]
-        while parent and parent not in seen:
-            root = parent
-            seen.add(root)
-            up = con.execute("SELECT reference_id FROM msgs WHERE msg_id=? AND channel_id=?", (root, home)).fetchone()
-            parent = up and up[0]
-    # one channel only: a forward elsewhere refers to the same id. Deleted replies are walked, then hidden. The +
-    # keeps the join on msgs_reference
+    root = seed["channel_id"] if channel and channel[0] else seed["reference_id"] or mid
+    seen = {mid}
+    while root not in seen:
+        seen.add(root)
+        parent = con.execute("SELECT reference_id FROM msgs WHERE msg_id=? ORDER BY channel_id LIMIT 1",
+                             (root,)).fetchone()
+        if not parent or not parent[0]:
+            break
+        root = parent[0]
+    # deleted replies are walked, then hidden: they do not hide what answers them
     rows = con.execute("WITH RECURSIVE t(id) AS (SELECT ? UNION SELECT m.msg_id FROM t JOIN msgs m ON "
-                       "m.reference_id=t.id AND +m.channel_id=?) SELECT * FROM msgs WHERE (channel_id=? OR "
-                       "channel_id=? AND msg_id IN (SELECT id FROM t))" +
+                       "m.reference_id=t.id) SELECT * FROM msgs WHERE (msg_id IN (SELECT id FROM t) OR "
+                       "channel_id IN (SELECT id FROM t))" +
                        ("" if a.include_deleted else " AND deleted=0") + " ORDER BY ts_ms,sid,channel_id",
-                       (root, home, root, home)).fetchall()
+                       (root,)).fetchall()
     s.unit_note(a, query, "--thread", ("places", "guild"))
     return {"mode": "thread", "root_id": root, "total": len(rows), "rows": [hit(r, tz, [], a.width) for r in rows]}
 

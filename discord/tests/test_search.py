@@ -75,24 +75,23 @@ class SearchTests(unittest.TestCase):
                 self.assertEqual(self.query("deployment", *args)["total"], 1)
         self.assertEqual(self.query("deployment", "--in", "nosuch")["total"], 0)
 
-    def test_thread_holds_every_reply_of_its_channel(self):
-        """--thread reads the reply tree down to the message it was given, past a deleted one, and nothing of another
-        channel that refers to the same id (a forward); a message of a thread channel gets that whole channel, also when
-        the message the thread hangs on is itself a reply."""
-        deep, inside, starter = (f"130000000000000000{i}" for i in (3, 4, 5))
+    def test_thread_holds_every_reply(self):
+        """From any of its messages --thread reads the whole tree: past a deleted reply, into the thread channel that hangs
+        on a reply, and from a forward in another channel to its original and back."""
+        forward, deep, inside, starter = THREAD, *(f"130000000000000000{i}" for i in (3, 4, 5))
         ref = lambda mid: {"reference": {"messageId": mid}}    # noqa: E731
         self.fx.write({CID: [[message(), message(REPLY, "gone", _removedAt="x", **ref(MID)), message(deep, "deep", **ref(REPLY)),
-                              message(starter, "starter", **ref(MID))]],
-                       "101": [[message(THREAD, "forward", **ref(MID)), message(THREAD[:-1] + "6", "to it", **ref(THREAD))]],
+                              message(starter, "starter", **ref(MID)), message("1300000000000000006", "unrelated")]],
+                       "101": [[message(forward, "forward", **ref(MID))]],
                        starter: [[message(inside, "inside")]]}, parents={starter: CID})
         self.assertEqual(h.capture(self.fx), 0)
         s.update(self.fx.data_root, APP)
-        for args, root, ids in (((deep,), MID, [MID, deep, starter]), ((MID,), MID, [MID, deep, starter]),
-                                ((deep, "--include-deleted"), MID, [MID, REPLY, deep, starter]),
-                                ((inside,), starter, [inside, starter])):
-            with self.subTest(args=args):
-                env = self.query("--thread", *args)
-                self.assertEqual((env["root_id"], [r["msg_id"] for r in env["rows"]]), (root, ids))
+        for mid in (MID, deep, inside, starter, forward):
+            for flags, ids in (((), [MID, forward, deep, inside, starter]),
+                               (("--include-deleted",), [MID, forward, REPLY, deep, inside, starter])):
+                with self.subTest(mid=mid, flags=flags):
+                    env = self.query("--thread", mid, *flags)
+                    self.assertEqual((env["root_id"], [r["msg_id"] for r in env["rows"]]), (MID, ids))
 
     def test_collect_reads_the_app(self):
         """collect's path (rawlayer/commands/collect.py) on the registered APP: open, stamp check, export."""
