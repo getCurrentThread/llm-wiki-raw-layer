@@ -114,7 +114,7 @@ month list between its `auto:months` markers. All are `type: schedule` in `wiki/
 - Start subagents (headless runs stay inline).
 - Run capture, collect, images or any index rebuild.
 - Call the Kakao API yourself, edit calendar.json, or read the Kakao key and token files in
-  `llm-wiki-data\jobs\morning-brief\`: calendar_sync.py does the calls.
+  `{{DATA}}\jobs\morning-brief\`: calendar_sync.py does the calls.
 
 ## Test
 
