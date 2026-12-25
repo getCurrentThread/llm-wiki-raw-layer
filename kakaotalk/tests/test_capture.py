@@ -44,6 +44,17 @@ class TestCapture(unittest.TestCase):
         self.assertEqual((bad, nums["containers_skipped"], nums["containers_checked"]), ({}, 0, 2))
         self.assertEqual(sum(1 for r in h.records(self.fx) if r["kind"] == "msg"), 6)     # the 2^53 row included
 
+    def test_a_table_of_any_name_is_counted(self):
+        """A table that a client's update may bring stands in the manifest as a hash, whatever its name."""
+        con = sqlite3.connect(self.fx.backup / "101.sqlite")
+        for name in ("messages", "rooms", "cursors", "other"):
+            con.execute(f"CREATE TABLE {name}(a)")
+        con.commit()
+        con.close()
+        self.assertEqual(h.capture(self.fx, ORIGINS), 0)
+        tables = [c["tables"] for c in h.manifests(self.fx)[0]["origins"]["backup_decrypted"]["containers"].values()]
+        self.assertEqual(sorted(sum(name.startswith("t_") for name in t) for t in tables), [0, 4])
+
     def test_schema_base_and_a_column_added_later(self):
         """schema_base keeps each table's rev-1 columns: a column added later is left out of every row while it holds
         its default (no record but the schema's), and taken in where it does not."""

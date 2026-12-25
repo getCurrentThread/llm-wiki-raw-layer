@@ -9,7 +9,7 @@ from rawlayer.core.capture import Failed
 TABLE_KIND = {"chatLogs": "msg", "chatLogHistory": "hist", "chatLogMeta": "meta", "chatLog_attachment": "attachment"}
 KNOWN_TABLES = frozenset((
     "chatLogs", "chatLogHistory", "chatLogMeta", "chatLog_attachment", "chatLogDrafts", "chatLogOutdated",
-    "chatLogTagMapping", "chatLogTagRevision", "chatLogMetaPendingRestoreRanges", "messages", "rooms", "cursors"))
+    "chatLogTagMapping", "chatLogTagRevision", "chatLogMetaPendingRestoreRanges"))
 assert KNOWN_TABLES.issuperset(TABLE_KIND)      # iter_room_obs reads table_counts (keyed by table_label) by name
 
 

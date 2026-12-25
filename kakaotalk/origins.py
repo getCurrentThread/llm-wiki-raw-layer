@@ -22,7 +22,7 @@ from rawlayer.capture import fsio
 from rawlayer.core.capture import Guard, Policy
 
 from . import state as kstate
-from .readers import out
+from .readers import dumper, out
 
 
 def resolve(cfg):
@@ -32,9 +32,7 @@ def resolve(cfg):
 
 
 WORDS = (
-    # room-DB tables (container facts "tables")
-    "chatLogs", "chatLogHistory", "chatLogMeta", "chatLog_attachment", "chatLogDrafts", "chatLogOutdated",
-    "chatLogTagMapping", "chatLogTagRevision", "chatLogMetaPendingRestoreRanges",
+    *sorted(dumper.KNOWN_TABLES),       # room-DB tables (container facts "tables")
     # edb WAL facts
     "frames_total", "frames_valid", "frames_applied", "commits", "zero_filled", "bad_header",
     # notes
