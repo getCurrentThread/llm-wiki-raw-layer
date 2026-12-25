@@ -93,8 +93,6 @@ from ..search import fts as tx, normalize
 from . import ledger
 
 FULL_REBUILD_RECORDS = 200_000                  # a catch-up larger than this rebuilds instead (bulk FTS build)
-MAN_RE = re.compile(r"^([0-9]{8})-([0-9]{13}-[0-9a-f]{4})\.json$")
-SEG_RE = re.compile(r"^ledger/([a-z_]+)/[0-9]{4}/seg-[0-9]{8}-([a-z_]+)-[0-9]{3}\.jsonl\.gz$")
 META_DDL = """
 CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;
 CREATE TABLE counts(k TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID;
@@ -195,7 +193,7 @@ def manifests(raw):
         names = [p.name for p in (raw / "manifests").iterdir()]
     except OSError:
         return [], 0
-    found = sorted((int(m[1]), m[2], raw / "manifests" / m[0]) for m in map(MAN_RE.fullmatch, names) if m)
+    found = sorted((int(m[1]), m[2], raw / "manifests" / m[0]) for m in map(ledger.MAN_RE.fullmatch, names) if m)
     refs = []
     for ref in found:
         if ref[0] != len(refs) + 1:
@@ -216,7 +214,7 @@ def load(ref):
             or not isinstance(man.get("segments"), list):
         raise defect(f"manifest {seq} malformed")
     for s in man["segments"]:
-        g = SEG_RE.fullmatch(s["path"]) if isinstance(s, dict) and isinstance(s.get("path"), str) else None
+        g = ledger.SEG_PATH.fullmatch(s["path"]) if isinstance(s, dict) and isinstance(s.get("path"), str) else None
         if g is None or not g[1] == g[2] == s.get("origin"):
             raise defect(f"manifest {seq} malformed segment entry")
     return man, hashlib.sha256(data).hexdigest()
@@ -263,10 +261,6 @@ def index_path(root, app):
     return Path(root) / "index" / (app["name"] + ".sqlite")
 
 
-def plus(path, tail):
-    return path.with_name(path.name + tail)
-
-
 @contextlib.contextmanager
 def writer_lock(idir, name):
     """<idir>/<name>.lock held without blocking (busy when another writer has it; the OS releases it when we die)."""
@@ -283,10 +277,6 @@ def writer_lock(idir, name):
         with contextlib.suppress(OSError):
             fsio.unlock_fd(fd)
         os.close(fd)
-
-
-def utc_now():
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def set_meta(con, **kv):
@@ -407,7 +397,7 @@ def catch_up(raw, path, app, plan):
             con.execute("BEGIN IMMEDIATE")
             try:
                 n += fold_manifest(con, raw, app, man, ref[0], st)
-                set_meta(con, head_seq=ref[0], head_sha256=sha, head_run=ref[1], updated_at=utc_now())
+                set_meta(con, head_seq=ref[0], head_sha256=sha, head_run=ref[1], updated_at=ledger.iso())
                 con.execute("COMMIT")
             except BaseException as e:
                 con.execute("ROLLBACK")
@@ -439,8 +429,8 @@ def fts_triggers(table, title=False):
 
 def build(raw, refs, path, app, reason):
     """A full rebuild into <name>.sqlite.new, checked, then swapped in."""
-    tmp = plus(path, ".new")
-    for p in (tmp, plus(tmp, "-journal")):
+    tmp = fsio.suffixed(path, ".new")
+    for p in (tmp, fsio.suffixed(tmp, "-journal")):
         p.unlink(missing_ok=True)
     con = sqlite3.connect(tmp, isolation_level=None)
     applied = n = 0
@@ -474,7 +464,7 @@ def build(raw, refs, path, app, reason):
         con.execute(f"INSERT INTO {fts}({fts}) VALUES('rebuild')")
         for stmt in fts_triggers(table, app["title"]):
             con.execute(stmt)
-        now = utc_now()
+        now = ledger.iso()
         set_meta(con, **stamp(app), head_seq=head[0], head_sha256=head[1], head_run=head[2], built_at=now,
                  updated_at=now, build_reason=reason)
         con.execute("COMMIT")
@@ -489,7 +479,8 @@ def build(raw, refs, path, app, reason):
         con.close()
         if not ok:
             tmp.unlink(missing_ok=True)
-    plus(path, "-journal").unlink(missing_ok=True)      # the settle rolled a hot one back; the file is replaced anyway
+    # the settle rolled a hot one back; the file is replaced anyway
+    fsio.suffixed(path, "-journal").unlink(missing_ok=True)
     try:
         fsio.replace_retry(tmp, path)       # Windows: a search may hold the old file open for a moment
     except PermissionError:
