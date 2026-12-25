@@ -77,24 +77,15 @@ def rec(key, rev, op="put", v="", ts=T.T0, origin="toy_a"):
 
 def corpus(recs):
     """An in-memory toy index of these records, as a rebuild folds them, opened as a search opens one."""
-    con = sqlite3.connect(":memory:")
-    con.executescript(s.META_DDL)
-    con.executescript(toy.SCHEMA)
-    con.execute(fts.fts_ddl("item"))
-    st = s.new_state(toy.APP, True)
-    for r in recs:
-        toy.fold(con, r, 1, st)
-    toy.finish(con)
-    con.execute("INSERT INTO item_fts(item_fts) VALUES('rebuild')")
+    con = h.fold_index(toy.APP, [[recs]], True)
     con.row_factory = sqlite3.Row
-    fts.register_functions(con)
     return con
 
 
-def write_manifest(data_root, seq, recs, run=None):
+def write_manifest(data_root, seq, recs):
     """A committed manifest number seq holding recs (one segment per origin), as capture writes it."""
     raw = Path(data_root) / "raw"
-    run = run or f"{1_700_000_000_000 + seq}-abcd"
+    run = f"{1_700_000_000_000 + seq}-abcd"
     segs = []
     for origin in sorted({r["origin"] for r in recs}):
         rel = f"ledger/{origin}/2026/seg-{seq:08d}-{origin}-000.jsonl.gz"
