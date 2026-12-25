@@ -29,7 +29,7 @@ DAY = "(?:[0-9]{4}-[0-9]{2}-[0-9]{2})?"
 PARAMS = {"sort": ("rank", "rank|newest", "rank or newest"), "limit": ("20", "[1-9][0-9]?|1[0-9][0-9]|200", "1 to 200"),
           "context": ("0", "[0-9]", "0 to 9"), "since": ("", DAY, "YYYY-MM-DD"), "until": ("", DAY, "YYYY-MM-DD")}
 UNMARK = dict.fromkeys(map(ord, MARK))
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)      # the server may be a program without a console
+NO_WINDOW = subprocess.CREATE_NO_WINDOW      # the server may be a program without a console
 
 
 def apps(site, _query, _body):

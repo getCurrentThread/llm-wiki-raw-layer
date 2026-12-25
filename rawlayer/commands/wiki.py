@@ -111,7 +111,7 @@ def _lines(env):
 
 
 def app(argv):
-    from wikiview import app as viewer  # noqa: PLC0415 -- it needs Windows
+    from wikiview import app as viewer  # noqa: PLC0415 -- it loads the libraries of the desktop
     s.setup_stdio()
     p = _parser("app", APP)
     _data_option(p)
