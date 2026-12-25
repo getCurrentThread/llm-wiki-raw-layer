@@ -5,13 +5,13 @@ runner agrees with its state.json."""
 import hashlib
 import io
 import os
-import random
 import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.core import appfix
 from tests.wikiview import fixtures
 from wikiview import vault
 
@@ -26,14 +26,11 @@ FORMS = ("[[{0}]]", "[[{0}|별칭]]", "[[{0}#절]]", "[[{0}.md#절|별칭]]", "[
 
 
 def forall(check, n):
-    """check(random.Random(seed), an empty data folder) for seed 0..n-1; a failure names its seed."""
-    for seed in range(n):
+    """appfix.forall with an empty data folder for each case: check(random.Random(seed), folder)."""
+    def case(rnd):
         with tempfile.TemporaryDirectory(prefix="llmw-vault-") as folder:
-            try:
-                check(random.Random(seed), Path(folder))
-            except Exception as e:
-                e.add_note(f"property case: seed={seed}")
-                raise
+            check(rnd, Path(folder))
+    appfix.forall(case, n)
 
 
 def text(rnd):
