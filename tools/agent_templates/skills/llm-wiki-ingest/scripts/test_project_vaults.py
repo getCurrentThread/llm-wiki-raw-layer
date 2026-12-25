@@ -529,6 +529,15 @@ class ProjectVaultsTest(unittest.TestCase):
         man = json.loads(pathlib.Path(rep["done"]["manifest"]).read_text("utf-8"))
         self.assertTrue(man["complete"])
 
+    def test_a_page_another_program_reads_does_not_stop_a_move(self):
+        """Windows does not replace a file that is open, as the viewer opens a page to show it."""
+        index = self.db / "wiki" / "index.md"
+        with open(index, "rb"), mock.patch.object(P.R.time, "sleep"):
+            rc, rep = self.main("apply")
+        self.assertEqual((rc, rep["warnings"]), (0, {}))
+        self.assertNotIn(f"[[{self.wl['a2']}]]", index.read_text("utf-8"))
+        self.assertEqual([p.name for p in self.db.rglob("*") if p.name.endswith("tmp")], [])
+
     def test_a_crash_after_some_copies_is_finished_by_the_next_run(self):
         real, n = P.shutil.copy2, [0]
 

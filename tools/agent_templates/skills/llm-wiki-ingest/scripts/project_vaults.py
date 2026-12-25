@@ -63,6 +63,7 @@ sys.path.insert(0, str(HERE))
 from lint_structural import CODE, base, norm  # noqa: E402
 import digest_runner as D  # noqa: E402
 import ingest_runner as R  # noqa: E402
+import vault_tools  # noqa: E402
 
 HOME = pathlib.Path.home()
 DATA = HOME / "llm-wiki-data"
@@ -173,9 +174,7 @@ class Vault:
 
 def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".pv-tmp")
-    tmp.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
-    os.replace(tmp, path)
+    vault_tools.write(path, data if isinstance(data, bytes) else data.encode("utf-8"))
 
 
 def sha(b):
