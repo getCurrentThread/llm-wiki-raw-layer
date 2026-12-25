@@ -3,6 +3,7 @@
 import {h} from "./dom.js";
 import {parse, toDom} from "./markdown.js";
 
+const MAX_TITLE = 120;  // characters: edit.py's
 const REASONS = {       // `error` or status of an answer -> why nothing was written, before "저장할 수 없습니다"
   busy: "위키 정리가 실행 중이라",
   open: "다른 프로그램이 파일을 쓰고 있어",
@@ -12,7 +13,7 @@ const REASONS = {       // `error` or status of an answer -> why nothing was wri
   token: "서버가 다시 시작되어 이 화면에서는",
   offline: "서버가 답하지 않아",
   type: "이 vault의 schema.md에 없는 유형이라",
-  title: "글자나 숫자가 없거나, 120자를 넘거나, [[가 있거나, Windows가 쓰는 이름(con, nul)이라",
+  title: `글자나 숫자가 없거나, ${MAX_TITLE}자를 넘거나, [[가 있거나, Windows가 쓰는 이름(con, nul)이라`,
 };
 const NEW = [           // the types a person makes: [type, folder, name, what it is for]
   ["concept", "concepts", "개념", "생각, 방법, 용어"],
@@ -349,7 +350,8 @@ export function create(ctx, {type = "concept", title = ""} = {}) {
   const [, folder, name] = /^(?:wiki\/)?(\w+)\/(.+)$/.exec(title) ?? [];      // a link to a page that is not there
   const kind = NEW.find(row => row[1] === folder);
   if (kind) [type, title] = [kind[0], name];
-  const vault = ctx.vault, field = h("input", {name: "title", required: true, maxlength: "120", autocomplete: "off"});
+  const vault = ctx.vault;
+  const field = h("input", {name: "title", required: true, maxlength: MAX_TITLE, autocomplete: "off"});
   const said = h("p", {class: "editor-said", role: "alert"}), hint = h("p", {class: "editor-hint"});
   const make = button("만들기", null, {class: "btn btn-primary", type: "submit"});
   const kinds = NEW.map(([value, , name, use]) => h("label", {class: `btn editor-type-${value}`}, h("input", {

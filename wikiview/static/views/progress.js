@@ -60,7 +60,7 @@ function screen({state, failed, ingest, digest}, vault) {
     h("p", {class: "now"}, h("span", {class: held ? "chip busy" : "chip"}, held ? "실행 중" : "실행 중이 아님"),
       held && (last ? `마지막 호출 ${clock(last.time)}, ${OUTCOMES[last.outcome]}, ${length(last.seconds)}, ${
         spent(last.cost_usd ?? 0, last.cost_usd == null)}.`
-        : "아직 끝난 호출이 없습니다."), held && " 10초마다 다시 읽습니다.",
+        : "아직 끝난 호출이 없습니다."), held && ` ${EVERY / 1000}초마다 다시 읽습니다.`,
       failure("소스 정리", ingest, "소스"), digest && failure("월간 요약", digest, "요약"),
       failed.filter(name => name !== vault).map(name =>
         h("a", {class: "bad", href: `#/${name}/progress`}, `${name}에 실패한 위키 정리가 있습니다.`))),

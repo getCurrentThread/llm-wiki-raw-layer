@@ -117,7 +117,8 @@ def _value(root, path, name):
 
 PROGRAMS = (
     Program("python", "Python", _python,
-            "이 화면은 프로그램에 함께 든 Python으로도 열리지만, 예약 수집과 스킬은 설치된 Python 3.12 이상이 있어야 실행됩니다.",
+            "이 화면은 프로그램에 함께 든 Python으로도 열리지만, 예약 수집과 스킬은 설치된 Python %d.%d 이상이 있어야 실행됩니다."
+            % bootstrap.PYTHON,
             "https://www.python.org/downloads/",
             "‘standalone installer’를 내려받아 ‘Add python.exe to PATH’를 켜고 설치합니다."),
     Program("git", "Git", _git,
