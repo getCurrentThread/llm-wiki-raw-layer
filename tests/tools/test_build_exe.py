@@ -16,12 +16,13 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+from rawlayer import conf
 from tools import build_exe as B
 from wikiview import app
 
 BASE = Path(sys.base_prefix)
 STARTED = ("rawlayer", "wikiview", "appkit", "config", "tools")     # the folders of what the app runs and starts
-CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
+CSC = conf.system_dir().parent / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 
 
 def package():
