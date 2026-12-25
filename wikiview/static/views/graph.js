@@ -1,7 +1,7 @@
 // The graph of a vault (GET /api/graph) on a canvas, with its legend and its insights. A page that is switched off
 // keeps its place; 다시 배치 lays out what is shown. The field 페이지 찾기 and the legend's lists of pages are the ways in
 // without a mouse.
-import { h, icon, TYPES } from "../dom.js"
+import { h, icon, known, TYPES } from "../dom.js"
 import { parse, toDom } from "../markdown.js"
 import { hash } from "./graph-layout.js"
 
@@ -30,7 +30,7 @@ const DISMISSED = "wiki.graph.dismissed"        // in localStorage: the ids of t
 const kept = new Map()          // vault -> its state (see mount), so that Back finds the picture as it was
 
 const number = (n) => n.toLocaleString("ko")
-const kind = (node) => Object.hasOwn(TYPES, node.type) ? node.type : "other"
+const kind = (node) => known(node.type)
 
 /** The pages whose titles hold every word of the text, the best first: the title is the text, begins with it, a word of
     it does, any other; of equals the one with more links. A space beside a Korean letter may be there or not. */

@@ -102,7 +102,7 @@ def _read(path, fh):
     return _known[path]
 
 
-def days(_site, vault, page):
+def days(vault, page):
     """{day: names of the sources that have it} for the dates in the body of a page that are a day of a source it
     cites."""
     dates, names, found = set(DATE.findall(lint.FM.sub("", page.text))), _names(vault), {}

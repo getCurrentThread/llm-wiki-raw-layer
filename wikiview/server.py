@@ -138,7 +138,7 @@ def page_answer(site, v, p):
             "sources": [_source(v, name) for name in p.sources],
             "inbound": [{**_ref(v, key), "snippet": _snippet(v, v.pages[key], p.key)} for key in v.inbound[p.key]],
             "outbound": [_ref(v, key) for key in p.links],
-            "days": sources.days(site, v, p)}
+            "days": sources.days(v, p)}
 
 
 def search(site, query, _body):

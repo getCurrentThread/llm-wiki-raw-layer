@@ -30,7 +30,7 @@ export const AGAIN = "again";
 const FOLDER = "내 사용자 폴더의 llm-wiki-data";
 const UAC = "Windows 권한 창이 한 번 뜹니다. ‘예’를 눌러야 진행됩니다.";
 const names = apps => apps.map(nameOf).join(", ");
-export const chosen = state => Object.keys(state.apps).filter(app => state.apps[app].chosen);
+const chosen = state => Object.keys(state.apps).filter(app => state.apps[app].chosen);
 /** The vault an app's texts go to. */
 export const vaultOf = app => app === "claudecode" ? "dev-brain" : "second-brain";
 /** What a found or collected thing of an app is called. */
@@ -39,7 +39,7 @@ export const engineOf = (wiki, vault) => wiki.engines.find(engine => engine.id =
 
 // ---------- pieces
 
-export const link = (url, text) => h("a", {class: "outside", href: url, target: "_blank", rel: "noreferrer"}, text);
+const link = (url, text) => h("a", {class: "outside", href: url, target: "_blank", rel: "noreferrer"}, text);
 const opener = (c, what, label) => h("button", {class: "btn", onclick: () => c.open(what)}, label);
 const steps = (...items) => h("ol", {class: "todo"}, items.map(item => h("li", null, item)));
 
@@ -234,7 +234,7 @@ function unlike(c, app) {
 export const OWN = ["make", "moved", "yours", "key", "first", "all"];
 export const open = card => card.state !== "done" && card.state !== "skipped";
 /** The chosen apps by how far they are with their own: ready, waiting or skipped. */
-export const ripe = state => Object.groupBy(chosen(state), app => {
+const ripe = state => Object.groupBy(chosen(state), app => {
   const own = state.cards.filter(card => card.app === app && OWN.includes(card.card));
   return own.some(card => card.state === "skipped") ? "skipped" : own.some(open) ? "waiting" : "ready";
 });

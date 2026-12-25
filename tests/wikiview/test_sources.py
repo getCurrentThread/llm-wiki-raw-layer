@@ -172,19 +172,19 @@ class Toy(Case):
         fixtures.write(site.data / "second-brain/schema.md", "## 2026-11-02\n")
         v = site.vault("second-brain")
         page = v.pages["entities/달빛-독서회"]._replace(sources=outside, text="2026-11-02")
-        self.assertEqual(sources.days(site, v, page), {})
+        self.assertEqual(sources.days(v, page), {})
 
     def test_the_days_of_a_page(self):
         """Dates of the body, not of the frontmatter, that are a day of a source it cites, also one in dev-brain."""
         site = self.site()
         v = site.vault("second-brain")
-        self.assertEqual(sources.days(site, v, v.pages["entities/달빛-독서회"]),
+        self.assertEqual(sources.days(v, v.pages["entities/달빛-독서회"]),
                          {"2026-11-03": [fixtures.NOTICE], "2026-11-05": [fixtures.NOTICE]})
-        self.assertEqual(sources.days(site, v, v.pages["sources/도구-대화"]), {"2026-11-10": [fixtures.SESSION]})
-        self.assertEqual(sources.days(site, v, v.pages["entities/모임방"]), {})
+        self.assertEqual(sources.days(v, v.pages["sources/도구-대화"]), {"2026-11-10": [fixtures.SESSION]})
+        self.assertEqual(sources.days(v, v.pages["entities/모임방"]), {})
         both = v.pages["entities/달빛-독서회"]._replace(sources=(fixtures.CHAT, fixtures.NOTICE),
                                                    text="2026-11-02 2026-10-12")
-        self.assertEqual(sources.days(site, v, both), {"2026-10-12": [fixtures.CHAT], "2026-11-02": [fixtures.NOTICE]})
+        self.assertEqual(sources.days(v, both), {"2026-10-12": [fixtures.CHAT], "2026-11-02": [fixtures.NOTICE]})
 
     def test_a_file_that_changes(self):
         """The next answer has the file as it is, also at the same size; one that is gone is no source, though the last
@@ -200,7 +200,7 @@ class Toy(Case):
         path.unlink()
         self.assertEqual(get(site, "/api/source", **ask)[0], 404)
         v = site.vault("second-brain")
-        self.assertEqual(sources.days(site, v, v.pages["entities/달빛-독서회"]), {})
+        self.assertEqual(sources.days(v, v.pages["entities/달빛-독서회"]), {})
 
     def test_a_file_that_is_held_open(self):
         """Windows refuses to open a file while another program replaces it or holds it: it is tried again. After that
@@ -218,7 +218,7 @@ class Toy(Case):
         def answers():
             rows = {row["name"]: row["days"] for row in get(site, "/api/sources", vault="second-brain")[1]["sources"]}
             day = get(site, "/api/source", vault="second-brain", name=fixtures.NOTICE, day="2026-11-03")
-            return list(sources.days(site, v, page)), rows, day[0], day[1].get("error")
+            return list(sources.days(v, page)), rows, day[0], day[1].get("error")
 
         every = {fixtures.NOTICE: 3, fixtures.CHAT: 3, fixtures.GUIDE: 0, fixtures.SESSION: 2}
         with mock.patch.object(Path, "open", refuse), mock.patch.object(time, "sleep"):

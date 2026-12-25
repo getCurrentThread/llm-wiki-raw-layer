@@ -126,7 +126,7 @@ const sourceName = name => name.replace(/\.md$/i, "").replace(/ \([0-9a-f]{8}\)/
 // ---------- the right panel
 
 function panel(page, ctx, open, create) {
-  const link = (ref, ...more) => placeLink({class: "item", title: ref.title}, () => open(ref.key, "", ref.vault),
+  const link = (ref, ...more) => placeLink({class: "item", title: ref.title}, () => open(ref.key),
                                            typeIcon(ref.type, 14), h("span", {class: "name"}, ref.title), ...more);
   const sources = page.sources.map(source => {
     const name = h("span", {class: "name"}, sourceName(source.name));

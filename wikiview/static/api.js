@@ -1,7 +1,7 @@
 // The server's /api/ routes. The token of this start comes by the address (takeKey) and stays in this tab only.
 
 /** An answer that is no 2xx: .status, and .body, the server's object ({error, ...}). Status 0: no server answered. */
-export class ApiError extends Error {
+class ApiError extends Error {
   constructor(status, body) {
     super(body.message ?? body.error);
     this.status = status;
