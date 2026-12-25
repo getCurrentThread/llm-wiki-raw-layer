@@ -373,6 +373,22 @@ class TestDefaults(unittest.TestCase):
                         mock.patch.object(provision.subprocess, "run", return_value=mock.Mock(stdout="")):
                     self.assertEqual(provision.client_exe(), str(exe))
 
+    def test_the_client_is_looked_for_and_stopped_with_the_systems_own_programs(self):
+        """Neither program is run: `run` stands for both."""
+        ran = []
+
+        def run(argv, **_kw):
+            ran.append(Path(argv[0]))
+            return mock.Mock(stdout='"KakaoTalk.exe","4321","Console","1","9 K"\n')
+        with mock.patch.object(provision.subprocess, "run", run), mock.patch.object(provision.subprocess, "Popen"), \
+                mock.patch.object(provision, "client_exe", lambda: "KakaoTalk.exe"), mock.patch.object(provision.time, "sleep"):
+            with mock.patch.object(wincrypt, "_find_pid", side_effect=[1, None, 2, 2]):
+                self.assertEqual(provision.relaunch_client(lambda _msg: None), 2)
+            self.assertEqual([(p.name, p.is_absolute() and p.is_file()) for p in ran], [("taskkill.exe", True)])
+        with mock.patch.object(provision.subprocess, "run", run):
+            self.assertEqual(wincrypt._find_pid(), 4321)
+        self.assertEqual((ran[1].name, ran[1].is_absolute() and ran[1].is_file()), ("tasklist.exe", True))
+
     def test_a_user_folder_that_is_gone_gives_way_to_the_clients_own(self):
         with tempfile.TemporaryDirectory() as root:
             old, new = Path(root, "users", "old"), Path(root, "users", "new")

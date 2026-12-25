@@ -17,8 +17,10 @@ Nothing is sent anywhere; recovered keys stay local and are never printed.
 주의: 메모리 스캔(scan_memory_keys)은 KakaoTalk 이 실행 중이어야 하며(=키가 메모리에 상주),
       보고 싶은 방을 카톡에서 한 번 열어두면 그 방의 키가 메모리에 올라와 회수 성공률이 높아진다.
 """
-import os
+import subprocess
 from Crypto.Cipher import AES
+
+from rawlayer import conf
 
 # ---------------------------------------------------------------- 공통 상수/유틸
 PAGE = 4096
@@ -26,7 +28,9 @@ SC_RESERVE = 80               # SQLCipher4, KDF 256000 iterations (라이브 Act
 
 # ---------------------------------------------------------------- 메모리 키 스캔 (라이브)
 def _find_pid(name="KakaoTalk.exe"):
-    for line in os.popen(f'tasklist /FI "IMAGENAME eq {name}" /FO CSV /NH').read().splitlines():
+    out = subprocess.run([str(conf.system_dir() / "tasklist.exe"), "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
+                         capture_output=True, text=True, errors="replace").stdout       # System32's, never PATH's
+    for line in out.splitlines():
         parts = line.split('","')
         if len(parts) >= 2:
             try: return int(parts[1].strip('"'))

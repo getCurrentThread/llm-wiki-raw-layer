@@ -145,7 +145,8 @@ def relaunch_client(note):
         note("KakaoTalk.exe was not found on this machine")
         return None
     if kd._find_pid():
-        subprocess.run(["taskkill", "/f", "/im", "KakaoTalk.exe"], capture_output=True, timeout=60)
+        subprocess.run([str(conf.system_dir() / "taskkill.exe"), "/f", "/im", "KakaoTalk.exe"], capture_output=True,
+                       timeout=60)
         for _ in range(30):
             if not kd._find_pid():
                 break
