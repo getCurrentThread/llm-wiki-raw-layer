@@ -272,7 +272,7 @@ def _diff(plan):
 
 
 def parser():
-    ap = Parser(prog="tools/bootstrap.py agents", description=__doc__.split("\n\n")[0],
+    ap = Parser(prog="tools/bootstrap.py agents", description=__doc__,
                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
     sub.add_parser("status")
