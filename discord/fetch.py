@@ -172,7 +172,7 @@ def scan(source):
     grouped = {}
     for (cid, mid), (_, msg) in messages.items():
         grouped.setdefault(cid, []).append(msg)
-        ch = channels.setdefault(cid, {"id": cid, "name": "", "type": 0})
+        ch = channels.setdefault(cid, {"id": cid, "name": ""})
         gid = msg.get("guild_id") or ch.get("guild_id") or routes.get(cid)
         if gid:
             ch["guild_id"] = gid
@@ -216,7 +216,9 @@ def sync(root, source, patterns=(), selected=(), max_items=0):
                 user = dict(users.get(uid, {}), id=uid, name=author.get("global_name") or author.get("username", ""), isBot=bool(author.get("bot")))
                 user.setdefault("nicks", {})
                 users[uid] = user
-            ch = {"id": cid, "type": CHANNEL_TYPES.get(raw.get("type", 0), "GuildTextChat"), "guild_id": gid,
+            ch = {"id": cid, "guild_id": gid,
+                  "type": CHANNEL_TYPES.get(raw["type"], "GuildTextChat") if "type" in raw
+                  else old.get("type", "GuildTextChat"),
                   "parent_id": raw.get("parent_id") if raw.get("type") in (10, 11, 12) else old.get("parent_id"),
                   "name": name, "topic": raw.get("topic", old.get("topic")), "category": old.get("category"),
                   "category_id": old.get("category_id"), "files": list(old["files"]),

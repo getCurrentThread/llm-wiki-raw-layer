@@ -49,6 +49,14 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(h.capture(self.fx), 0)
         self.assertEqual(len(h.records(self.fx)), count)
 
+    def test_an_evicted_channel_keeps_its_type(self):
+        thread = {"id": CID, "type": 11, "guild_id": "300", "name": "thread", "parent_id": "101"}
+        for cached in ([thread, self.obj], [self.obj]):         # then the cache drops the channel, not the message
+            self.path.write_text(json.dumps(cached), encoding="utf-8")
+            sync(self.fx.root, self.source)
+            ch = json.loads((self.fx.root / "manifest.json").read_text(encoding="utf-8"))["channels"][CID]
+            self.assertEqual((ch["type"], ch["name"], ch["parent_id"]), ("GuildPublicThread", "thread", "101"))
+
     def test_non_message_objects_and_credentials_not_imported(self):
         (self.source / "Local Storage").mkdir()
         (self.source / "Local Storage" / "token.json").write_text(json.dumps({"token": "private-secret", "content": "not a message"}))
