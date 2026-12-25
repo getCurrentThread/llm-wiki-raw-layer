@@ -198,6 +198,7 @@ def setup_state(*cards, apps=None, wiki=None, **more):
 
 
 ROOMS = {"rooms": ["공지", "잡담", "질문"], "chosen": [], "since": "2026-10"}
+WIKI = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
 
 
 class Setup(Drawn):
@@ -382,8 +383,7 @@ tell([...said, card()]);""")
 
     def test_what_is_sent_to_the_wiki_is_counted_first(self):
         """and counted again once something else is chosen; the rooms of KakaoTalk are picked one by one."""
-        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
-        state = setup_state("send:discord now", "send:kakaotalk", wiki=wiki)
+        state = setup_state("send:discord now", "send:kakaotalk", wiki=WIKI)
         steps, posts, alone = self.done(state, "send:discord", """
 const steps = [], step = () => steps.push([root.querySelector(".btn-primary").textContent, card()]);
 answer = body => {
@@ -414,8 +414,7 @@ tell([steps, posts, card()]);""", rooms=ROOMS)
 
     def test_another_choice_than_the_one_that_is_stored(self):
         """replaces it after one more question, which holds for that choice alone."""
-        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
-        state = setup_state("send:discord done", wiki=wiki)
+        state = setup_state("send:discord done", wiki=WIKI)
         asked, posts = self.done(state, "send:discord", """
 await press("다시 골라서 보내기");
 const asked = [], count = async files => {
@@ -446,8 +445,7 @@ tell([asked, posts]);""", rooms=ROOMS)
     def test_rooms_of_the_same_name(self):
         """go together, and may be another person's talk: that is said beside the name and once more before it is
         sent."""
-        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
-        listed, asked = self.done(setup_state("send:kakaotalk now", wiki=wiki), "send:kakaotalk", """
+        listed, asked = self.done(setup_state("send:kakaotalk now", wiki=WIKI), "send:kakaotalk", """
 const listed = [...root.querySelectorAll(".scroll .tick")].map(tick => tick.innerText);
 answer = body => {
   state.jobs = job(body.do, body.app, "done", {counts: {files: 2, held: 0}});
@@ -465,8 +463,7 @@ tell([listed, root.querySelector(".confirm").innerText]);""", rooms=ROOMS | {"sa
 
     def test_a_choice_with_nothing_to_send_yet(self):
         """is kept. What the server no longer counts the same way is counted once more."""
-        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
-        texts, posts = self.done(setup_state("send:gmail now", wiki=wiki), "send:gmail", """
+        texts, posts = self.done(setup_state("send:gmail now", wiki=WIKI), "send:gmail", """
 const texts = [], why = "아직 보낼 글이 없습니다.";
 answer = body => {
   if (posts.length === 2) return {error: "changed", message: "그사이 내용이 바뀌었습니다."};
@@ -571,8 +568,7 @@ tell([root.innerText, [...root.querySelectorAll(".chip")].map(chip => [chip.inne
     def test_a_question_is_of_one_card_and_one_text(self):
         """It closes when the look of a window that comes back finds another card in its place, or something else to
         ask, or nothing to ask."""
-        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
-        how = {"wiki": wiki, "apps": {"kakaotalk": {"need": "key"}}}
+        how = {"wiki": WIKI, "apps": {"kakaotalk": {"need": "key"}}}
         send = setup_state("send:discord now", "key:kakaotalk", "make:gmail", **how)
         cases = {"a card that asks too": setup_state("key:kakaotalk now", **how),
                  "a card that asks nothing": setup_state("make:gmail now", **how), "another number": send,
@@ -658,8 +654,7 @@ tell([first, foot()]);""")
 
     def test_a_number_is_of_what_was_counted(self):
         """not of the choice whose count was refused."""
-        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
-        labels, said = self.done(setup_state("send:discord now", wiki=wiki), "send:discord", """
+        labels, said = self.done(setup_state("send:discord now", wiki=WIKI), "send:discord", """
 const label = () => root.querySelector(".btn-primary").textContent, labels = [];
 answer = () => {
   if (posts.length === 2) return {error: "refused", message: "검색 자료를 지금 읽을 수 없습니다."};
@@ -680,8 +675,7 @@ tell([labels, card()]);""", rooms=ROOMS)
     def test_a_chosen_room_that_is_gone(self):
         """is left out and named once. When the server is the first to miss one, the text is of the rooms, and the list
         comes anew."""
-        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
-        gone, once, refused, posts = self.done(setup_state("send:discord now", wiki=wiki), "send:discord", """
+        gone, once, refused, posts = self.done(setup_state("send:discord now", wiki=WIKI), "send:discord", """
 answer = body => {
   if (!body.rooms.every(room => given.rooms.rooms.includes(room))) return {error: "request"};
   state.jobs = job("count", "discord", "done", {counts: {files: 9, held: 0}});
@@ -710,8 +704,7 @@ tell([gone, once, refused, posts.map(body => body.rooms)]);""", rooms=ROOMS)
 
     def test_a_list_of_rooms_that_cannot_be_read(self):
         """is asked for again by a button."""
-        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
-        said, off, listed, on = self.done(setup_state("send:discord now", wiki=wiki), "send:discord", """
+        said, off, listed, on = self.done(setup_state("send:discord now", wiki=WIKI), "send:discord", """
 const said = card(), off = find("파일 수 세기").disabled;
 given.rooms = given.later;
 await press("목록 다시 읽기");
@@ -723,8 +716,7 @@ tell([said, off, card(), find("파일 수 세기").disabled]);""", later=ROOMS,
 
     def test_kakaotalk_without_any_room(self):
         """has nothing to send: the card says so, and offers no count that the server refuses."""
-        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
-        said, off = self.done(setup_state("send:kakaotalk now", wiki=wiki), "send:kakaotalk", """
+        said, off = self.done(setup_state("send:kakaotalk now", wiki=WIKI), "send:kakaotalk", """
 tell([card(), find("파일 수 세기").disabled]);""", rooms={"rooms": [], "chosen": [], "since": ""})
         self.assertIn("보낼 수 있는 대화방이 아직 없습니다", said)
         self.assertTrue(off)
@@ -1132,7 +1124,6 @@ class Pressed(Shell):
 
     def cases(self):
         """(state, card, what is done on it, the button, the yes) of three cards that ask."""
-        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
 
         def count():
             self.press("잡담", ".scroll .tick")
@@ -1144,7 +1135,7 @@ class Pressed(Shell):
         yield (setup_state("all:notion done", "register now", "verify", apps={"notion": {
             "replace": "task", "task": "differs", "differs": []}}), "register", lambda: self.press("Notion", ".tick"),
                "예약 등록", "바꾸기")
-        yield (setup_state("send:kakaotalk now", "send:discord", wiki=wiki, apps={"kakaotalk": {"total": 9}}),
+        yield (setup_state("send:kakaotalk now", "send:discord", wiki=WIKI, apps={"kakaotalk": {"total": 9}}),
                "send:kakaotalk", count, "파일 2개 보내기", "보내기")
 
     def started(self, body):
@@ -1227,9 +1218,8 @@ class Pressed(Shell):
 
     def test_a_month_of_which_a_part_is_typed(self):
         """does not count as "from the beginning": there is no button until it is whole or empty."""
-        wiki = {"wanted": True, "vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
         self.answer = self.started
-        self.open(setup_state("send:discord now", wiki=wiki), "send:discord")
+        self.open(setup_state("send:discord now", wiki=WIKI), "send:discord")
         off = "document.querySelector('.setup .foot .btn-primary').disabled"
         value = "document.querySelector('#setup-since').value"
         self.place("파일 수 세기")
