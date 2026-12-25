@@ -78,6 +78,7 @@ from . import ledger
 
 ATTEMPTS, RETRY_SLEEP = 3, 0.5
 HARD_FLOOR = 10 * 1024 ** 3                         # free bytes a run must leave on the data volume
+RUN_MARGIN = 1024 ** 3                              # bytes a run may add beyond its origins' peak
 BLOCKING = ("error", "unstable", "skipped")        # origin statuses of an origin not read this run
 EXIT_OK, EXIT_ERR, EXIT_CFG, EXIT_SUSPECT, EXIT_BUSY = 0, 1, 2, 3, 75
 HEAD = "SELECT rev, op, h, src, kind, pending FROM heads WHERE origin=? AND key=?"
@@ -586,7 +587,7 @@ def capture(cfg, origins, skip_precheck=False):
         inputs = InputSet(cfg)
         pols = {o: registry.origin(o) for o in registry.origin_order() if o in origins}
         free = shutil.disk_usage(cfg.data_root).free
-        if free - (sum(p.peak(inputs) for p in pols.values() if p.peak) + 1024 ** 3) < HARD_FLOOR:
+        if free - (sum(p.peak(inputs) for p in pols.values() if p.peak) + RUN_MARGIN) < HARD_FLOOR:
             publicout.say(lit("capture skipped"), disk_floor=True)
             return EXIT_BUSY
         ledger.catch_up(con, raw, facts=True)     # the v 2 entries below are written against the facts table
