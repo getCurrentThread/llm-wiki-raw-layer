@@ -473,8 +473,9 @@ Steps:
    `dc_desktop_path`. It must be absolute: under SYSTEM, `%APPDATA%` points to the system profile.
    Gate: `Test-Path -LiteralPath` on `dc_desktop_path` is True.
 2. Run 5.4, then 5.5 with `<N>` = 5; it bounds channels. Then finish genesis. Channels to leave out go into
-   `dc_exclude_patterns` (case-insensitive fragments of the server, category or channel name); `dc_channel_ids`
-   keeps only the channels it lists. Set them with `tools/bootstrap.py config set` (5.3), and never echo either.
+   `dc_exclude_patterns` (case-insensitive fragments of the server, category or channel name). The desktop cache gives
+   no server or category name, so on a new archive only a channel's name can match, and not before the cache holds it;
+   `dc_channel_ids` keeps only the channels it lists, and is the sure way. Set them with `tools/bootstrap.py config set` (5.3), and never echo either.
 3. Run 5.6 with `dc_sync`, then 5.7–5.10.
 
 Recovery:
@@ -532,7 +533,8 @@ Steps:
 1. Run 5.1–5.3 with the values above.
 2. The sign-in above, then 5.4. Gate: `"status": "authenticated"`.
 3. Run 5.5 with `<N>` = 20; it bounds channels. A new archive downloads whole histories at four requests a
-   second, and a run also stops by itself after 40 minutes with `"limited": true`; repeat until
+   second, and a run also stops by itself after 40 minutes with `"limited": true`. A run
+   begins with the same channels each time, so repeat with a larger bound (`--max-items 0`: every channel) until
    `"limited": false`.
    - `"unavailable"` counts channels whose history the server refused (HTTP 403/404: left, archived, or no
      permission). They keep their files and are not errors, unless every channel was refused.
@@ -564,7 +566,8 @@ Steps:
 1. **Setup.** `python -s -B manage.py setup kakaotalk`: creates the data root and `config.json`, sets the default
    sources. Exit 0, or exit 3. `fill in config.json: sources.kakao_user_dir` means that the client is not installed or
    was never signed in: once it is, run `python -s -B tools/bootstrap.py config defaults kakaotalk`. `config refused
-   (path missing or relative)` means that step 2 is still to do.
+   (path missing or relative)` means that step 2 is still to do. With `pycryptodome` installed, no working root yet and
+   the client running, it already scans the client's memory for the root, which can take minutes.
 2. **Live root (scan).** The keys need `pycryptodome` where SYSTEM finds it:
    `& '<PY>' -s -B -c "import Crypto"` exits 0, or with the owner's yes run `& '<PY>' -s -m pip install pycryptodome`.
    When pip ends with `check the permissions`, `<PY>` is installed for all users: **[human]** the owner runs that command
