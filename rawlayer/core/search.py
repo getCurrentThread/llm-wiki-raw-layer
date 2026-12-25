@@ -695,8 +695,19 @@ def clean(s):
         return s.encode("utf-8", "surrogatepass").decode("utf-8", "replace")
 
 
+def text_of(v):
+    """clean(v), or '' for anything that is not a str."""
+    return clean(v) if isinstance(v, str) else ""
+
+
 def is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
+
+
+def is_record(rec, origin):
+    """Whether a fold can read rec as a ledger record of this origin: its op, and a rev SQLite can store."""
+    return isinstance(rec, dict) and rec.get("origin") == origin and rec.get("op") in ledger.OPS \
+        and is_int(rec.get("rev")) and 0 < rec["rev"] < I63
 
 
 def flat(text):

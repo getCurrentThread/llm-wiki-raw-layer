@@ -129,9 +129,7 @@ def _s(v):
     return s.clean(v.strip()) if isinstance(v, str) else ""
 
 
-def ident(v):
-    """An id field (channel_id, user_id, root_id): a str, else ''."""
-    return s.clean(v) if isinstance(v, str) else ""
+ident = s.text_of       # an id field (channel_id, user_id, root_id), not stripped as _s strips
 
 
 def file_names(native):

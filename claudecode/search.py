@@ -4,7 +4,6 @@ the latest rev winning; a record that is not a put keeps the row, not held (a pu
 per session its label (the first user prompt), project, count and first/last dates."""
 from rawlayer.capture.canon import iso_ms, str_key
 from rawlayer.core import search as s
-from rawlayer.core.ledger import OPS
 from rawlayer.search import fts as tx
 
 ORIGIN = "cc_archive"
@@ -34,9 +33,7 @@ SESSIONS = """INSERT INTO sessions SELECT session_id,
   ORDER BY p.ts_ms,p.sid,p.container LIMIT 1),count(*),min(ts),max(ts)
  FROM msgs m WHERE held=1%s GROUP BY session_id"""
 
-
-def _s(v):
-    return s.clean(v) if isinstance(v, str) else ""
+_s = s.text_of
 
 
 def tool_text(value):
@@ -47,8 +44,7 @@ def tool_text(value):
 def fold(con, rec, seq, st):
     """One ledger record into msgs."""
     c = st["counts"]
-    if not isinstance(rec, dict) or rec.get("origin") != ORIGIN or rec.get("op") not in OPS \
-            or not s.is_int(rec.get("rev")) or not 0 < rec["rev"] < 2 ** 63:
+    if not s.is_record(rec, ORIGIN):
         c["bad_record"] += 1
         return
     key, op, rev = rec.get("key"), rec["op"], rec["rev"]

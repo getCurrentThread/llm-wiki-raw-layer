@@ -9,7 +9,6 @@ import json
 import re
 
 from rawlayer.core import search as s
-from rawlayer.core.ledger import OPS
 from rawlayer.search import fts as tx
 
 from .origins import snowflake_ms
@@ -60,9 +59,7 @@ CHANNELS = """INSERT INTO channels SELECT c.channel_id,
  (SELECT count(*) FROM msgs m WHERE m.channel_id=c.channel_id AND deleted=1)
  FROM ch_src c LEFT JOIN ch_src p ON p.channel_id=c.parent_id LEFT JOIN guild_src g ON g.guild_id=c.guild_id"""
 
-
-def _s(v):
-    return s.clean(v) if isinstance(v, str) else ""
+_s = s.text_of
 
 
 def texts(value):
@@ -93,8 +90,7 @@ def msg_text(native, counts):
 def fold(con, rec, seq, st):
     """One ledger record into msgs, ch_src, guild_src or users."""
     c = st["counts"]
-    if not isinstance(rec, dict) or rec.get("origin") != ORIGIN or rec.get("op") not in OPS \
-            or not s.is_int(rec.get("rev")) or not 0 < rec["rev"] < 2 ** 63:
+    if not s.is_record(rec, ORIGIN):
         c["bad_record"] += 1
         return
     key, kind, op, rev = rec.get("key"), rec.get("kind"), rec["op"], rec["rev"]

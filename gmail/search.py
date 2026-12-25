@@ -10,7 +10,6 @@ import re
 
 from rawlayer.capture.canon import pk_text
 from rawlayer.core import search as s
-from rawlayer.core.ledger import OPS
 from rawlayer.search import fts as tx
 
 from .origins import MAX_MS, gm_id
@@ -46,16 +45,13 @@ DELETED = """UPDATE msgs SET deleted=CASE WHEN held=0 OR
 # where a reply's quoted history or the signature starts: the rest of the body is not this mail's own text
 QUOTED = re.compile(r"(-- |On .{1,300} wrote:|.{1,300}님이 작성:|-{2,} ?(Original Message|원본 메시지) ?-{2,})\s*", re.I)
 
-
-def _s(v):
-    return s.clean(v) if isinstance(v, str) else ""
+_s = s.text_of
 
 
 def fold(con, rec, seq, st):
     """One ledger record into msgs, states or labels."""
     c = st["counts"]
-    if not isinstance(rec, dict) or rec.get("origin") != ORIGIN or rec.get("op") not in OPS \
-            or not s.is_int(rec.get("rev")) or not 0 < rec["rev"] < 2 ** 63:
+    if not s.is_record(rec, ORIGIN):
         c["bad_record"] += 1
         return
     key, kind, op, rev = rec.get("key"), rec.get("kind"), rec["op"], rec["rev"]
