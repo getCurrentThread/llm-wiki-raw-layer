@@ -4,6 +4,7 @@ indexed through the core's main for the reports, rebuild == catch-up, the rebuil
 damaged, cut short or redone, a killed or crashed update, the lock and every mode of the search command; then
 properties over generated toy corpora (folded in memory, or indexed from a written ledger), envelopes, output forms,
 command lines and search all."""
+import argparse
 import contextlib
 import copy
 import datetime as _dt
@@ -376,6 +377,16 @@ class TestEdges(T.ToyCase):
                     self.assertIn(message, err)
 
 
+def bad_choice(option, value, choices):
+    """What argparse says of it: the Python versions quote the choices differently."""
+    parser = argparse.ArgumentParser(exit_on_error=False)
+    parser.add_argument(option, choices=choices)
+    try:
+        parser.parse_args([option, value])
+    except argparse.ArgumentError as e:
+        return str(e)
+
+
 CURSOR = "1.2.3"
 NO_QUERY = "give a query, --sender or --since/--until"
 DASH = ("unrecognized arguments: -x; a query that starts with '-' is read as an option: put a positive term first, "
@@ -408,7 +419,7 @@ EVERY_MODE = {
     ("--mode", "count", "--before", CURSOR): (2, NO_QUERY), ("--width", "5", "x"): (2, "--width must be at least 20"),
     (): (2, NO_QUERY), ("--json",): (2, NO_QUERY), ("--context", "-1", "x"): (2, "--context must not be negative"),
     ("--max-text", "-1", "x"): (2, "--max-text must not be negative (0 = whole texts)"),
-    ("--mode", "bad"): (2, "argument --mode: invalid choice: 'bad' (choose from 'hits', 'count', 'timeline', 'origins')"),
+    ("--mode", "bad"): (2, bad_choice("--mode", "bad", ("hits", "count", "timeline", "origins"))),
     ("--since", "someday", "x", "--json"): (2, "cannot parse date 'someday'; use YYYY-MM-DD, YYYY-MM, YYYY, "
                                                "'YYYY-MM-DD HH:MM' or 3d/12h/30m/2w"),
     ('"unclosed',): (2, 'bad query: unbalanced quote in query -- close the " or drop it'),
@@ -975,7 +986,7 @@ class TestQueries(unittest.TestCase):
         def check(rnd):
             con = self.random_corpus(rnd)
             query = rnd.choice((None, *self.QUERIES))
-            flags = ["--tz", rnd.choice(self.TZ)] + (["--include-deleted"] if rnd.random() < 0.3 else []) \
+            flags = ["--tz=" + rnd.choice(self.TZ)] + (["--include-deleted"] if rnd.random() < 0.3 else []) \
                 + (["--since", rnd.choice(("1970", "2020-09", "2020-09-13 21:00"))] if rnd.random() < 0.5 or not query
                    else [])
             a = args(*flags)
@@ -1032,11 +1043,11 @@ class TestQueries(unittest.TestCase):
                   2 ** 63 - 1, -2 ** 63, T.T0)
         con = self.corpus([rec(f"toy:{i}", 1, v="공통 본문", ts=ts) for i, ts in enumerate(stamps)])
         for tz_text in self.TZ:
-            a = args("--tz", tz_text, "--limit", "2")
+            a = args("--tz=" + tz_text, "--limit", "2")
             tz = s.parse_tz(tz_text)
             flt = s.filters(APP, a, tz)
             q = s.compile_query("공통")[0]
-            rows = s.hits(con, APP, args("--tz", tz_text, "--limit", "99"), q, flt, tz)["rows"]
+            rows = s.hits(con, APP, args("--tz=" + tz_text, "--limit", "99"), q, flt, tz)["rows"]
             for r in rows:
                 secs = r["ts_ms"] // 1000 + tz
                 self.assertEqual(r["date"] == "?", not (r["ts_ms"] >= 1000 and secs < 253_402_300_800), r)
@@ -1044,7 +1055,7 @@ class TestQueries(unittest.TestCase):
             while page["page"]["more_older"]:
                 page = s.browse(con, APP, a, None, flt, ("before", *APP["cursor"](page["page"]["before"], "--before")), tz)
             for mode in ("timeline", "origins"):
-                res = s.aggregate(con, APP, args("--tz", tz_text, "--mode", mode), q, flt, tz)
+                res = s.aggregate(con, APP, args("--tz=" + tz_text, "--mode", mode), q, flt, tz)
                 s.lines(dict(res, source="toy"), 40)
             self.assertEqual(len(rows), len(stamps))
 
@@ -1081,7 +1092,7 @@ class TestQueries(unittest.TestCase):
             for i, (tz, form, _lo, _hi) in enumerate(cases):
                 for flags, want in ((("--since", form, "--until", form), {1, 2}), (("--since", form), {1, 2, 3}),
                                     (("--until", form), {0, 1, 2})):
-                    flt = s.filters(APP, args("--tz", tz, *flags), s.parse_tz(tz))
+                    flt = s.filters(APP, args("--tz=" + tz, *flags), s.parse_tz(tz))
                     got = {int(r[0].split(".")[1]) for r in con.execute(
                         f"SELECT key FROM item t WHERE {' AND '.join(flt['where'])} AND key LIKE '{i}.%'", flt["params"])}
                     self.assertEqual(got, want, (tz, flags))

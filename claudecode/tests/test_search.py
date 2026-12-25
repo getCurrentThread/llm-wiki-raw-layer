@@ -96,11 +96,11 @@ class PropertyTests(unittest.TestCase):
                 env = self.browse(fx, "--limit", limit)
                 older = env["rows"]
                 while env["page"]["more_older"] and len(older) <= len(want):
-                    env = self.browse(fx, "--limit", limit, "--before", env["page"]["before"])
+                    env = self.browse(fx, "--limit", limit, "--before=" + env["page"]["before"])
                     older = env["rows"] + older
                 env, newer = {"rows": older[:1], "page": {"more_newer": True, "after": older[0]["cursor"]}}, older[:1]
                 while env["page"]["more_newer"] and len(newer) <= len(want):
-                    env = self.browse(fx, "--limit", limit, "--after", env["page"]["after"])
+                    env = self.browse(fx, "--limit", limit, "--after=" + env["page"]["after"])
                     newer = newer + env["rows"]
                 self.assertEqual(sorted(r["key"] for r in older), want, limit)
                 self.assertEqual([r["key"] for r in newer], [r["key"] for r in older], limit)

@@ -39,9 +39,9 @@ def package():
 class Imports(unittest.TestCase):
     def test_the_standard_library_is_enough(self):
         """The runtime has no other package: an ingest started from the screen ended without its hub_sync over one.
-        Crypto is for a kakaotalk capture, which the app does not start."""
+        Crypto is for a kakaotalk capture, which the app does not start; compression is in the library since 3.14."""
         files = [p for folder in STARTED for p in (B.HOME / folder).rglob("*.py")]
-        known = {*sys.stdlib_module_names, *STARTED, *(p.stem for p in files), "kakaotalk", "Crypto"}
+        known = {*sys.stdlib_module_names, "compression", *STARTED, *(p.stem for p in files), "kakaotalk", "Crypto"}
         asked = {}
         for path in files:
             for node in ast.walk(ast.parse(path.read_bytes())):
