@@ -121,10 +121,7 @@ def _to_bytes(x) -> bytes:
 
 # ----------------------------------------------------------------- 저장소/경로
 def users_dir() -> str:
-    """카톡 users 폴더. 서비스(LocalSystem)면 KATOK_USERS_DIR 로 넘긴 실제 사용자 경로."""
-    ov = os.environ.get("KATOK_USERS_DIR")
-    if ov:
-        return ov
+    """카톡 users 폴더."""
     return os.path.join(os.environ["LOCALAPPDATA"], "Kakao", "KakaoTalk", "users")
 
 
