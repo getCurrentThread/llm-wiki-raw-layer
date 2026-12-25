@@ -35,7 +35,7 @@ DENIED = ("schedules/**", "synthesis/*-허브.md", "overview.md")
 SCOPES = {"ingest": Scope(("wiki", "raw", "schema.md", "purpose.md"), DENIED),
           "digest": Scope(("wiki", "schema.md", "purpose.md"), DENIED)}
 # a name that Windows reads another way: a device (NUL, com1.md), an end it drops, a character no name holds (C:, a stream
-# a.md:x). ntpath.isreserved says the same, from Python 3.13 on
+# a.md:x). ntpath.isreserved, from Python 3.13 on, says the same but for a drive (C:)
 RESERVED = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\..*)?|.*[. ]|.*[\x00-\x1f\"*:<>?|].*",
                       re.IGNORECASE | re.DOTALL)
 
