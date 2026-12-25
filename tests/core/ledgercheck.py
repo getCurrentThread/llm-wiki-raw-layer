@@ -42,7 +42,6 @@ from rawlayer.core import capture
 
 FIELDS = frozenset(("v", "kind", "origin", "key", "rev", "op", "run", "seq", "src", "observed_at_s",
                     "src_asof_s", "ts_ms", "native", "derived", "h"))
-OPS = ("put", "absent", "purged")
 
 
 class Rules(NamedTuple):

@@ -465,8 +465,6 @@ class TestModel(Case):
         another container, a pending key put under another container): whatever the exit code, the next captures run
         and the ledger verifies (9611026, 7b44994). Facts are not compared: a key under two containers counts in
         the facts of both."""
-        def b_items(lo, hi, *skip):
-            return [item(i, f"b{i}") for i in range(lo, hi + 1) if i not in skip]
         cases = {
             "same key in two containers": [lambda fx: fx.a_put("c6", [item(1, "dup")])],
             "changed under another container": [

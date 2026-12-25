@@ -142,7 +142,6 @@ def run_rawsearch(argv):
     """rawlayer.core.search.main in-process -> (exit code, stdout, stderr). argv is `index ...` or `<label> ...`
     (the search subcommand of manage.py: `search <label> ...`); a path argument may be a Path (a command line is
     text: it is passed as str)."""
-    from rawlayer.core import search  # noqa: PLC0415
     argv = [os.fspath(a) for a in argv]
     if argv and argv[0] not in ("index", "search") and not argv[0].startswith("-"):
         argv = ["search"] + argv
