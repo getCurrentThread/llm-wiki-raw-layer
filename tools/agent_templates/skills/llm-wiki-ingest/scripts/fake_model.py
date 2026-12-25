@@ -8,7 +8,6 @@ Messages and Gemini generateContent APIs, streamed or not, as the request asks.
 import gzip
 import json
 import threading
-from compression import zstd
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -36,7 +35,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         s, raw = self.server, self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        raw = {"zstd": zstd.decompress, "gzip": gzip.decompress}.get(self.headers.get("Content-Encoding"), bytes)(raw)
+        packed = self.headers.get("Content-Encoding")
+        if packed == "zstd":
+            from compression import zstd    # Python 3.14's, and only a CLI packs so
+            raw = zstd.decompress(raw)
+        elif packed == "gzip":
+            raw = gzip.decompress(raw)
         body, path = json.loads(raw or b"{}"), self.path.split("?")[0]
         with s.lock:
             # the names only: a CLI that is set up wrong sends its real sign-in here

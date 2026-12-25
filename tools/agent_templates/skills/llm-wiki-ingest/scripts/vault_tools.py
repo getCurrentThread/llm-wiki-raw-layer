@@ -4,7 +4,6 @@ way:
 
 python -I -S -B vault_tools.py <vault> <scope> [most]      (scope: a name in SCOPES; most: the bytes of one answer)"""
 import json
-import ntpath
 import os
 import pathlib
 import re
@@ -35,6 +34,10 @@ ORDERS = ("claude.md", "claude.local.md", "agents.md", "agents.override.md", "ge
 DENIED = ("schedules/**", "synthesis/*-허브.md", "overview.md")
 SCOPES = {"ingest": Scope(("wiki", "raw", "schema.md", "purpose.md"), DENIED),
           "digest": Scope(("wiki", "schema.md", "purpose.md"), DENIED)}
+# a name that Windows reads another way: a device (NUL, com1.md), an end it drops, a character no name holds (C:, a stream
+# a.md:x). ntpath.isreserved says the same, from Python 3.13 on
+RESERVED = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\..*)?|.*[. ]|.*[\x00-\x1f\"*:<>?|].*",
+                      re.IGNORECASE | re.DOTALL)
 
 
 class Refused(Exception):
@@ -67,7 +70,7 @@ def place(vault, scope, rel, to_write=False):
     """The file `rel` names, or Refused. The name is judged before the disk is touched, and the resolved path after: a
     link may lead out of the vault, or to a page that is denied under its own name; a short name (SCHEDU~1) may too."""
     parts = rel.replace("\\", "/").split("/")
-    if any(x in ("", ".", "..") or ntpath.isreserved(x) for x in parts):    # also C:, a stream (a.md:x) and NUL
+    if any(x in ("", ".", "..") or RESERVED.fullmatch(x) for x in parts):
         raise Refused("only a relative path inside the vault")
     if parts[0] not in scope.reads:
         raise Refused("outside the folders this run reads")
@@ -80,7 +83,7 @@ def place(vault, scope, rel, to_write=False):
             raise Refused("this run writes only .md files under wiki/")
         page = pathlib.PurePosixPath(same("/".join(inside[1:])))
         if page.name in ORDERS or any(x.startswith(".") for x in page.parts) or any(
-                x.full_match(same(glob)) for x in (page, *page.parents) for glob in scope.denied):
+                matches(x.parts, same(glob).split("/")) for x in (page, *page.parents) for glob in scope.denied):
             raise Refused("no ingest writes this page")
     return real
 

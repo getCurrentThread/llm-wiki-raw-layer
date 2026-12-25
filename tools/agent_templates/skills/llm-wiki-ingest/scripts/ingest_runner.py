@@ -58,7 +58,7 @@ import traceback
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "llm-wiki-lint" / "scripts"))
 from lint_structural import lint, page_sources  # noqa: E402
 import engines  # noqa: E402  (this folder is on sys.path: it holds this script)
-from vault_tools import DENIED, SCOPES, write  # noqa: E402
+from vault_tools import DENIED, SCOPES, matches, write  # noqa: E402
 
 DATA = pathlib.Path.home() / "llm-wiki-data"
 VAULT = DATA / "second-brain"
@@ -299,8 +299,8 @@ def restore_logs(vault, guarded, reject_dir):
 def is_guarded(vault, p):
     """True for a page restore_pages may put back: not index.md and log.md (guard_logs) or the DENIED ones, which other
     jobs write during a call: a restore could undo their edits."""
-    rel = p.relative_to(vault / "wiki")
-    return rel.full_match("**/*.md") and not any(rel.full_match(x) for x in DENIED + LOGS)
+    rel = p.relative_to(vault / "wiki").parts
+    return matches(rel, ("**", "*.md")) and not any(matches(rel, x.split("/")) for x in DENIED + LOGS)
 
 
 def guard_pages(vault):

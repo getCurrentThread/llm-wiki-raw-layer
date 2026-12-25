@@ -77,7 +77,7 @@ class ContainmentTest(ToolsTest):
 
     def test_names_windows_reads_another_way(self):
         for path in ("wiki/index.md.", "wiki/index.md ", "wiki/overview.md::$DATA", "wiki/x.md:stream.md", "wiki/NUL",
-                     "wiki/nul.md", "wiki/con.md", "wiki/COM1.x.md", "wiki/aux/x.md"):
+                     "wiki/nul.md", "wiki/con.md", "wiki/COM1.x.md", "wiki/aux/x.md", "wiki/lpt¹.md", "wiki/CONIN$", "wiki/a?.md"):
             with self.subTest(path=path):
                 self.refuses("write_file", path=path, content="HACKED")
                 self.refuses("read_file", path=path)
