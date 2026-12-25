@@ -57,6 +57,11 @@ class DesktopTests(unittest.TestCase):
             ch = json.loads((self.fx.root / "manifest.json").read_text(encoding="utf-8"))["channels"][CID]
             self.assertEqual((ch["type"], ch["name"], ch["parent_id"]), ("GuildPublicThread", "thread", "101"))
 
+    def test_exclusion_by_server_category_or_name_as_the_reader_has_it(self):
+        for pattern in ("GUILD", "CATEGORY", "CHANNEL"):
+            with self.subTest(pattern):
+                self.assertEqual(sync(self.fx.root, self.source, [pattern])["messages_written"], 0)
+
     def test_non_message_objects_and_credentials_not_imported(self):
         (self.source / "Local Storage").mkdir()
         (self.source / "Local Storage" / "token.json").write_text(json.dumps({"token": "private-secret", "content": "not a message"}))

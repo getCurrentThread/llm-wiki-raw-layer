@@ -200,7 +200,8 @@ def sync(root, source, patterns=(), selected=(), max_items=0):
             gid = raw.get("guild_id") or ("0" if raw.get("type") in (1, 3) else old.get("guild_id", "cache_unknown"))
             guild = man["guilds"].setdefault(gid, {"id": gid, "name": "Direct Messages" if gid == "0" else "Cached guild"})
             name = raw.get("name") or old.get("name", "Cached channel")
-            if any(p.casefold() in (guild["name"] + "\n" + name).casefold() for p in patterns):
+            label = "\n".join((guild["name"], old.get("category") or "", name)).casefold()      # as the reader has it
+            if any(p.casefold() in label for p in patterns):
                 continue
             heads = _heads(root, old)
             delta = []
