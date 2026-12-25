@@ -385,6 +385,7 @@ class ProjectVaultsTest(unittest.TestCase):
         c = (self.db / "wiki" / f"worklogs/{self.wl['go']}.md").read_text("utf-8")   # concept c links it
         self.assertIn("tags: [stub]", c)
         self.assertIn("_attic", c)
+        self.assertNotRegex(c, r"\d{4}-\d\d-\d\d")   # the day of the move is in log.md
         self.assertEqual(rep["central"]["dangling_links"], 0)
         self.assertEqual(sum(f["type"] == "broken-link" for f in lint(self.db)["findings"]), 0)
 

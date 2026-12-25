@@ -73,7 +73,6 @@ INGEST_DEV = DATA / "jobs" / "ingest-dev"
 DIGEST = DATA / "jobs" / "digest"
 INDEX = DATA / "raw" / "claudecode" / "index" / "claudecode.sqlite"
 ATTIC = DATA / "_attic" / "dev-brain-trash-20261202"
-ATTIC_DATE = "2026-12-02"
 VD = ".dev-brain"
 GENERIC = [HOME, HOME / "Downloads", HOME / "Desktop", HOME / "Documents", pathlib.Path("C:\\"), pathlib.Path(r"C:\Users")]
 
@@ -410,8 +409,8 @@ def stub_text(v, rel, line):
 
 
 def attic_stub(v, rel):
-    return stub_text(v, rel, f"이 페이지는 {ATTIC_DATE}에 `_attic`으로 옮겼다(폴더를 찾지 못한 세션). 여기에는 내용을 "
-                             f"쓰지 않는다: [attic에서 열기]({uri_path(ATTIC / 'wiki' / rel)})")
+    return stub_text(v, rel, f"이 페이지는 `_attic`으로 옮겼다(폴더를 찾지 못한 세션). 여기에는 내용을 쓰지 않는다: "
+                             f"[attic에서 열기]({uri_path(ATTIC / 'wiki' / rel)})")
 
 
 def key(name):
