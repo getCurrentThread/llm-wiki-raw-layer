@@ -81,16 +81,13 @@ class InstallUninstall(Home):
         self.assertEqual([p for p in skills.rglob("*") if p.is_file()], [])
 
     def test_foreign_items_are_refused(self):
-        for rel, raw in ((".claude/skills/llm-wiki-setup/SKILL.md", "남의 스킬\r\n".encode("cp949")),):   # not even UTF-8
-            with self.subTest(rel=rel):
-                self.put(rel, raw)
-                before = self.snapshot()
-                with self.assertRaises(K.Refused):
-                    self.kit().install()
-                with contextlib.suppress(K.Refused):        # not ours: left alone
-                    self.kit().uninstall()
-                self.assertEqual(self.snapshot(), before)
-                (self.home / rel).unlink()
+        self.put(".claude/skills/llm-wiki-setup/SKILL.md", "남의 스킬\r\n".encode("cp949"))     # not even UTF-8
+        before = self.snapshot()
+        with self.assertRaises(K.Refused):
+            self.kit().install()
+        with contextlib.suppress(K.Refused):        # not ours: left alone
+            self.kit().uninstall()
+        self.assertEqual(self.snapshot(), before)
 
 
 class Frontmatter(Home):

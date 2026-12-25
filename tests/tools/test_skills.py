@@ -42,9 +42,8 @@ class Skills(unittest.TestCase):
         self.assertEqual([(p.name, i, r.stderr[-800:]) for (p, i), r in zip(jobs, runs) if r.returncode], [])
 
     def test_no_file_names_a_user_folder(self):
-        named = [p.relative_to(SKILLS).as_posix() for p, _rel in ((SKILLS.parent / t, rel) for t, rel in
-                                                                  K.GLOBAL_FILES + K.COPIED_FILES)
-                 if USER_FOLDER.search(p.read_text(encoding="utf-8"))]
+        named = [t for t, _rel in K.GLOBAL_FILES + K.COPIED_FILES
+                 if USER_FOLDER.search((K.TEMPLATES / t).read_text(encoding="utf-8"))]
         self.assertEqual(named, [])
 
     def test_the_unattended_calls_allow_the_commands_of_their_skill_and_no_other(self):
