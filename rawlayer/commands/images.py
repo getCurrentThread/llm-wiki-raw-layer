@@ -17,7 +17,7 @@ them: text, empty (no text in it), unread (Claude left it out, also when sent al
 on the next ones), unsupported (not JPEG, PNG, GIF or WebP) and too_large are never sent again; not_fetched is tried again by the next run; left = new ones still to do; cost_usd as Claude Code
 gives it. --dry-run prints candidates and new, and fetches and sends nothing.
 
-Exit codes: 0 ok | 2 refused (config, app, index, LocalSystem, no sign-in to the app) | 75 busy, or a usage limit |
+Exit codes: 0 ok | 2 refused (config, app, index, LocalSystem, no claude.exe, no sign-in to the app) | 75 busy, or a usage limit |
 1 a call to Claude failed, or an error. What was read before a run ended is kept."""
 import argparse
 import importlib
@@ -62,6 +62,8 @@ def main(argv=None):
         if not include:
             raise s.usage(f"{app.INCLUDE} is empty in the config: it names the rooms or channels whose pictures may go "
                           "to Claude")
+        if not a.dry_run and not images.CLAUDE.is_file():
+            raise s.usage("Claude Code is not at ~/.local/bin/claude.exe")
         con, _meta, _fresh = s.open_search(cfg.data_root, s.complete(registry.search_modules()[a.app].APP))
         try:
             pictures = [p for p in app.pictures(cfg, con, int(time.time() * 1000))

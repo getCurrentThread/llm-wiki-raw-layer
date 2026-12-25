@@ -6,6 +6,7 @@ import io
 import json
 import subprocess
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -144,6 +145,21 @@ class TestPieces(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()) as err:
             rc = command.main([T.TOY, "--config", "none.json"])
         self.assertEqual((rc, "has no pictures to read" in err.getvalue()), (2, True))
+
+    def test_a_missing_claude_is_told_before_a_picture_is_fetched(self):
+        app = types.SimpleNamespace(INCLUDE="inc", ORIGIN="toy_images", pictures=lambda *a: [], fetcher=lambda cfg: None)
+        cfg = types.SimpleNamespace(inc=["room"], data_root=None)
+        for argv, there, want in (([], False, 2), ([], True, 0), (["--dry-run"], False, 0)):
+            with self.subTest(argv=argv, there=there), registry.use([T.TOY]), \
+                    mock.patch.object(command, "is_system", return_value=False), \
+                    mock.patch.object(command, "importlib", mock.Mock(import_module=lambda name: app)), \
+                    mock.patch.object(command, "Config", lambda path: cfg), \
+                    mock.patch.object(command.s, "open_search", return_value=(mock.Mock(), None, None)), \
+                    mock.patch.object(images, "CLAUDE", Path(__file__) if there else Path(__file__, "none")), \
+                    mock.patch.object(images, "run", return_value=(0, {})) as step, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                rc = command.main(["toy", "--config", "none.json", *argv])
+                self.assertEqual((rc, step.called, "claude.exe" in err.getvalue()), (want, want == 0, want == 2))
 
     def test_media_type_reads_the_first_bytes(self):
         for data, kind in ((PNG + b"..", "image/png"), (b"\xff\xd8\xff\xe0..", "image/jpeg"), (b"GIF89a", "image/gif"),
