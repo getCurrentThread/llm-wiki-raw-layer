@@ -777,7 +777,8 @@ def search_parser(app):
     add("--sender", help=app["sender_help"])
     add("--since", metavar="DATE", help="YYYY-MM-DD, YYYY-MM, YYYY, 'YYYY-MM-DD HH:MM' or 3d/12h")
     add("--until", metavar="DATE", help="inclusive: 2024-10 ends with the last second of October")
-    add("--tz", default="+09:00", help="fixed UTC offset for dates, months and display (default +09:00)")
+    add("--tz", default="+09:00",
+        help="fixed UTC offset for dates, months and display (default +09:00); one with a minus: --tz=-05:00")
     add("--mode", choices=("hits", "count", "timeline", *app["groups"]), default="hits",
         help="hits: the matching messages (default); count: their number; timeline: their number per month; "
              "senders, places (the rooms, channels, labels, pages or projects) and any other: their number "
