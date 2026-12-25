@@ -696,9 +696,8 @@ def _every(a, apps):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="manage.py schedule", description="The apps' scheduled tasks "
-                                 "(the schedule of each app's row in config/apps.py): manage.py capture <app> as "
-                                 "SYSTEM, through schtasks.exe.")
+    ap = argparse.ArgumentParser(prog="manage.py schedule", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="action", required=True)
     p = sub.add_parser("install", help="register (or replace) the app's task, or every app's; elevated")
     p.add_argument("app", nargs="?", help="the app (default: every app that has a schedule)")

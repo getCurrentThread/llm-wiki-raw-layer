@@ -32,7 +32,7 @@ def main(argv=None):
     if is_system():     # a task registered with the pre-capture arguments (`collect <app> --config ...`)
         publicout.say(lit("collect refused: running as LocalSystem; run it as the owner's account (llm.md 13)"))
         return s.EXIT_USAGE
-    ap = argparse.ArgumentParser(prog="manage.py collect", description=C.__doc__.split("\n\n")[0],
+    ap = argparse.ArgumentParser(prog="manage.py collect", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("app")
     ap.add_argument("--config", help="the app's config (default <DATA_PARENT>/raw/<app>/config.json)")

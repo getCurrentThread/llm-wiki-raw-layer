@@ -120,7 +120,8 @@ def _verdict(app, cfg, cfg_path, attention, ok_tail=""):
 
 def main(app, argv):
     """manage.py setup <app> [options]: the steps of the module docstring."""
-    ap = argparse.ArgumentParser(prog=f"manage.py setup {app}")
+    ap = argparse.ArgumentParser(prog=f"manage.py setup {app}", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--from", dest="source", help="take the config from this file (- : stdin)")
     ap.add_argument("--force", action="store_true", help="replace a config.json that is already there")
     ap.add_argument("--provision", action="store_true",

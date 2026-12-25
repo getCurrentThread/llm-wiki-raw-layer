@@ -35,7 +35,7 @@ def outcome(codes):
 def main(argv):
     """manage.py test [core|<app> ...] [-k PATTERN] [-v] [-f]: a process per app and per test file of the core, half as
     many at a time as there are processors; each suite's output is printed whole, in order."""
-    ap = argparse.ArgumentParser(prog="manage.py test")
+    ap = argparse.ArgumentParser(prog="manage.py test", description=main.__doc__)
     ap.add_argument("suites", nargs="*")
     ap.add_argument("-k", dest="patterns", action="append", default=[])
     ap.add_argument("-v", "--verbose", action="store_true")

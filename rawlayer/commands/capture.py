@@ -94,9 +94,10 @@ def log_path(config):
 def main(argv=None):
     """argv: <app> --config <config> [--origins a,b] [--rebuild-index]
     (the dispatcher has selected the app)."""
-    ap = argparse.ArgumentParser(prog="manage.py capture")
+    ap = argparse.ArgumentParser(prog="manage.py capture", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("app")
-    ap.add_argument("--config", required=True)
+    ap.add_argument("--config", required=True, help="the app's config (manage.py capture fills in the default)")
     ap.add_argument("--origins", default=None, help="capture only these origins (comma-separated)")
     ap.add_argument("--rebuild-index", action="store_true", help="rebuild the index instead of catching up")
     a = ap.parse_args(argv)
