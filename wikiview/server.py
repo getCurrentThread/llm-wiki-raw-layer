@@ -204,6 +204,7 @@ class Refused(Exception):
 
 class Handler(BaseHTTPRequestHandler):
     server_version, sys_version = "wikiview", ""
+    default_request_version = "HTTP/1.0"    # a request line that says none is answered with headers on Python 3.12 too
 
     def do_GET(self):
         try:
