@@ -5,7 +5,9 @@ reader puts in manifests (WORDS, PATTERNS) and the reader itself.
 nt_archive: the fetch step's archive, one atomically replaced JSON snapshot per container, read container by
 container: pages/<id[:2]>/<id>.json (the page record, its blocks and comments), ds/<id>.json (a data source record)
 and users.json (user records). A container is read and checked whole before its first row (all or nothing:
-bad_file); every record carries its file's mtime. A tombstone (a page's _gone_at) keeps all its keys."""
+bad_file); every record carries its file's mtime. A tombstone (a page's _gone_at) keeps all its keys.
+ds/ and _gone_at come only from the API source removed in fe0eebe; they are read on, as a known key that vanished would
+make the origin suspect."""
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit

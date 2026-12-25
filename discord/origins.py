@@ -30,7 +30,8 @@ PATTERNS = ()
 
 
 CH_FIELDS = ("id", "type", "guild_id", "parent_id", "category_id", "category", "name", "topic")
-MSG_FIELDS = ("id", "type", "timestamp", "timestampEdited", "isPinned", "content", "_removedAt")
+MSG_FIELDS = ("id", "type", "timestamp", "timestampEdited", "isPinned", "content",
+              "_removedAt")     # only in archives of the API source removed in fe0eebe
 
 
 def _text_projection(value, field=""):

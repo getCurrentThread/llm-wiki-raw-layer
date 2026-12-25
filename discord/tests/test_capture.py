@@ -1,4 +1,4 @@
-"""Discord archive capture: genesis, the README's projection vector and volatile fields, the path check, hostile values, a
+"""Discord archive capture: genesis, the projection vector and volatile fields, the path check, hostile values, a
 projection failure."""
 import itertools
 import json
@@ -58,7 +58,7 @@ class CaptureTests(unittest.TestCase):
         link = "https://example.org/?q=authored"
         self.assertEqual(msg_native(message(forwardedMessage={"content": link}))["forwardedMessage"]["content"], link)
 
-    def test_later_exclusion_room_gone(self):       # README: a channel excluded later keeps its ledger records
+    def test_later_exclusion_room_gone(self):       # a channel excluded later keeps its ledger records
         self.assertEqual(h.capture(self.fx), 0)
         n = len(h.records(self.fx))
         self.fx.write_config(["CHANNEL"])
@@ -87,7 +87,7 @@ class CaptureTests(unittest.TestCase):
     def test_hostile_values_do_not_stop_a_capture(self):
         """For each hostile value (a far-future, negative or oversize snowflake, an id with a lone surrogate or a
         control character, a far-future timestamp) next to a normal message: capture ends 0 or 75, the normal message
-        is committed, the ledger checks clean and the index builds (invariant; the core's G2 fix of today)."""
+        is committed, the ledger checks clean and the index builds (invariant)."""
         lone, ctl = chr(0xd800), "1\n2"
         def channel(cid, **fields):
             def write(fx):

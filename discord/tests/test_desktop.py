@@ -69,7 +69,7 @@ class DesktopTests(unittest.TestCase):
         self.path.write_bytes(b'header {"id":"1","author":{},"content":"not a message"} ' + nan)
         self.assertEqual(scan(self.source)[2]["messages_found"], 0)
 
-    def test_task_checks_need_an_absolute_existing_desktop_path(self):     # README: SYSTEM's %APPDATA% is not the owner's
+    def test_task_checks_need_an_absolute_existing_desktop_path(self):     # SYSTEM's %APPDATA% is not the owner's
         f = self.fx.base / "file"
         f.write_text("x", encoding="utf-8")
         for path, ok in (("", False), ("relative\\discord", False), (str(f), False), (str(self.source), True)):

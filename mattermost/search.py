@@ -88,7 +88,7 @@ CREATE TABLE matter(
   gone        INTEGER NOT NULL DEFAULT 0,
   own         TEXT NOT NULL DEFAULT '',    -- the post's own text
   message     TEXT NOT NULL DEFAULT '',    -- own and the texts of its pictures: write_text()
-  ng          TEXT NOT NULL DEFAULT ''     -- n-gram shadow text (textindex.ng_text), indexed by matter_fts
+  ng          TEXT NOT NULL DEFAULT ''     -- n-gram shadow text (fts.ng_text), indexed by matter_fts
 );
 CREATE INDEX matter_ctx ON matter(channel_id, ts_ms, post_id);
 CREATE INDEX matter_ts ON matter(ts_ms, post_id);

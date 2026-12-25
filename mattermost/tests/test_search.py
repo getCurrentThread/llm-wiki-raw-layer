@@ -195,7 +195,7 @@ class FileNameProperty(unittest.TestCase):
     def test_query_matches_text_plus_file_names(self):
         """For all posts (0-3 files, a message or none) and queries made of the message, a file name or the junction
         between them: the rows a query returns are those the fts truth gives over the text plus the file names, as
-        _ng holds them (e472adb)."""
+        ng() holds them (e472adb)."""
         seen = dict.fromkeys(("files_body", "junction_hit", "name_only_hit", "exclude", "nonempty"), 0)
         for seed in range(self.CORPORA):
             rng = random.Random(seed)

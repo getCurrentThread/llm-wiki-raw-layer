@@ -42,7 +42,7 @@ class CaptureTests(unittest.TestCase):
                 self.assertEqual(len(h.records(self.fx)), n)
 
     def test_one_file_per_key(self):
-        """For all spellings uuid.UUID reads as one page or data source id, in any folder: only the README's path
+        """For all spellings uuid.UUID reads as one page or data source id, in any folder: only the path
         pages/<id[:2]>/<id>.json (ds/<id>.json) is read, so no key is yielded by two containers in one run (invariant)."""
         hexed = PID.replace("-", "")
         spellings = (PID, PID.upper(), hexed, "{" + PID + "}", hexed[:-2] + "_1", " " + hexed[1:])
@@ -62,7 +62,7 @@ class CaptureTests(unittest.TestCase):
     def test_hostile_values_do_not_stop_a_capture(self):
         """For each hostile value (a far-future or negative timestamp, an id with a lone surrogate or a control
         character) in one page next to a normal page: capture ends 0 or 75, the normal block is committed, the ledger
-        checks clean and the index builds (invariant; the core's G2 fix of today)."""
+        checks clean and the index builds (invariant)."""
         lone = chr(0xd800)
         stamps = ("9999-12-31T23:59:59-14:00", "0001-01-01T00:00:00+14:00", "0001-01-01T00:00:00Z", "1969-12-31T23:59:59Z")
         hostile = [block(OTHER, last_edited_time=s, created_time=s) for s in stamps]
