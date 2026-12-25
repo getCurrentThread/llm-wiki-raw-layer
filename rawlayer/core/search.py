@@ -92,6 +92,7 @@ from ..cli import wants_json
 from ..search import fts as tx, normalize
 from . import ledger
 
+LIMIT, WIDTH, MAX_TEXT = 20, 140, 2000          # the defaults of --limit, --width and --max-text
 FULL_REBUILD_RECORDS = 200_000                  # a catch-up larger than this rebuilds instead (bulk FTS build)
 META_DDL = """
 CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;
@@ -771,8 +772,8 @@ def search_parser(app):
              "senders, places (the rooms, channels, labels, pages or projects) and any other: their number "
              "per group (a row each with its first and last date, most first)")
     add("--context", type=int, default=0, metavar="N", help="N messages before and after each hit")
-    add("--limit", type=int, default=20, help="rows (default 20); timeline: newest N months")
-    add("--width", type=int, default=140, help="snippet width in characters (default 140)")
+    add("--limit", type=int, default=LIMIT, help=f"rows (default {LIMIT}); timeline: newest N months")
+    add("--width", type=int, default=WIDTH, help=f"snippet width in characters (default {WIDTH})")
     add("--sort", choices=("rank", "newest", "oldest"), default="rank",
         help="order of a query's hits: best match first (default), or by date")
     add("--fields", metavar="A,B",
@@ -781,9 +782,9 @@ def search_parser(app):
     add("--dedup", action="store_true",
         help="fold the rows whose text is the same (the same notice posted in several places) into the "
              "first of them, which lists the others in also")
-    add("--max-text", type=int, default=2000, metavar="N",
+    add("--max-text", type=int, default=MAX_TEXT, metavar="N",
         help="cut a row's text, tools and recipients at N characters, marking the row cut: true "
-             "(default 2000; 0 = whole texts)")
+             f"(default {MAX_TEXT}; 0 = whole texts)")
     add("--include-deleted", action="store_true", help="also show deleted messages (hidden by default)")
     add("--format", choices=("json", "lines"), default="json",
         help="lines: one text line per row (date | room, channel or page | sender | snippet) under a "
@@ -1227,7 +1228,7 @@ def compact_env(env):
     return {k: v for k, v in out.items() if v or k not in QUIET}
 
 
-def lines(env, width=140, place=()):
+def lines(env, width=WIDTH, place=()):
     """--format lines: a "#" line of totals and flags (and, for search all, one per app with its notes), the notes, the
     page, then one line per row: date | [app] | the first place key the row (a context row: else its hit) holds |
     sender or role | snippet (a group or timeline row: [app] | label | n); context rows indented under their hit, the

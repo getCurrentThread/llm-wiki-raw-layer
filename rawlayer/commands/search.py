@@ -23,7 +23,7 @@ def searched(row):
     return "\n".join([row.get("text") or "", row.get("tools") or "", *map(str, row.get("files") or ())])
 
 
-def merge(envs, limit=20, sort="rank", dedup=False, fields=None, max_text=0, literal=False):
+def merge(envs, limit=s.LIMIT, sort="rank", dedup=False, fields=None, max_text=0, literal=False):
     """One envelope from each app's ({app: envelope}): the rows tagged with their app -- by date for --sort
     newest/oldest (undated rows last), timeline rows by month (the newest `limit`, as an app keeps its own: taking
     turns cut each app's newest months), else by how far each falls short of the query (fts.shortfall), the apps
@@ -120,13 +120,13 @@ def search_all(apps, argv):
     """`manage.py search all ...`: the same search in every app, merged by merge(). Exit code 0 when any app answered,
     else the first app's."""
     ap = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    ap.add_argument("--limit", type=int, default=20)
+    ap.add_argument("--limit", type=int, default=s.LIMIT)
     ap.add_argument("--sort", default="rank")
     ap.add_argument("--fields")
     ap.add_argument("--dedup", action="store_true")
-    ap.add_argument("--max-text", type=int, default=2000)     # cut here, after --dedup compared the whole texts
+    ap.add_argument("--max-text", type=int, default=s.MAX_TEXT)     # cut here, after --dedup compared the whole texts
     ap.add_argument("--format", choices=("json", "lines"), default="json")     # the apps answer in JSON
-    ap.add_argument("--width", default="140")
+    ap.add_argument("--width", default=str(s.WIDTH))
     own, rest = ap.parse_known_args(argv)
     project = Path(conf.PROJECT_DIR)
     if "-h" in argv or "--help" in argv:            # no envelope: one page, every app asked for its help text
@@ -159,7 +159,7 @@ def search_all(apps, argv):
                 own.max_text, "--literal" in rest)
     if not full:
         env = s.compact_env(env)
-    print(s.lines(env, int(own.width) if own.width.isdigit() else 140, PLACE_KEYS) if own.format == "lines"
+    print(s.lines(env, int(own.width) if own.width.isdigit() else s.WIDTH, PLACE_KEYS) if own.format == "lines"
           else s.dumps(env))
     rcs = [e.get("rc", 0) for e in envs.values()]
     return 0 if 0 in rcs else (rcs[0] if rcs else 2)
