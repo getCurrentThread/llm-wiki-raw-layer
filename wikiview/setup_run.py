@@ -218,7 +218,6 @@ WHY = [(re.compile(pattern), reason) for pattern, reason in (
     ("time limit", "limit"), ("interpreter", "python"),
     ("config.json is already there|config refused|config unreadable|requires", "config"))]
 PIP_DENIED = "check the permissions"        # pip/_internal/commands/install.py, create_os_error_message: EACCES
-ROOM = re.compile(r"chatLogs_[0-9]+\.edb")
 FETCH = {"collector_busy": "busy", "archive_busy": "busy", "source_missing": "desktop_missing",
          "unsupported_cache_schema": "desktop_new", "bad_response": "api_error",
          **{name: name for name in ("auth_required", "auth_failed", "account_changed", "mfa_required",
@@ -377,7 +376,7 @@ def library(job):
 def find_key(job):
     """It ends well with a key that opens a room. Where the client holds no key for all rooms at once, the search finds
     those of the rooms that are open in it; the command keeps what still opens its file beside them."""
-    from kakaotalk import provision  # noqa: PLC0415 -- of this app alone
+    from kakaotalk import keystore, provision  # noqa: PLC0415 -- of this app alone
     if setup.has_secret(job.app) and not job.replace:
         raise Failed("replace")
     was = None
@@ -389,7 +388,7 @@ def find_key(job):
     if rc not in (0, 3) or not file or fsio.snap(file) == was or not setup.holds(file):
         raise Failed(why(out + err) or "no_key")
     now = provision.read_keystore(file)
-    rooms = [p.name for p in client(job.app).glob("chat_data/*.edb") if ROOM.fullmatch(p.name)]
+    rooms = [p.name for p in client(job.app).glob("chat_data/*.edb") if keystore.ROOM_FILE.fullmatch(p.name)]
     keys = sum(provision.opened(now, f"chat_data\\{name}") for name in rooms)
     if rooms and not keys:
         raise Failed("no_key")
