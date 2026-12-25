@@ -35,6 +35,11 @@ def run(*argv):
     return rc, out.getvalue(), err.getvalue()
 
 
+def icacls(folder, *args):
+    subprocess.run([str(conf.system_dir() / "icacls.exe"), str(folder), *args], check=True, capture_output=True,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
+
+
 def probe(**over):
     """A doctor probe of a live gmail-like app, with `over` merged into its config."""
     c = {"exists": True, "readable": True, "placeholders": [], "valid": True, "sync_key": "gm_sync", "sync": True,
@@ -397,15 +402,14 @@ class Pc(Home):
     def test_a_data_folder_that_this_account_may_not_read(self):
         """Every app in it looks as if it had never been set up: that is what doctor says first."""
         data = self.put("llm-wiki-data/raw/gmail/config.json").parents[2]
-        icacls = [str(conf.system_dir() / "icacls.exe"), str(data)]
-        self.addCleanup(subprocess.run, [*icacls, "/reset"], capture_output=True)
+        self.addCleanup(icacls, data, "/reset")
         for locked in (False, True):
             with self.subTest(locked=locked), mock.patch.object(B, "_run", return_value=(0, "", "")):
                 m, problems = B.machine()
                 self.assertIs(m["data_parent"]["locked"], locked)
                 self.assertEqual(["may not read" in text for _step, text in problems if "data parent" in text][:1],
                                  [locked])
-            subprocess.run([*icacls, "/deny", f"*{fsio.token_user_sid()}:(OI)(CI)(RD)"], check=True, capture_output=True)
+            icacls(data, "/deny", f"*{fsio.token_user_sid()}:(OI)(CI)(RD)")
 
     def test_a_checkout_of_another_account(self):
         """git answers nothing about it but where it is told to trust the folder, as capture tells it."""

@@ -16,11 +16,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from rawlayer import collect, conf, schedule
+from rawlayer import collect, schedule
 from rawlayer.capture import fsio, paths, precheck
 from rawlayer.commands import setup
 from rawlayer.registry import default_config
-from tests.tools.test_bootstrap import run
+from tests.tools.test_bootstrap import icacls, run
 from tools import bootstrap as B
 from tools import elevate, setupkit
 from wikiview import server
@@ -234,17 +234,14 @@ class Protect(Folder):
         (self.data / "raw" / "gmail").mkdir(parents=True)
         self.file = self.data / "raw" / "gmail" / "config.json"
         self.file.write_text("{}", encoding="utf-8")
-        self.icacls("/reset")           # tempfile makes a protected folder: this one is as one made by hand
-
-    def icacls(self, *args):
-        subprocess.run([str(conf.system_dir() / "icacls.exe"), str(self.data), *args], check=True, capture_output=True)
+        icacls(self.data, "/reset")     # tempfile makes a protected folder: this one is as one made by hand
 
     def go(self):
         rc, out, err = run("protect")
         return rc, json.loads(out) if out else err
 
     def test_the_acl_is_that_of_a_new_data_folder(self):
-        self.icacls("/grant", "*S-1-1-0:(R)")
+        icacls(self.data, "/grant", "*S-1-1-0:(R)")
         with mock.patch.object(elevate, "ask", side_effect=AssertionError):         # this account may: nobody is asked
             self.assertEqual(self.go(), (0, {"elevated": None, "acl": "ok"}))
             rc, err = self.go()
@@ -262,13 +259,13 @@ class Protect(Folder):
     def test_a_folder_that_this_account_may_not_read(self):
         """Its ACL can be as a new one's in all that capture asks for, and it is still of another account."""
         setup.protect(self.data)
-        self.addCleanup(self.icacls, "/reset")
-        self.icacls("/deny", f"*{fsio.token_user_sid()}:(OI)(CI)(RD)")
+        self.addCleanup(icacls, self.data, "/reset")
+        icacls(self.data, "/deny", f"*{fsio.token_user_sid()}:(OI)(CI)(RD)")
         self.assertEqual((setup.acl_problem(self.data), B.locked(self.data)), (None, True))
         self.assertEqual(self.go(), (0, {"elevated": None, "acl": "ok"}))
         self.assertEqual((B.locked(self.data), self.file.read_text(encoding="utf-8")), (False, "{}"))
         self.assertFalse(B.locked(self.data / "none"))
-        self.icacls("/deny", f"*{fsio.token_user_sid()}:(OI)(CI)(RD)")
+        icacls(self.data, "/deny", f"*{fsio.token_user_sid()}:(OI)(CI)(RD)")
         with mock.patch.object(setup, "protect"), mock.patch.object(subprocess, "run"), \
                 mock.patch.object(precheck, "acl_defect", return_value=(None, {"protected": True})), \
                 mock.patch.object(elevate, "ask", return_value=("declined", None)):
