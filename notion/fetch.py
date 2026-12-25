@@ -96,7 +96,7 @@ def read_cache(source):
         if "block" not in available:
             raise FetchError("unsupported_cache_schema")
         wanted = ("id", "type", "properties", "content", "parent_id", "parent_table", "alive", "created_time", "last_edited_time",
-                  "created_by", "last_edited_by", "created_by_id", "last_edited_by_id", "format", "crdt_data", "crdt_format_version")
+                  "created_by", "last_edited_by", "created_by_id", "last_edited_by_id", "crdt_data")
         columns = {r[1] for r in db.execute('PRAGMA table_info("block")')}
         selected = [c for c in wanted if c in columns]
         if not {"id", "type", "properties", "content"}.issubset(columns):
@@ -110,7 +110,6 @@ def read_cache(source):
             obj["id"] = ident
             obj["properties"] = _json(obj.get("properties"), {})
             obj["content"] = _json(obj.get("content"), [])
-            obj["format"] = _json(obj.get("format"), {})
             if obj.get("crdt_data") and not obj["properties"]:
                 crdt_only += 1
                 obj["_crdt_only"] = True
@@ -213,8 +212,8 @@ def sync(root, source, selected=(), max_items=0):
                 comment_map[cid] = obj
             value = {"page": page_native, "blocks": own, "comments": comment_map, "order": order}
             if old:
-                # Missing rows/order entries can be cache eviction. Preserve old
-                # observations and relative order until API proves a deletion.
+                # Missing rows/order entries can be cache eviction, never a
+                # deletion: keep the old observations and their relative order.
                 for kind in ("blocks", "comments"):
                     for ident, obj in old.get(kind, {}).items():
                         value[kind].setdefault(ident, obj)
