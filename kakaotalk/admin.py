@@ -81,17 +81,17 @@ def bad(category):
 
 # ---------------------------------------------------------------------------------------------------------------- client
 
-def _powershell(command):
+def _powershell(command, failed):
     try:
         return subprocess.check_output(["powershell", "-NoProfile", "-Command", command], timeout=30).strip()
     except Exception:
-        bad("client_not_running" if "ErrorAction Stop" in command else "version_unreadable")
+        bad(failed)
 
 
 def client_pid():
     if os.name != "nt":
         bad("windows_only")
-    ids = _powershell("(Get-Process -Name KakaoTalk -ErrorAction Stop).Id").split()
+    ids = _powershell("(Get-Process -Name KakaoTalk -ErrorAction Stop).Id", "client_not_running").split()
     if len(ids) > 1:
         bad("ambiguous_client")            # two clients: which one is signed in is not ours to guess
     if len(ids) != 1:
@@ -104,7 +104,8 @@ def client_pid():
 
 def client_version():
     return _powershell(
-        "(Get-Item (Get-Process -Name KakaoTalk).MainModule.FileName).VersionInfo.FileVersion").decode()
+        "(Get-Item (Get-Process -Name KakaoTalk).MainModule.FileName).VersionInfo.FileVersion",
+        "version_unreadable").decode()
 
 
 class Proc:
