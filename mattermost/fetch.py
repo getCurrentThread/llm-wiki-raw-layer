@@ -92,7 +92,8 @@ def base_url(value):
 
 class MattermostClient:
     def __init__(self, url, credential, opener=_OPEN, sleep=time.sleep, rate=RATE):
-        self.api = base_url(url) + "/api/v4"
+        self.url = base_url(url)
+        self.api = self.url + "/api/v4"
         self.credential, self.opener, self.sleep = credential, opener, sleep
         self.interval = 1.0 / rate if rate > 0 else 0.0
         self.next_at, self.requests, self.user_id = 0.0, 0, None
@@ -631,7 +632,7 @@ def _known(man):
 def _of_archive(root, man, client, me):
     """archive.same_account of the one who signed in; False also on another server than the archive's."""
     if (man.get("user_id") and man["user_id"] != me["id"]) or \
-            (man.get("base_url") and man["base_url"].rstrip("/") + "/api/v4" != client.api):
+            (man.get("base_url") and man["base_url"].rstrip("/") != client.url):
         return False
     return same_account(root, me["id"])
 
@@ -650,7 +651,7 @@ def sync(root, client, patterns=(), max_items=0, time_budget=TIME_BUDGET, files_
         users = load(root / "users.json", {})
         if not isinstance(users, dict):
             raise FetchError("bad_archive")
-        man.update(base_url=client.api[:-len("/api/v4")], user_id=me["id"])
+        man.update(base_url=client.url, user_id=me["id"])
 
         def save():
             man["updated_at"] = int(time.time())

@@ -31,10 +31,9 @@ import re
 import sys
 from urllib import request
 
-from mattermost.fetch import MattermostClient, _id, base_url, credential_path, token
-from appkit.archive import FetchError, atomic, load, now
+from mattermost.fetch import PER_PAGE, MattermostClient, _id, token
+from appkit.archive import FetchError, atomic, credential_path, load, now
 
-PER_PAGE = 200
 RECENT = 60                 # posts read to find an identical message (at-most-once) or the post to pin
 _KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{1,63}")
@@ -148,7 +147,7 @@ def open_client(a):
     registry.select("mattermost")
     cfg = Config(a.config or default_config("mattermost"))
     a.client = AdminClient(cfg.mm_url, token(cfg.mm_token_file))
-    return cfg, a.client
+    return a.client
 
 
 def get_team(client, name):
@@ -242,7 +241,7 @@ def report(status, items, ok=True, **counts):
 
 def cmd_plan(a):
     team, channels = load_spec(a.spec)
-    _cfg, client = open_client(a)
+    client = open_client(a)
     client.authenticate()
     team_id = get_team(client, team)
     users, unknown = lookup_users(client, channels)
@@ -296,14 +295,14 @@ def apply_item(client, team_id, me, users, c, entry, st, hooks_of):
             st["hooks_created"] += 1
             changed = True
         entry["hook_id"] = _id(hooks[0].get("id"))
-        entry["webhook_url"] = client.api[:-len("/api/v4")] + "/hooks/" + entry["hook_id"]
+        entry["webhook_url"] = client.url + "/hooks/" + entry["hook_id"]
     return "updated" if changed else "unchanged"
 
 
 def cmd_apply(a):
     team, channels = load_spec(a.spec)
     out = result_path(a.out)
-    _cfg, client = open_client(a)
+    client = open_client(a)
     client.authenticate()
     team_id = get_team(client, team)
     users, unknown = lookup_users(client, channels)
@@ -338,7 +337,7 @@ def cmd_apply(a):
 def cmd_verify(a):
     team, channels = load_spec(a.spec)
     out = result_path(a.out)
-    _cfg, client = open_client(a)
+    client = open_client(a)
     client.authenticate()
     team_id = get_team(client, team)
     users, _unknown = lookup_users(client, channels)
@@ -371,7 +370,7 @@ def cmd_verify(a):
                         ("hook_id", h.get("id") != row.get("hook_id")),
                         ("hook_unlocked", h.get("channel_locked") is not True),
                         ("hook_display_name", h.get("display_name") != c["webhook"]["display_name"]),
-                        ("result_url", row.get("webhook_url") != f"{client.api[:-len('/api/v4')]}/hooks/{h.get('id')}"),
+                        ("result_url", row.get("webhook_url") != f"{client.url}/hooks/{h.get('id')}"),
                     ) if bad_]
         items[key] = "ok" if not found else "differs:" + ",".join(found)
         for f in found:
@@ -408,9 +407,9 @@ def cmd_post(a):
             row = read_result(out).get("channels", {}).get(a.key)
             if not isinstance(row, dict):
                 bad("no_result")
-    cfg, client = open_client(a)
+    client = open_client(a)
     url = row.get("webhook_url") if a.via_webhook else None
-    if a.via_webhook and (not isinstance(url, str) or not url.startswith(base_url(cfg.mm_url) + "/hooks/")):
+    if a.via_webhook and (not isinstance(url, str) or not url.startswith(client.url + "/hooks/")):
         bad("bad_webhook_url")
     client.authenticate()
     cid = a.channel_id or row.get("channel_id")
