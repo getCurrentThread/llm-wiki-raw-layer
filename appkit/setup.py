@@ -36,7 +36,7 @@ def profile_path(*parts):
     """<HOME>\\<parts...> when it exists, else None. <HOME> is the profile that holds the checkout (settings.HOME_DIR),
     which is also right under SYSTEM, whose own %APPDATA% is the system profile's."""
     from rawlayer import conf  # noqa: PLC0415
-    home = getattr(conf.settings(), "HOME_DIR", None) or conf.user_home()
+    home = conf.settings().HOME_DIR
     p = Path(home, *parts)
     return p if p.exists() else None
 

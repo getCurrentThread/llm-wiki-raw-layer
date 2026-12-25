@@ -45,7 +45,7 @@ def protect(folder):
     if os.name != "nt":
         Path(folder).chmod(0o700)
         return
-    sid = conf.profile_sid(getattr(conf.settings(), "HOME_DIR", None) or conf.user_home())
+    sid = conf.profile_sid(conf.settings().HOME_DIR)
     if sid is None:
         raise OSError("the home's user profile was not found")
     icacls = conf.system_dir() / "icacls.exe"
