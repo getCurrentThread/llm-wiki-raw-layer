@@ -28,13 +28,15 @@ searches is in the code: `kakaotalk/origins.py` (two origins, `backup_decrypted`
 
 ## Administration (admin.py)
 
-Commands, statuses and exit codes: the docstring of `kakaotalk/admin.py` and each command's `--help`.
+Commands and exit codes: the docstring of `kakaotalk/admin.py` and each command's `--help`.
 
 - Run `check`, then `send --dry-run`; a real send only when the owner asks.
 - The template and its `state.json` identify the account: credentials under `<DATA_PARENT>`, never printed.
 - Only `sent` proves delivery. `unconfirmed` and `failed_after_write` mean the write may have happened (result
-  unknown): check the room before resending. Exit 2 means nothing was sent.
+  unknown): check the room before resending. Exit 2 means nothing was sent (of `listen`:
+  by the message that ended it).
 - Not covered: rooms whose messages need `extra`, and replies (their structure is not reverse-engineered).
 - `--room` resolves titles from the search index: a stale index resolves stale titles.
 - A "server unstable" dialog after a send is the client's stale session, not a crash: restart the client, retry.
-- Works only for the client versions in `VERSION_SPECS` (`check` names them); needs the `frida` package.
+- Works only for the client versions in `VERSION_SPECS` (`check` refuses any other with `version_mismatch`); needs
+  the `frida` package.
