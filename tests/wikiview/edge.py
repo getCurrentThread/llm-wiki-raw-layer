@@ -5,6 +5,7 @@ import contextlib
 import json
 import msvcrt
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -28,6 +29,15 @@ def dump(httpd, folder, script, seconds):
         return run([EDGE, "--headless=new", "--no-first-run", f"--user-data-dir={Path(folder, 'profile')}",
                     f"--virtual-time-budget={seconds * 1000}", "--dump-dom", f"http://{httpd.hosts[0]}/static/start.html"],
                    capture_output=True, timeout=120).stdout.decode()
+
+
+def remove(profile):
+    """The processes under Edge hold files of its profile for a moment longer than it runs."""
+    for _ in range(100):
+        shutil.rmtree(profile, ignore_errors=True)
+        if not os.path.exists(profile):
+            break
+        time.sleep(.1)
 
 
 class Edge:

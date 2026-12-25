@@ -17,7 +17,7 @@ from urllib.parse import quote, unquote
 from config.apps import GMAIL_EXCLUDED
 from rawlayer.capture import fsio
 from tests.wikiview import fixtures, ledgers, test_server, test_setup
-from tests.wikiview.edge import EDGE, Edge, dump
+from tests.wikiview.edge import EDGE, Edge, dump, remove
 from wikiview import ingest, setup, setup_run, status
 
 import engines
@@ -1011,7 +1011,8 @@ class Shell(test_server.Served):
     """The whole page in an Edge with a profile of its own."""
 
     def setUp(self):
-        self.profile = self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-press-", ignore_cleanup_errors=True))
+        self.profile = tempfile.mkdtemp(prefix="llmw-press-")
+        self.addCleanup(remove, self.profile)
         self.edge = Edge(self.profile)
         self.addCleanup(self.edge.close)
 
