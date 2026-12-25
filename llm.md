@@ -400,7 +400,9 @@ Repeat with a larger bound until `"limited": false`, before 6.1.6, then record i
 message per IMAP round trip: give `--max-items 1000` a long tool timeout, or run it in the background and wait.
 A run stops fetching 3000 seconds after it starts. The listing counts toward that time but is never cut short,
 and the capture and index that follow the sync are outside it. Gmail allows about 2,500 MB of IMAP downloads a
-day, so a large mailbox may take several days; a capped day shows as exit 75 `api_error` or `transport_error`.
+day, so a large mailbox may take several days; a capped day can show as exit 75 with
+`"errors": 1` (what was fetched is kept), or with `"status"` `api_error` or `transport_error` when the sign-in is
+refused too.
 
 **6.1.6** Only after genesis is complete (`"limited": false` in 6.1.5), run 5.6 with `gm_sync`. `task_checks`
 refuses the install unless `gm_imap_user` is set and the app password file exists at a protected path. Then run
@@ -433,7 +435,7 @@ failed run.
    (the section 3 reader's newest block has its `step=index` line), run
    `python -s -B -m gmail.fetch --max-items 200 --config <CFG>`. It runs without `--capture`; the next scheduled run
    captures what it writes.
-   - **Exit 0:** after a fix in step 3 (a new app password), go to step 5. With no fix, the
+   - **Exit 0 with `"limited": false`:** after a fix in step 3 (a new app password), go to step 5. With no fix, the
      cause was probably transient (network, quota, busy). If the two newest scheduled runs have both failed (the
      section 3 reader with `$k = 2`), stop now. Otherwise watch the next run, and stop if it fails too. When you
      stop, report (section 10) each failing block's step and reason lines, `head_seq` and `total`, and ask before
@@ -442,12 +444,13 @@ failed run.
      to. Ask the owner for the original address without naming it, e.g. "이전에 연결한 것과 같은 Gmail 주소를
      확인해 주세요", and correct it with 5.3; the app password must be that account's (6.1.3). If it persists,
      stop: the archive is bound to its first account, and another mailbox needs its own data root.
-   - **Exit 75 with `"limited": true`:** more new mail than the bound; what was fetched is kept. It is not a
-     stall. Run it again (a larger bound such as `--max-items 1000` is fine) until it exits 0, then follow the
-     exit 0 bullet.
-   - **Exit 75 with `"errors": 1` and `"limited": false`:** run the same command once more, later. Every run
+   - **Exit 0 with `"limited": true`:** more new mail than the bound; what was fetched is kept. It is not a
+     stall. Run it again (a larger bound such as `--max-items 1000` is fine) until `"limited": false`, then follow
+     the bullet above for that.
+   - **Exit 75 with `"errors"` above 0:** run the same command once more, later. Every run
      lists the mailbox afresh, so a message that vanished between a listing and its fetch is gone from the next
-     one. If that second run exits 75 too, stop and report.
+     one. Gmail's daily IMAP limit (6.1.5) can look the same: with much mail left to fetch, wait a day. If that second
+     run exits 75 too, stop and report.
    - **Exit 2 `auth_required`:** the app password failed in the meantime. Go back to step 3.
    - **`collector_busy`:** another fetch run, scheduled or manual, holds the lock. Retry after it.
    - **Anything else** (exit 75 with another `status`, exit 1): stop and report `status`, `errors`,
