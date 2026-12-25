@@ -33,8 +33,8 @@ The wiki vaults in the browser: read, search and edit their pages, search the ca
 wiki and their scheduled tasks, and start an ingest, which goes on when the viewer ends. The server answers on 127.0.0.1
 only and to the address it prints and opens, which holds a new key each start: whoever has it can read the vaults and
 the messages. A page changed on disk is shown as it is now at the next request. The browser's history keeps the names of
-the pages and sources opened and the words looked for in the pages, not those looked for in the messages, and a browser
-that syncs its history sends them along; a private window keeps none. Ctrl+C ends it.
+the pages and sources opened and the words looked for in the pages and the lint list, not those looked for in the
+messages, and a browser that syncs its history sends them along; a private window keeps none. Ctrl+C ends it.
 
 Exit codes: 0 ended by Ctrl+C | 2 refused (usage, no vault in the data folder) | 75 the port is taken | 1 error."""
 APP = """python -s -B manage.py app [--data DIR]
