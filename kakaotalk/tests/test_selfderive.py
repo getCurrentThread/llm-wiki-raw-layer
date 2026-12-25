@@ -356,6 +356,12 @@ class TestDefaults(unittest.TestCase):
             self.assertEqual(cfg["sources"], {"backup_decrypted": str(Path(root) / "backup_decrypted"),
                                               "keystore": "C:\\elsewhere\\keystore.json"})
 
+    def test_a_user_folder_that_is_not_named_is_said(self):
+        for udir in (None, "", "<abs dir>\\users"):
+            with self.subTest(udir):
+                said = provision.provision({"data_root": "x", "sources": {"kakao_user_dir": udir}}, lambda _msg: None)
+                self.assertRegex("|".join(said), "^kakao_user_dir is not set[^|]*$")
+
     def test_a_user_folder_that_is_gone_gives_way_to_the_clients_own(self):
         with tempfile.TemporaryDirectory() as root:
             old, new = Path(root, "users", "old"), Path(root, "users", "new")

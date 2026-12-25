@@ -229,7 +229,7 @@ def scan_fallback(udir, keyed_chats, note, have=()) -> dict:
 def keystore_file(cfg) -> str | None:
     """The keystore that the config names, None while it names none."""
     ks = (cfg.get("sources") or {}).get("keystore")
-    return ks if isinstance(ks, str) and "<" not in ks and ">" not in ks else None
+    return ks if isinstance(ks, str) and not setup.unset(ks) else None
 
 
 def read_keystore(path) -> dict:
@@ -306,7 +306,7 @@ def provision(cfg, note, restart_client=False, scan=False, root_file=None) -> li
     capture inputs are as ready as this machine allows."""
     src = cfg.get("sources") or {}
     udir = src.get("kakao_user_dir")
-    if not isinstance(udir, str) or ("<" in udir and ">" in udir):
+    if not isinstance(udir, str) or setup.unset(udir):
         return ["kakao_user_dir is not set: the keys come from the client's user directory"]
     sp = store_file(udir)
     if sp is None:
@@ -321,7 +321,7 @@ def provision(cfg, note, restart_client=False, scan=False, root_file=None) -> li
 
     # the app's own output dir inside the data root exists from the start (a source path must)
     bak = src.get("backup_decrypted")
-    if isinstance(bak, str) and "<" not in bak and ">" not in bak and paths.inside(Path(bak), Path(cfg["data_root"])):
+    if isinstance(bak, str) and not setup.unset(bak) and paths.inside(Path(bak), Path(cfg["data_root"])):
         os.makedirs(bak, exist_ok=True)
 
     store = kv.load_store(sp)
