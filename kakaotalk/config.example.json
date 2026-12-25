@@ -7,5 +7,9 @@
     "kakao_user_dir": "<abs dir>\\Kakao\\KakaoTalk\\users\\<live user dir>",
     "keystore": "<abs path>\\keystore.json"
   },
-  "kk_images_include": []
+  "kk_images_include": [],
+  "kk_wiki_project": "",
+  "kk_wiki_include": [],
+  "kk_wiki_exclude": [],
+  "kk_wiki_since": ""
 }
