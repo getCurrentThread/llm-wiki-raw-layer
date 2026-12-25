@@ -9,10 +9,11 @@ searches is in the code: `kakaotalk/origins.py` (two origins, `backup_decrypted`
 - Own data only: the owner's own, signed-in KakaoTalk account on this machine (the client's local databases and
   keystore, the owner's device backups). Not a tool for anyone else's data.
 - Everything stays local: plaintext only under `<DATA_ROOT>`, nothing captured is sent anywhere, with two exceptions
-  the owner opts into. `manage.py collect kakaotalk` writes the rooms named in `kk_wiki_include` to the wiki vault, whose
-  ingest sends them to Claude (`llm.md` 13). `manage.py images kakaotalk` downloads the photos of the rooms named in `kk_images_include`
-  (empty by default) from KakaoTalk's image server and sends them to Claude, which returns the text in them. Run
-  either only on the owner's explicit yes.
+  the owner opts into. `manage.py collect kakaotalk` writes rooms to the wiki vault, whose ingest sends them to the LLM
+  the owner chose (`llm.md` 13): those that `kk_wiki_include` names, and **every room while it is empty**.
+  `manage.py images kakaotalk` downloads the photos of the rooms named in `kk_images_include` (none while it is empty)
+  from KakaoTalk's image server and sends them to Claude, which returns the text in them. Run either only on the
+  owner's explicit yes.
 - Keys are credentials: they never leave the data root and are never printed or copied.
 - `admin.py` sends only as that account, one message at a time, only when the owner asks.
 
