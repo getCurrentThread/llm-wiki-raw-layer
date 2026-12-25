@@ -862,7 +862,7 @@ def write_config(path, cfg, accept=None):
     text = json.dumps(cfg, ensure_ascii=False, indent=2) + "\n"
     old = path.read_bytes() if path.is_file() else None
     # compared as JSON text, not with ==, which takes true for 1 and 1 for 1.0 (a refused type could not be fixed)
-    if old is not None and json.dumps(json.loads(old.decode("utf-8")), sort_keys=True) == json.dumps(cfg,
+    if old is not None and json.dumps(json.loads(old.decode("utf-8-sig")), sort_keys=True) == json.dumps(cfg,
                                                                                                      sort_keys=True):
         return False
     tmp = path.with_name("config.json.part")

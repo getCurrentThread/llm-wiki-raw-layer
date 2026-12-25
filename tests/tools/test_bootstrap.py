@@ -197,6 +197,8 @@ class ConfigWrite(unittest.TestCase):
         self.assertEqual((self.tmp / "config.json.prev").read_bytes(), b'{"v": 1}')
         self.assertFalse((self.tmp / "config.json.part").exists())
         self.assertFalse(B.write_config(self.path, dict(cfg)))          # unchanged: nothing written, .prev kept
+        self.path.write_bytes(b"\xef\xbb\xbf" + self.path.read_bytes())      # the BOM that a Windows editor adds
+        self.assertFalse(B.write_config(self.path, dict(cfg)))
         self.assertEqual((self.tmp / "config.json.prev").read_bytes(), b'{"v": 1}')
 
     def test_keeps_accepted(self):             # the real _keeps_accepted over a Config that accepts {"ok": true}
