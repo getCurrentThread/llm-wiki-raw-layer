@@ -192,7 +192,7 @@ def setup_state(*cards, apps=None, wiki=None, **more):
         card, _, app = ref.partition(":")
         rows.append({"card": card, "app": app or None, "state": how})
     entry = {"chosen": True, "configured": True, "step": "5.5", "why": "", "need": "", "total": None, "replace": "",
-             "task": "unknown", "checked": None, "last_run": None, "unfinished": False, "quiet_days": 0,
+             "task": "unknown", "every_hours": 3, "checked": None, "last_run": None, "unfinished": False, "quiet_days": 0,
              "sent": False}
     used = {row["app"] for row in rows if row["app"]}
     left = [row for row in rows if row["card"] in setup.PATH and row["state"] != "done"]
@@ -222,7 +222,7 @@ class Setup(Drawn):
         ready = {"vaults": ["second-brain"], "uses": {"second-brain": "claude-api"}}
         cases = [
             ("folder", {"folder": {"problem": "acl", "text": ""}}, ("SYSTEM", "내 계정만", "모두 빠집니다", "Windows 권한 창")),
-            ("register", {}, ("작업 스케줄러", "Windows 권한 창")),
+            ("register", {"apps": {"discord": {"every_hours": 5}}}, ("작업 스케줄러", "Windows 권한 창", "5시간마다")),
             ("verify", {}, ("바뀌는 것은 없습니다", "Windows 권한 창")),
             ("key:kakaotalk", {"apps": {"kakaotalk": {"need": "key"}}}, ("꺼졌다가 다시 켜집니다", "최대 20분")),
             ("wiki", {}, ("AI 회사로 나갑니다",)),

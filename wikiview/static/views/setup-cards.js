@@ -215,7 +215,6 @@ export function quiet(state) {
 export const standing = (state, card) => chosen(state).filter(app => state.apps[app].at === card);
 /** Whether a task is still to be registered: that comes before a look at them. */
 export const unregistered = state => standing(state, "register").length > 0;
-const EVERY = {notion: 6};                              // hours between two runs of the task; 3 of the others
 /** What the last look at an app's task said of it: only an administrator's process sees the task. */
 const taskOf = (c, app) => c.job?.apps?.[app] ?? c.state.apps[app].task;
 export const TASK = {current: "이미 등록되어 있습니다", differs: "내용이 다른 예약이 이미 있어 그대로 두었습니다",
@@ -599,7 +598,7 @@ export const CARDS = {
       const {ready = [], waiting = []} = ripe(c.state), other = strangers(c);
       const line = (app, more) => h("li", null, nameOf(app), h("small", null, more));
       return {nodes: [h("ul", {class: "files"}, ready.map(app => line(app, TASK[taskOf(c, app)]
-            ?? `${EVERY[app] ?? 3}시간마다`)),
+            ?? `${c.state.apps[app].every_hours}시간마다`)),
           waiting.map(app => line(app, "앞 단계가 끝나면 여기서 다시 등록합니다"))),
         other.length > 0 && h("div", {class: "ticks", role: "group", "aria-label": "바꿀 예약"},
           h("p", null, "이미 있는 예약은 여기서 고른 것만 새로 등록합니다. 고르지 않은 것은 그대로 둡니다."),
@@ -676,8 +675,8 @@ export const CARDS = {
     title: () => "어느 AI가 위키를 정리할까요?",
     text: c => [`글을 읽고 정리할 AI를 여기서는 엔진이라고 부릅니다.${
       c.wiki.tasks["wiki-ingest"] ? "" : " 고르는 것만으로는 아무것도 보내지 않습니다."}`, c.wiki.problem],
-    warn: c => c.wiki.tasks["wiki-ingest"]
-      ? ["위키 정리가 매일 새벽 3시로 예약되어 있습니다. 여기서 고른 엔진에 다음 새벽 3시부터 글을 보냅니다."] : [],
+    warn: c => c.wiki.tasks["wiki-ingest"] ? [`위키 정리가 ${TASKS["wiki-ingest"][1]}로 예약되어 있습니다. 여기서 고른 엔진에 다음 ${
+      TASKS["wiki-ingest"][1].replace("매일 ", "")}부터 글을 보냅니다.`] : [],
     form: engines, press: c => unready(c) ? "다시 확인" : "이 엔진 쓰기",
     ready: c => c.wiki.vaults.some(vault => using(c, vault)),
     ask(c) {
@@ -757,7 +756,7 @@ export const CARDS = {
       `${TASKS[task][0]}, ${TASKS[task][1]}`, h("small", null, c.wiki.tasks[task] ? "이미 등록됨" : TASKS[task][2]))))],
                  body: () => ({do: "tasks"})}),
     press: () => "예약 등록", jobs: ["tasks"], skip: "나중에",
-    done: () => ["위키 정리는 매일 새벽 3시, 새 페이지 분류는 15분마다 실행됩니다."]},
+    done: () => [`위키 정리는 ${TASKS["wiki-ingest"][1]}, 새 페이지 분류는 ${TASKS["hub-sync"][1]} 실행됩니다.`]},
 
   ingest: {
     step: "첫 위키 정리",

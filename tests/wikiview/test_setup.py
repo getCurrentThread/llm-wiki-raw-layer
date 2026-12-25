@@ -550,6 +550,7 @@ class TheWay(World):
         look = self.look()
         rows = {(row["card"], row["app"]): row["state"] for row in look["cards"]}
         self.assertEqual([app for app in look["apps"] if look["apps"][app]["chosen"]], apps)
+        self.assertEqual([look["apps"][app]["every_hours"] for app in ("discord", "notion")], [3, 6])
         self.assertEqual(look["folder"]["problem"], "")
         self.assertNotIn("done", (rows["register", None], rows["verify", None]))        # though each app has the mark
         self.press(do="choose", apps=apps)

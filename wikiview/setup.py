@@ -536,6 +536,7 @@ def _app(facts, app):
             "step": entry["next"]["step"], "why": entry["next"]["why"], "need": need(app, entry),
             "total": (entry.get("index") or {}).get("total"),
             "replace": APPS[app].secret[1] if has_secret(app) else "", "task": task,
+            "every_hours": row(app).schedule["every_hours"],
             "differs": facts.jobs["pc"]["differs"].get(app, []) if task == "differs" else [],
             "checked": entry["checkpoints"].get("5.10", {}).get("at"), "last_run": last,
             "quiet_days": max(0, (_now() - moment(last)).days) if last else 0, "unfinished": _unfinished(app, entry),
