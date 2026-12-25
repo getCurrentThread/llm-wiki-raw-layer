@@ -47,7 +47,7 @@ def describe(app, show_traceback=False):
 def fire_minutes(s):
     """The minutes of the day (0..1439) at which schedule `s` starts its task."""
     h, m = map(int, s.start.split(":"))
-    return {(h * 60 + m + k * s.every_hours * 60) % 1440 for k in range(24 // s.every_hours or 1)}
+    return {(h * 60 + m + k * 60) % 1440 for k in range(0, 24, s.every_hours)}
 
 
 def _tracked(project, *args):

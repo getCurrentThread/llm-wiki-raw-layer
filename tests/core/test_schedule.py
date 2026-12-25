@@ -251,6 +251,12 @@ class TestManage(Case):
             self.assertEqual((rc, err), (0, ""))
             self.assertIn("note: schedule: toy and toy2 start at the same minute (04:14, 10:14, 16:14, 22:14)", out)
 
+    def test_fire_minutes_are_every_start_of_a_day(self):
+        """for every interval: a start each `every_hours` hours for the day the definition's Repetition lasts."""
+        for every in range(1, 25):
+            found = check_command.fire_minutes(schedule.parse({**GOOD, "every_hours": every}))
+            self.assertEqual(found, {(74 + 60 * h) % 1440 for h in range(24) if h % every == 0}, every)
+
     def test_check_runs_at_most_one_replay(self):
         """for every config (accepted, refused as malformed, refused for another app's ledger, missing), given with
         --config or the default, with --rebuild-state or not: at most one replay runs, a full rebuild exactly when
