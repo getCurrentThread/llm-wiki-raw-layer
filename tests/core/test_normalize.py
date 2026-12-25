@@ -1,5 +1,5 @@
-"""Korean query normalization (rawlayer.search.normalize): the rewrite and relax tables AGENTS.md documents, and the superset
-rule -- a rewritten or relaxed query returns every row the original returns."""
+"""Korean query normalization (rawlayer.search.normalize): tables of rewrites and relaxations, and the superset rule -- a
+rewritten or relaxed query returns every row the original returns."""
 import random
 import unittest
 

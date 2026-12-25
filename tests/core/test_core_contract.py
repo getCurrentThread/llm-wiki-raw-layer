@@ -45,8 +45,8 @@ class TestProjectApps(unittest.TestCase):
     """This project's apps (whatever discover() finds next to manage.py; none is a project too)."""
 
     def test_check_passes(self):
-        """manage.py check: every app keeps the app contract, none collides with another, the core is the listed
-        one. Run as the operator runs it, in a process of its own."""
+        """manage.py check: every app keeps the app contract and none collides with another. Run as the operator runs
+        it, in a process of its own."""
         from rawlayer import registry  # noqa: PLC0415
         p = subprocess.run([sys.executable, "-s", "-B", REPO / "manage.py", "check"], cwd=REPO,
                            capture_output=True, text=True, timeout=300)
