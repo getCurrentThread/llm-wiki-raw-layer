@@ -108,7 +108,7 @@ class WikiTasks(unittest.TestCase):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-boot-")))
         (self.tmp / "second-brain").mkdir()
         self.enterContext(mock.patch.object(paths, "DATA_PARENT", self.tmp))
-        self.enterContext(mock.patch.object(B, "in_scope_apps", return_value=([], [])))
+        self.enterContext(mock.patch.object(B, "in_scope_apps", return_value=[]))
         self.enterContext(mock.patch.object(B, "machine", return_value=({}, [])))
 
     def doctor(self, results, *argv):
@@ -147,7 +147,7 @@ class WikiTasks(unittest.TestCase):
                           "wiki-ingest": ("75 (stopped on a limit or a lock)", "today", False)})
 
     def test_no_vault_or_a_named_app_has_no_wiki_part(self):
-        with mock.patch.object(B, "in_scope_apps", return_value=(["gmail"], [])), \
+        with mock.patch.object(B, "in_scope_apps", return_value=["gmail"]), \
                 mock.patch.object(B, "_probe_child", return_value=probe()), \
                 mock.patch.object(B, "index_state", return_value=OK_INDEX):
             _rc, report, asked = self.doctor({}, "--app", "gmail")
@@ -383,7 +383,7 @@ class Pc(Home):
     def test_a_mark_and_doctors_machine_block_name_the_same_windows(self):
         self.write("gmail", self.made("gmail"))
         with mock.patch.object(B, "_run", return_value=(0, "", "")), \
-                mock.patch.object(B, "in_scope_apps", return_value=([], [])):
+                mock.patch.object(B, "in_scope_apps", return_value=[]):
             this = json.loads(self.command("doctor", "--json")[1])["machine"]["pc"]
         self.assertEqual(self.command("checkpoint", "mark", "gmail", "5.8", "--field", "rc=0")[0], 0)
         with mock.patch.object(B, "pc", return_value=None):         # it cannot be read
@@ -481,7 +481,7 @@ class NoEcho(unittest.TestCase):
         an argument argparse refuses: no line of stdout or stderr holds the marker, the exit code is 2 and the config
         is unchanged (6eeeaf9)."""
         app_config = B._app_config
-        self.enterContext(mock.patch.object(B, "in_scope_apps", return_value=(["fake"], ["kakaotalk"])))
+        self.enterContext(mock.patch.object(B, "in_scope_apps", return_value=["fake"]))
         self.enterContext(mock.patch.object(B, "_app_config", lambda app: (B._check_app(app), app_config(app))[1]))
         self.enterContext(mock.patch.object(B, "_data_root", lambda app: (B._check_app(app), self.tmp)[1]))
         shapes = (["config", "set", "fake", "{m}", "1"], ["config", "set", "fake", "fk_sync", "true", "{m}", "x"],
@@ -523,7 +523,7 @@ class Guards(unittest.TestCase):          # masking, an app that cannot be probe
     def test_an_app_that_cannot_be_probed_needs_attention(self):
         machine = ({"python": {}, "git": {}, "pwsh": {}, "checkout": {}, "check": {}, "data_parent": {},
                     "elevated": False}, [])
-        with mock.patch.object(B, "in_scope_apps", return_value=(["discord"], [])), \
+        with mock.patch.object(B, "in_scope_apps", return_value=["discord"]), \
                 mock.patch.object(B, "machine", return_value=machine), \
                 mock.patch.object(B, "wiki", return_value=(None, [])), \
                 mock.patch.object(B, "_probe_child", return_value={"app": "discord", "error": "x", "timeout": True}), \

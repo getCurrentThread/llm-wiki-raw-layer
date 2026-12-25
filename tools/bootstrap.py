@@ -27,7 +27,6 @@ PROJECT = Path(__file__).resolve().parent.parent
 if str(PROJECT) not in sys.path:
     sys.path.insert(0, str(PROJECT))
 
-NOT_COVERED = ()            # apps that doctor only names and the other commands refuse
 CORE_KEYS = ("v", "impl", "data_root")
 CHECKPOINT = "bootstrap.json"
 PROBE_TIMEOUT = 300
@@ -236,14 +235,11 @@ def path_state(v, kind="any"):
 
 def in_scope_apps():
     from rawlayer import registry  # noqa: PLC0415
-    found = registry.discover()
-    return [a for a in found if a not in NOT_COVERED], [a for a in found if a in NOT_COVERED]
+    return registry.discover()
 
 
 def _check_app(app):
-    apps, off = in_scope_apps()
-    if app in NOT_COVERED or app in off:
-        raise Refused(f"{app} is not covered by this tool")
+    apps = in_scope_apps()
     if app not in apps:
         raise Refused(f"no app of that name in this project (apps: {', '.join(apps)})")
 
@@ -712,7 +708,7 @@ def wiki():
 
 
 def doctor(a):
-    apps, off = in_scope_apps()
+    apps = in_scope_apps()
     named = a.app or []
     for app in named:
         _check_app(app)
@@ -737,7 +733,6 @@ def doctor(a):
     report["apps"] = results
     if tasks is not None:
         report["wiki"] = tasks
-    report["skipped"] = [f"{x} (not covered)" for x in off]
     attention = [f"machine {step}: {text}" for step, text in problems]
     for app, r in results.items():
         # an app that could not be probed counts whether or not it has a config
@@ -821,8 +816,6 @@ def _print_doctor(r):
             _out("  checkpoints: " + ", ".join(sorted(e["checkpoints"])))
     if "wiki" in r:
         _print_wiki(r["wiki"])
-    for s in r["skipped"]:
-        _out(f"doctor: {s}: not checked")
     if r["attention"]:
         _out(f"doctor: {len(r['attention'])} item(s) need attention")
         for t in r["attention"]:
