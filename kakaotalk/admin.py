@@ -6,7 +6,8 @@ command posts only as the owner's own signed-in account on this machine, one mes
   check | calibrate | rooms | send | listen      (each one's --help; kakaotalk/README.md, "Administration": the rules)
 
 Exit codes: 0 ok | 1 a write happened but did not succeed (server_rejected, unconfirmed, failed_after_write) |
-2 refused before any write."""
+2 refused before any write (listen:
+of the message that ended it)."""
 import argparse
 import contextlib
 import ctypes
@@ -926,15 +927,22 @@ def cmd_listen(a):
             "stopped_by": stopped_by}, 0
 
 
-COMMANDS = {"check": cmd_check, "calibrate": cmd_calibrate, "rooms": cmd_rooms,
-            "send": cmd_send, "listen": cmd_listen}
+COMMANDS = {
+    "check": (cmd_check, "whether this client is one it can send with, the template and the id counter; sends nothing"),
+    "calibrate": (cmd_calibrate, f"wait {CALIBRATE_WAIT // 60} minutes for a plain message that the owner sends, and keep "
+                                 "its layout as the template"),
+    "rooms": (cmd_rooms, "the open room objects of a chat in the client's memory; sends nothing"),
+    "send": (cmd_send, "send one plain message to a room that is open in the client"),
+    "listen": (cmd_listen, "stay resident and SEND: each plain message of the owner's that starts with --prefix is answered "
+                           "in its room with the rest of its text"),
+}
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="kakaotalk.admin", description="KakaoTalk administration (see the module doc)")
     sub = p.add_subparsers(dest="command", required=True)
-    for name in COMMANDS:
-        s = sub.add_parser(name)
+    for name, (_run, what) in COMMANDS.items():
+        s = sub.add_parser(name, help=what, description=what)
         s.add_argument("--template", required=True,
                        help="calibration template, an absolute path inside the data parent")
     for name in ("rooms", "send"):
@@ -942,17 +950,17 @@ def main(argv=None):
         s.add_argument("--chat-id", help="room chat id, e.g. 0x1234567890 (or --room, not both)")
         s.add_argument("--room", help="room title fragment, resolved read-only from the search index")
     s = sub.choices["send"]
-    s.add_argument("--message-file", required=True, help="file holding the text to send (as admin post)")
+    s.add_argument("--message-file", required=True, help=f"UTF-8 file holding the text to send, at most {TEXT_MAX_UTF8} bytes")
     s.add_argument("--dry-run", action="store_true", help="patch and verify the clone, call nothing")
     s = sub.choices["listen"]
-    s.add_argument("--prefix", default="!!", help="command prefix the listener reacts to")
+    s.add_argument("--prefix", default="!!", help="what a message it answers starts with")
     s.add_argument("--lifetime", type=int, default=0, help="seconds to stay resident (0: until Ctrl+C)")
     a = p.parse_args(sys.argv[1:] if argv is None else argv)
     try:
         a.template = data_path(a.template)   # inside the try: an unsafe path is JSON + exit 2, never a traceback
         if a.command in ("rooms", "send"):
             a.chat_id = _target_chat_id(a)   # --chat-id or --room, resolved before the client is touched
-        body, code = COMMANDS[a.command](a)
+        body, code = COMMANDS[a.command][0](a)
     except FetchError as e:
         body, code = {"status": e.category}, 2
     except Exception:
