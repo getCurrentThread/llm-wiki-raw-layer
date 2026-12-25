@@ -362,6 +362,17 @@ class TestDefaults(unittest.TestCase):
                 said = provision.provision({"data_root": "x", "sources": {"kakao_user_dir": udir}}, lambda _msg: None)
                 self.assertRegex("|".join(said), "^kakao_user_dir is not set[^|]*$")
 
+    def test_a_client_that_does_not_run_is_found_where_programs_are_installed(self):
+        with tempfile.TemporaryDirectory() as root:
+            exe = Path(root, "Kakao", "KakaoTalk", "KakaoTalk.exe")
+            exe.parent.mkdir(parents=True)
+            exe.touch()
+            empty = {name: str(Path(root, "none")) for name in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)")}
+            for name in empty:
+                with self.subTest(name), mock.patch.dict(os.environ, {**empty, name: root}), \
+                        mock.patch.object(provision.subprocess, "run", return_value=mock.Mock(stdout="")):
+                    self.assertEqual(provision.client_exe(), str(exe))
+
     def test_a_user_folder_that_is_gone_gives_way_to_the_clients_own(self):
         with tempfile.TemporaryDirectory() as root:
             old, new = Path(root, "users", "old"), Path(root, "users", "new")

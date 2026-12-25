@@ -132,10 +132,7 @@ def client_exe() -> str | None:
     except (OSError, subprocess.SubprocessError):
         pass
     cands = []
-    env = os.environ.get("LOCALAPPDATA")
-    if env:
-        cands.append(os.path.join(env, "Kakao", "KakaoTalk", "KakaoTalk.exe"))
-    for root in (r"C:\Program Files (x86)", r"C:\Program Files"):
+    for root in filter(None, map(os.environ.get, ("LOCALAPPDATA", "ProgramFiles(x86)", "ProgramFiles"))):
         cands.append(os.path.join(root, "Kakao", "KakaoTalk", "KakaoTalk.exe"))
     return next((p for p in cands if os.path.exists(p)), None)
 
