@@ -13,19 +13,18 @@ description: >-
 # Second brain: Ingest
 
 Based on the upstream pattern doc `llm-wiki.md` (Ingest) and the two-step ingest rules of llm_wiki v0.6.13 (the
-desktop app this vault used until 2026-11-05). Ingest means: read one source, write its summary page, update the
-entity and concept pages it touches, note contradictions with existing pages, and record it in the index and the
-log. One source can touch 10–15 pages.
+desktop app). Ingest means: read one source, write its summary page, update the entity and concept pages it touches,
+note contradictions with existing pages, and record it in the index and the log. One source can touch 10–15 pages.
 
 ## Environment
 
-- Two Obsidian vaults, split on 2026-11-08 (`{{DATA}}\jobs\dev-brain-split\`):
+- Two Obsidian vaults:
   - `second-brain` (`{{DATA}}\second-brain`): every app but claudecode; work and training, education,
     personal knowledge. Has hub pages and schedule pages.
   - `dev-brain` (`{{DATA}}\dev-brain`): claudecode sources, their summaries and worklogs, project
     and tool pages, monthly digests (`wiki/digests/`). No hubs, no schedules. Pages tagged `stub` stand for
     second-brain pages or for pages moved to a project vault: never edit them.
-  - Project vaults `<repo>\.dev-brain\` (plan D, 2026-12-02, section "Project vaults"): the Claude Code pages of one
+  - Project vaults `<repo>\.dev-brain\` (plan D, section "Project vaults"): the Claude Code pages of one
     repository, moved there from dev-brain after each dev-brain ingest. Ingest never runs in them.
 - Each vault holds `purpose.md` (what it is for, language, how people are named), `schema.md` (page types, folders,
   naming and frontmatter: authoritative routing; follow the schema of the vault you are in), `raw/sources/<app>/

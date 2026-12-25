@@ -14,7 +14,7 @@ Based on the upstream pattern doc `llm-wiki.md` (Query), plus the query and Save
 The answer rests on wiki evidence. When evidence is missing, say what is missing; do not invent it. Save good
 answers back to the wiki so they accumulate.
 
-**Paths.** Two Obsidian vaults, split on 2026-11-08: `{{DATA}}\second-brain` (main) and
+**Paths.** Two Obsidian vaults: `{{DATA}}\second-brain` (main) and
 `{{DATA}}\dev-brain` (Claude Code). In each the pages sit one level down in its `wiki\` folder.
 Every `wiki/...` path in this skill is relative to the vault root, so `wiki/synthesis/x.md` is
 `{{DATA}}\second-brain\wiki\synthesis\x.md`. Read needs that full path; dropping the inner `wiki\`
