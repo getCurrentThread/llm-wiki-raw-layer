@@ -6,7 +6,6 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from pathlib import Path
 
 from tests.wikiview import fixtures
 from wikiview import server
