@@ -112,7 +112,7 @@ month list between its `auto:months` markers. All are `type: schedule` in `wiki/
 - Move, rename or delete a wiki page: links, `related:` entries and index lines elsewhere point at it by file name
   (see the llm-wiki-ingest cautions).
 - Start subagents (headless runs stay inline).
-- Run collect, wikiexport or any index rebuild.
+- Run capture, collect, images or any index rebuild.
 - Call the Kakao API yourself, edit calendar.json, or read the Kakao key and token files in
   `llm-wiki-data\jobs\morning-brief\`: calendar_sync.py does the calls.
 

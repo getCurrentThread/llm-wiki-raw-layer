@@ -75,4 +75,4 @@ Never print or read back either file.
 ## Do not
 
 - Run `kakaotalk/admin.py`, `--auth` or send anything: the script sends.
-- Edit wiki pages, start subagents, or run capture, collect, embed or an index rebuild.
+- Edit wiki pages, start subagents, or run capture, collect, images or an index rebuild.
