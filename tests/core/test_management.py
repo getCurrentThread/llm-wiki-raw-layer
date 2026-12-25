@@ -115,6 +115,19 @@ class TestRepository(unittest.TestCase):
                                  ("kept.jsonl", 0, "a file .gitignore names")])
         self.assertIsNone(check_command.repo_problems(repo / "nowhere", {}, repo))
 
+    def test_a_config_that_an_editor_gave_a_bom_is_looked_at_too(self):
+        with Project({"a1": app_files()}) as proj:
+            proj.write("doc.md", "at chat.corp.test\n")
+            for argv in (["init", "-q"], ["add", "doc.md"]):
+                subprocess.run(["git", "-C", str(proj.dir), *argv], check=True, capture_output=True)
+            for encoding in ("utf-8", "utf-8-sig"):
+                config = proj.dir / "live.json"
+                config.write_text('{"url": "chat.corp.test"}', encoding=encoding)
+                with self.subTest(encoding), mock.patch.object(check_command, "default_config", lambda app: config), \
+                        contextlib.redirect_stderr(io.StringIO()) as err:
+                    check_command.Check().repository(["a1"])
+                    self.assertEqual(err.getvalue(), "check: repository: doc.md:1 holds a value of a1's config (url)\n")
+
 
 class TestOwnership(T.ToyCase):
     """One app owns one ledger: what another app committed is never read or written by this one."""

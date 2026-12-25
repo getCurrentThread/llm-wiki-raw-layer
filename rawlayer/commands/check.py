@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 import argparse
-import json
 import os
 import re
 import subprocess
@@ -10,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .. import conf, registry, schedule
+from ..capture import fsio
 from ..registry import default_config
 
 
@@ -157,7 +157,7 @@ class Check:
         configs = {}
         for app in apps:
             try:
-                configs[app] = tuple(json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+                configs[app] = tuple(fsio.read_json(p) if p.is_file() else {}
                                      for p in (Path(default_config(app)), Path(conf.PROJECT_DIR, app, "config.example.json")))
             except (OSError, ValueError):
                 continue                # an unreadable config is check <app>'s to report
