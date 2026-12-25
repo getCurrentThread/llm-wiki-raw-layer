@@ -10,7 +10,8 @@ the files beside it copied. Standard library only.
   install [--dry-run]                 writes what is absent or stale, refusing a modified or foreign item, and records
                                       a file that already equals its template as its own, whoever put it there
   uninstall [--dry-run]               removes what install wrote or recorded and nobody changed since, and any file
-                                      equal to its template: install makes each again; the rest is kept, named
+                                      equal to its template: install makes each again; a file changed by hand is
+                                      kept and named, a foreign one is left alone
 
 --dry-run prints the diff (paths masked). The manifest lives in %LOCALAPPDATA%\\llm-wiki-raw-layer\\agentkit.
 
