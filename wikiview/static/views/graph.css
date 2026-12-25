@@ -20,7 +20,7 @@
 .graph-offer p { margin: 4px 8px; }
 .graph-offer p:empty { display: none; }
 .graph-tools { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
-.graph-tools .btn { display: inline-flex; align-items: center; gap: 6px; border-color: transparent; background: none; }
+.graph-tools .btn { border-color: transparent; background: none; }
 .graph-tools .btn:hover, .graph-tools .btn[aria-pressed="true"] { background: var(--ground); border-color: var(--line); }
 .graph-work { display: flex; flex: 1; min-height: 0; }
 .graph-field { position: relative; flex: 1; min-width: 0; overflow: hidden; background: var(--ground); }

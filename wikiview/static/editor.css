@@ -4,7 +4,6 @@
   container-type: inline-size; display: flex; flex-direction: column; height: 100%; min-height: 70vh;
   background: var(--bg);
 }
-.editor [hidden] { display: none; }
 
 .editor-bar {
   display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 12px;
@@ -79,13 +78,10 @@
 .editor-new legend, .editor-title { padding: 0; color: var(--muted); font-size: 12.5px; }
 .editor-new legend { margin-bottom: 6px; }
 .editor-new fieldset label { cursor: pointer; }
-.editor-new fieldset label::before { width: 8px; height: 8px; border-radius: 50%; background: var(--dot); content: ""; }
+.editor-new fieldset label::before { width: 8px; height: 8px; border-radius: 50%; background: var(--type); content: ""; }
 .editor-new fieldset input { position: absolute; opacity: 0; pointer-events: none; }
 .editor-new fieldset label:has(:checked) { border-color: var(--fg); background: var(--ground); font-weight: 600; }
 .editor-new fieldset label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
-.editor-type-concept { --dot: var(--type-concept); } .editor-type-entity { --dot: var(--type-entity); }
-.editor-type-query { --dot: var(--type-query); } .editor-type-comparison { --dot: var(--type-comparison); }
-.editor-type-synthesis { --dot: var(--type-synthesis); }
 .editor-hint { margin: 6px 0 14px; color: var(--muted); font-size: 12.5px; }
 .editor-title { display: grid; gap: 6px; }
 .editor-title input {

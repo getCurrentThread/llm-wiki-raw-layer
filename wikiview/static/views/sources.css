@@ -12,10 +12,6 @@
             white-space: nowrap; cursor: pointer; }
 .src .row:hover { background: color-mix(in srgb, var(--fg) 5%, transparent); }
 .src .row.active { background: color-mix(in srgb, var(--accent) 13%, transparent); }
-.src .group { font-weight: 500; }
-.src .group > .icon { color: var(--muted); }
-.src .name { overflow: hidden; text-overflow: ellipsis; }
-.src .count { margin-left: auto; padding-left: 8px; color: var(--muted); font-size: 12.5px; }
 .src .src-file { padding-left: 27px; }
 .src-file:not(.active) { color: var(--muted); }
 .src summary { list-style: none; }

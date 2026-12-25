@@ -62,7 +62,7 @@ export function edit(root, ctx, page, close) {
     oncompositionstart: () => { composing = true; }, oncompositionend: () => { composing = false; },
   });
   area.value = page.text;
-  const preview = h("article", {class: "editor-preview md prose", "aria-label": "미리보기", tabindex: "0"});
+  const preview = h("article", {class: "editor-preview prose", "aria-label": "미리보기", tabindex: "0"});
   const list = h("ul", {class: "editor-offers", id: "editor-offers", role: "listbox", "aria-label": "페이지 제목",
                         hidden: true});
   const conflict = h("div", {class: "editor-conflict", hidden: true});
@@ -354,7 +354,7 @@ export function create(ctx, {type = "concept", title = ""} = {}) {
   const field = h("input", {name: "title", required: true, maxlength: MAX_TITLE, autocomplete: "off"});
   const said = h("p", {class: "editor-said", role: "alert"}), hint = h("p", {class: "editor-hint"});
   const make = button("만들기", null, {class: "btn btn-primary", type: "submit"});
-  const kinds = NEW.map(([value, , name, use]) => h("label", {class: `btn editor-type-${value}`}, h("input", {
+  const kinds = NEW.map(([value, , name, use]) => h("label", {class: `btn type-${value}`}, h("input", {
     type: "radio", name: "type", value, checked: value === type, onchange: () => { hint.textContent = use; }}), name));
   const form = h("form", {onsubmit: submit}, h("h2", {id: "editor-new"}, "새 페이지"),
     h("fieldset", null, h("legend", null, "유형"), kinds), hint,
