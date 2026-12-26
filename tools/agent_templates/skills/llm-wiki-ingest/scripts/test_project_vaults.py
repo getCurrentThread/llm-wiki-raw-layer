@@ -189,6 +189,11 @@ class ProjectVaultsTest(unittest.TestCase):
                "fixed": {str(self.home / "plain"): "attic"}}
         got = P.classify([str(self.repoA), str(self.home / "plain")], rules, reg)
         self.assertEqual((got[str(self.repoA)][0], got[str(self.home / "plain")][0]), ("zz", "attic"))
+        # a checkout of the raw layer is central whatever its folder is called
+        raw = self.home / "another name"
+        (raw / "tools" / "agent_templates" / "skills" / "llm-wiki-raw-layer").mkdir(parents=True)
+        git("init", "-q", str(raw))
+        self.assertEqual(P.target(str(raw / "tools"), set(), rules, {})[:3], ("central", None, "data"))
         # a Docker build context (Dockerfile* within depth 4, outside node_modules etc.) is central unless
         # its root .dockerignore lists .dev-brain
         dock = self.home / "dock"

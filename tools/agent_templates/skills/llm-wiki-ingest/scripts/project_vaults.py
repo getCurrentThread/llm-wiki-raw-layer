@@ -72,6 +72,7 @@ JOB = DATA / "jobs" / "project-vaults"
 INGEST_DEV = DATA / "jobs" / "ingest-dev"
 DIGEST = DATA / "jobs" / "digest"
 INDEX = DATA / "raw" / "claudecode" / "index" / "claudecode.sqlite"
+RAW_LAYER = "tools/agent_templates/skills/llm-wiki-raw-layer"   # a checkout of the raw layer holds it, whatever its name
 ATTIC = DATA / "_attic" / "dev-brain-trash-20261202"
 VD = ".dev-brain"
 GENERIC = [HOME, HOME / "Downloads", HOME / "Desktop", HOME / "Documents", pathlib.Path("C:\\"), pathlib.Path(r"C:\Users")]
@@ -242,7 +243,7 @@ def excluded(folder, repo, hold):
         return "nonrepo"
     if under(folder, HOME / ".claude"):
         return "claude-home"
-    if under(folder, DATA) or under(folder, HOME / "llm-wiki-raw-layer"):
+    if under(folder, DATA) or (folder / RAW_LAYER).is_dir():
         return "data"
     if any(under(folder / VD, s) for s in SERVED):
         return "served"
