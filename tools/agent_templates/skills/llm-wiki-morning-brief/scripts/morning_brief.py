@@ -34,10 +34,12 @@ SOURCES = OUT / "sources.md"                   # not beside the key: OUT holds a
 PAGES = DATA / "second-brain" / "wiki" / "schedules"
 APP = HOME / "kakao_app.txt"                  # owner-written: REST API key, then the client secret if used
 TOKEN = HOME / "kakao_token.json"             # written by --auth, rotated by Kakao on refresh
-RAW = pathlib.Path.home() / "llm-wiki-raw-layer"
+# written by `tools/bootstrap.py agents install`; its "project" is the checkout, whatever its folder is called
+MANIFEST = (pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home() / "AppData" / "Local")
+            / "llm-wiki-raw-layer" / "agentkit" / "manifest.json")
 CLAUDE = pathlib.Path.home() / ".local" / "bin" / "claude.exe"
 SKILLS = pathlib.Path.home() / ".claude" / "skills"
-FOLDERS = (OUT, PAGES)                       # what the call may read besides RAW: never HOME, it holds APP and TOKEN
+FOLDERS = (OUT, PAGES)                       # what the call may read besides the checkout: never HOME, it holds APP and TOKEN
 SEARCH = "Bash(python -s -B manage.py search:*)"
 PORT = 8765                                   # redirect URI registered in the Kakao app: http://localhost:8765
 SCOPE = "talk_message,talk_calendar"          # send to me; Talk Calendar (in-use consent) asked in the same sign-in
@@ -127,14 +129,26 @@ def allowed(date):
                     f"--date {date} --print)", edit(OUT / f"{date}.txt"), "Skill(llm-wiki-morning-brief *)"]
 
 
+def checkout():
+    """The raw-layer checkout these skills were installed from, or None when none is recorded or it is gone."""
+    try:
+        project = pathlib.Path(json.loads(MANIFEST.read_text(encoding="utf-8"))["project"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return project if (project / "manage.py").is_file() else None
+
+
 def claude(prompt, rules, folders, timeout):
     """One headless Claude call in the raw-layer repository -> its outcome for run.log. Also used by schedule-refresh's
     schedule_refresh.py. The messages it reads are other people's text: dontAsk denies whatever `rules` do not name."""
+    raw = checkout()
+    if raw is None:
+        return {"claude": "no_checkout", "fix": "run tools/bootstrap.py agents install in the raw-layer checkout"}
     cmd = [str(CLAUDE), "-p", prompt, "--model", "sonnet", "--effort", "medium", "--permission-mode", "dontAsk",
            "--allowedTools", *rules, "--add-dir", *map(str, folders), "--output-format", "json",
            "--no-session-persistence"]  # a saved transcript would come back as a claudecode source
     try:
-        p = subprocess.run(cmd, cwd=RAW, env={**os.environ, INSIDE: "1"}, stdin=subprocess.DEVNULL, capture_output=True,
+        p = subprocess.run(cmd, cwd=raw, env={**os.environ, INSIDE: "1"}, stdin=subprocess.DEVNULL, capture_output=True,
                            text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"claude": "timeout"}

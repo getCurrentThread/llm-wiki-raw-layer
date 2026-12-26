@@ -168,9 +168,8 @@ The exit codes of `search`, `setup`, `images`, `schedule` and `mattermost.fetch 
 
 **Getting the code** (a machine without a checkout; Git for Windows first, 0.1). Clone with git, not from a zip,
 into a folder under the owner's profile that no sync client (OneDrive and the like) manages:
-`git clone '<REPO_URL>' "$HOME\llm-wiki-raw-layer"`. That folder is `<PROJECT>`. Keep the name: the installed skills'
-unattended scripts look for the checkout there, so under another name the raw layer works, but the morning brief and the
-schedule refresh do not start. Capture records the code version
+`git clone '<REPO_URL>' "$HOME\llm-wiki-raw-layer"`. That folder is `<PROJECT>`. Another folder
+name works too: the installed skills use the path that `agents install` recorded (section 11). Capture records the code version
 from git, and the SYSTEM task finds `<DATA_PARENT>` through the profile that holds the checkout (0.1). An existing
 checkout is never moved, re-cloned or updated (`git pull`) unless the owner asks: every task names its path, and
 rule 7 applies to code updates too.
@@ -824,7 +823,7 @@ without them they refuse (`no_sources`, exit 2). Back them up with the ledgers: 
    nothing: the owner moves it away by hand first.
    Gate: `agents status` exits 0.
 4. Re-run `install` after `git pull` or a moved checkout: a template change shows as `stale`, a moved one as
-   `project_mismatch`.
+   `project_mismatch`. Until then the morning brief and the schedule refresh make no call (`no_checkout` in run.log).
 
 ## 12. (removed)
 

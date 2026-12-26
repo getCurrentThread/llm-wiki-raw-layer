@@ -27,8 +27,8 @@ gmail, discord, notion, claudecode(Claude Code 대화 기록)도 같은 방식�
 - 카카오톡 쓰기: `pip install frida`
 
 프로젝트 폴더는 사용자 폴더(`%USERPROFILE%`) 아래에 두고, 모든 명령은 그 폴더에서 실행합니다. 폴더 이름은
-`llm-wiki-raw-layer` 그대로 두세요. 아침 브리핑과 일정 갱신 스킬이 `%USERPROFILE%\llm-wiki-raw-layer`를 찾으므로, 이름이
-다르면 두 스킬은 실행되지 않습니다. 받은 상태를 먼저 확인합니다.
+자유입니다. 스킬을 설치한 뒤 이름이나 위치를 바꿨다면 새 폴더에서 `python -s -B tools/bootstrap.py agents install`을
+다시 실행하고, 예약 작업도 다시 등록하세요. 둘 다 설치하거나 등록할 때의 경로를 씁니다. 받은 상태를 먼저 확인합니다.
 
 ```powershell
 python -s -B manage.py test
