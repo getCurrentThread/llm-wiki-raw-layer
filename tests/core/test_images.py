@@ -15,6 +15,9 @@ from appkit import archive, images
 from rawlayer import registry
 from rawlayer.commands import images as command
 from tests.core import toyfix as T
+import wikiview  # noqa: F401 -- puts the skill's scripts on sys.path
+
+import engine_cli
 
 PNG = b"\x89PNG\r\n\x1a\n"
 
@@ -132,11 +135,17 @@ class TestClaude(unittest.TestCase):
     def test_a_usage_limit_is_told_from_a_failure(self):
         for result, code, stderr, rc in (
                 ({"is_error": True, "result": "You've hit your session limit"}, 1, b"", 75),
+                ({"is_error": True, "result": "You're out of extra usage · resets 3pm"}, 1, b"", 75),
+                ({"is_error": True, "result": "You've hit your team’s shared budget · x"}, 1, b"", 75),
                 ({}, 1, b"API Error: 529 overloaded", 75),
                 ({"is_error": True, "result": "Could not process image"}, 0, b"", 1),
+                ({"is_error": False, "result": "The picture shows a disk quota page."}, 0, b"", 1),
                 ({"is_error": False, "result": "done"}, 0, b"", 1)):
             with self.subTest(result):
                 self.assertEqual(self.call(result, code, stderr)[0], (rc, {}, 0.0))
+
+    def test_the_ingest_and_the_pictures_know_the_same_limits(self):
+        self.assertTrue(images.LIMIT.pattern.startswith(dict(engine_cli.SAYS)["limit"].pattern))
 
 
 class TestPieces(unittest.TestCase):

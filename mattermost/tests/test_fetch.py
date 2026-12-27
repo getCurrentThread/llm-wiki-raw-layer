@@ -145,6 +145,22 @@ class Base(unittest.TestCase):
 
 
 class TestSync(Base):
+    def test_no_user_lookup_for_a_skipped_direct_message(self):
+        client = Mock(user_id=ME)
+        other = "u" + "9".zfill(25)
+        channel = dict(id="dm", type="D", name=f"{ME}__{other}", total_msg_count=1)
+        self.assertEqual(fetch.plan(client, {}, [channel], [other]), ([], 1))
+        self.assertEqual(fetch.plan(client, {}, [dict(channel, total_msg_count=0)], []), ([], 0))
+        client.user.assert_not_called()
+
+    def test_a_new_direct_message_is_excluded_by_its_name(self):
+        """The server names a direct message by two user ids: the @name of the pattern is looked up before any post."""
+        other = "u" + "9".zfill(25)
+        cid = self.srv.channel(1, posts=3)
+        self.srv.channels[cid].update(type="D", name=f"{ME}__{other}", display_name="")
+        stats = self.sync(patterns=["@u09"])
+        self.assertEqual((stats["excluded"], stats["posts_written"], self.srv.post_calls(cid)), (1, 0, []))
+
     def test_backfill_then_forward_and_capture(self):
         cid = self.srv.channel(1, posts=450)
         skip = self.srv.channel(2, name="room-x", display="Room (Skip-Me)", posts=2)

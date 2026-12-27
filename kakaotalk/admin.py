@@ -628,7 +628,7 @@ def _validated(cap, spec):
     except (KeyError, TypeError, ValueError):
         bad("capture_failed")
     if not 0 < chat_id < 1 << 63 or cap.get("senderHi") != 0 \
-            or not 0 < cap.get("msgId", 0) <= 0xFFFFFFFF \
+            or not 0 < cap.get("msgId", 0) <= 0xFFFFFFFF or not 0 < (cap.get("senderLo") or 0) <= 0xFFFFFFFF \
             or not spec["rdata_lo"] <= cap.get("roomVtable", 0) <= spec["rdata_hi"] \
             or not _HEX.match(cap.get("template_hex") or "") or len(cap["template_hex"]) != spec["msg_size"] * 2 \
             or not _HEX.match(cap.get("texthdr_hex") or "") \

@@ -108,10 +108,14 @@ class Writer:
         self.root, self.man, self.stats = root, man, stats
         self.cap, self.chunk, self.bytes = cap or GMAIL_PARTITION, [], 0
 
-    def add(self, obj):
+    @staticmethod
+    def size(obj):
         size = len(json.dumps(obj, ensure_ascii=True, sort_keys=True).encode("ascii")) + 2
         if size + 100 > MAX_BYTES:
             raise FetchError("bad_response")
+        return size
+
+    def add(self, obj, size):
         if self.chunk and (len(self.chunk) >= self.cap or self.bytes + size + 100 > MAX_BYTES):
             self.flush()
         self.chunk.append(obj)
@@ -175,10 +179,11 @@ def sync(root, client, exclude_labels=EXCLUDED, volatile_labels=("UNREAD",), bod
                     else:
                         try:
                             message = extract(obj, body_max_bytes)
+                            size = writer.size(message)
                         except FetchError:      # this message, not the connection: the ones after it are still fetched
                             stats["errors"] += 1
                             continue
-                        writer.add(message)
+                        writer.add(message, size)
                         known.add(ident)
                 states[ident] = state(values)
                 if writer.chunk and len(writer.chunk) >= writer.cap:

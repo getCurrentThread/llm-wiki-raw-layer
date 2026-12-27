@@ -349,7 +349,11 @@ def plan(client, known, channels, patterns):
         if old is None:
             if not expected or _int(ch.get("delete_at")):
                 continue
-            state = {"channel_id": ch["id"], "display": _label(client, ch), "channel_name": ch.get("name", ""),
+            display = _label(client, ch)
+            if excluded(patterns, display):
+                skipped += 1
+                continue
+            state = {"channel_id": ch["id"], "display": display, "channel_name": ch.get("name", ""),
                      "team_name": ch.get("_team_name", ""), "type": ctype, "path": "", "oldest_cursor": "",
                      "newest_post_id": "", "newest_create_at": 0, "backfill_done": False, "post_count": 0,
                      "expected": expected, "inaccessible_before": 0, "error": ""}

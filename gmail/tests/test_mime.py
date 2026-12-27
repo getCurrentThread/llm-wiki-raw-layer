@@ -8,6 +8,7 @@ import hashlib
 import json
 import quopri
 import unittest
+from unittest import mock
 from gmail.mime import extract
 from appkit.archive import FetchError
 from .fixtures import raw_message
@@ -64,6 +65,20 @@ class MimeTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(FetchError):
                 extract(dict(raw_message(), **{field: bad}))
 
+    def test_a_header_that_pythons_parser_fails_on_costs_no_message(self):
+        """Its text is kept as it was sent, and the rest of the message as ever."""
+        for head, field, text in ((b"Cc: (=@): ", "cc", "(=@):"), (b"To: (=@):\r\n \xea\xb0\x80", "to", "(=@): 가"),
+                                  (b"Bcc: (;,)=?utf-8?q?=0D", "bcc", "(;,)=?utf-8?q?=0D"),
+                                  (b'Content-Type: text/plain; charset="a\x00b"', "subject", "synthetic")):
+            with self.subTest(head=head):
+                value = extract(wrap(b"Subject: synthetic\r\n" + head + b"\r\n\r\nbody"))
+                self.assertEqual((value[field], value["subject"], value["body_text"]), (text, "synthetic", "body"))
+        for raw in ("Content-Type: text/plain; 가*\r\n\r\nx".encode(),
+                    b"Content-Type: message/rfc822\r\n\r\n" * 1500 + b"x"):
+            with self.subTest(raw[:40]), self.assertRaises(FetchError):
+                extract(raw_message("aaaa") | {"raw": raw})
+        with mock.patch.object(EmailMessage, "iter_parts", side_effect=IndexError), self.assertRaises(FetchError):
+            extract(raw_message(html="<p>synthetic</p>"))       # one it cannot take apart is refused, not raised
 
     def test_random_messages_never_raise_and_carry_no_nul(self):
         """For all messages of nested multiparts, charsets that lie about their bytes, base64 (broken too),

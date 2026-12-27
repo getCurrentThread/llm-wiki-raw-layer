@@ -38,7 +38,7 @@ def decode(payload, declared):
             continue
         try:
             return payload.decode(charset)
-        except (UnicodeError, LookupError):
+        except (ValueError, LookupError):       # not its bytes, a name with a NUL, no such charset
             continue
     return payload.decode("utf-8", errors="replace")
 
@@ -58,13 +58,21 @@ def clean_text(value):
     return "\n".join(" ".join(line.split()) for line in value.splitlines() if line.strip())
 
 
+def header_text(message, name):
+    """A header's text; as it was sent where Python's own parser fails on it (it raises IndexError and others)."""
+    try:
+        return str(message[name])
+    except Exception:  # noqa: BLE001 -- whatever the parser raises, the text is there
+        raw = next(value for key, value in message.raw_items() if key.lower() == name.lower())
+        return " ".join(str(raw).encode("utf-8", "surrogateescape").decode("utf-8", "replace").split())
+
+
 def extract(obj, body_max_bytes=GMAIL_BODY_BYTES):
     if gm_id(obj.get("id")) is None or gm_id(obj.get("threadId")) is None:
         raise FetchError("bad_response")
     try:
         if not isinstance(obj["raw"], bytes):
             raise TypeError("raw")
-        message = BytesParser(policy=policy.default).parsebytes(obj["raw"])
         timestamp = obj["internalDate"]
         if type(timestamp) is not int or not 0 <= timestamp <= MAX_MS or type(obj.get("sizeEstimate")) is not int:
             raise ValueError("timestamp")
@@ -90,7 +98,11 @@ def extract(obj, body_max_bytes=GMAIL_BODY_BYTES):
             text = decode(part.get_payload(decode=True) or b"", part.get_content_charset())
             (plain if part.get_content_type() == "text/plain" else html).append(text)
 
-    visit(message, "" if message.is_multipart() else "1")
+    try:
+        message = BytesParser(policy=policy.default).parsebytes(obj["raw"])
+        visit(message, "" if message.is_multipart() else "1")
+    except Exception:  # noqa: BLE001 -- Python's parser raises more than ValueError on what senders write
+        raise FetchError("bad_response") from None
     if plain:
         body = "\n".join(plain)
     else:
@@ -105,5 +117,5 @@ def extract(obj, body_max_bytes=GMAIL_BODY_BYTES):
     for header, field in (("Message-ID", "message_id"), ("From", "from"), ("To", "to"),
                           ("Cc", "cc"), ("Bcc", "bcc"), ("Subject", "subject"), ("Date", "date")):
         if header in message:
-            out[field] = clean_text(str(message[header]))
+            out[field] = clean_text(header_text(message, header))
     return out

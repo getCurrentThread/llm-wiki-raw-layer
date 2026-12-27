@@ -140,6 +140,24 @@ class FetchTests(unittest.TestCase):
                 self.assertEqual([i for i in ids if i != bad and "_removedAt" not in self.state(i)],
                                  [i for i in ids if i != bad])
 
+    def test_a_message_with_a_header_no_parser_takes_reaches_the_ledger(self):
+        """It neither ends the run nor counts as an error, which would hold back every message after it."""
+        bad = raw_message(OTHER)
+        self.imap.messages = {MID: raw_message(MID), OTHER: bad | {"raw": b"Cc: (=@): \r\n" + bad["raw"]},
+                              "abc125": raw_message("abc125")}
+        self.assertEqual(self.sync()["errors"], 0)
+        self.assertEqual(h.capture(self.fx), 0)
+        self.assertLessEqual({"gm:msg:" + i for i in (MID, OTHER, "abc125")}, {r["key"] for r in h.records(self.fx)})
+
+    def test_a_message_above_a_partitions_size_stops_no_other(self):
+        """A body as long as gm_body_max_bytes may be is over MAX_BYTES once it is escaped."""
+        self.imap.messages = {MID: raw_message(MID), OTHER: raw_message(OTHER, body="가나다 " * 100),
+                              "abc125": raw_message("abc125")}
+        with patch.object(fetch, "MAX_BYTES", 1500):
+            result = self.sync()
+        self.assertEqual((result["errors"], result["messages_written"]), (1, 2))
+        self.assertTrue(self.state("abc125"))
+
     def test_crash_recovery_no_duplicates_and_orphan_shards_never_shrink(self):
         self.sync()
         man = self.manifest()

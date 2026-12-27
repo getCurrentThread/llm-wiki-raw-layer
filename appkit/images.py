@@ -41,7 +41,9 @@ MAX_CHARS = 4000                # of one picture's text
 MARK = "(첨부 이미지 내용) "
 CLAUDE = Path.home() / ".local" / "bin" / "claude.exe"
 TIMEOUT = 300                   # seconds of one call
-LIMIT = re.compile(r"usage limit|hit your [\w -]*limit|rate.?limit|\b429\b|overloaded|\b529\b", re.I)
+# "limit" of SAYS in the ingest skill's engine_cli.py (a test compares them), and a service that is overloaded
+LIMIT = re.compile(r"usage limit|hit your [\w '’-]*(limit|budget)|rate.?limit|\b429\b|quota|out of extra usage|"
+                   r"overloaded|\b529\b", re.I)
 PROMPT = ("Each image below follows a line [file=N]. Transcribe all text visible in each image, exactly as written, in "
           "reading order, down to the last line: every heading, table cell, caption and small print, nothing left out, "
           "summarised or added. Answer with one entry per image, its number N as file and its text; the text is an "
@@ -111,9 +113,11 @@ def claude(blocks):
         if isinstance(event, dict) and event.get("type") == "result":
             result = event
     cost, answer = result.get("total_cost_usd") or 0.0, result.get("structured_output")
-    if r.returncode or result.get("is_error") or not isinstance(answer, dict):
+    if r.returncode or result.get("is_error"):
         said = f"{result.get('result') or ''} {r.stderr.decode('utf-8', 'replace')}"
         return 75 if LIMIT.search(said) else 1, {}, cost
+    if not isinstance(answer, dict):        # what it said instead may speak of the picture: no words of a limit
+        return 1, {}, cost
     return 0, {g["file"]: g["text"] for g in answer.get("images", [])}, cost
 
 

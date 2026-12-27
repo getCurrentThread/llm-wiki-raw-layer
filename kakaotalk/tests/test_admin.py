@@ -133,7 +133,8 @@ class TestSend(unittest.TestCase):
         self.assertNotIn("* 0x100000000", cal + send)
         for broken, category in (({"chatId": "9007199254740992.5"}, "capture_failed"), ({"chatId": "0x10"}, "capture_failed"),
                                  ({"chatId": None}, "capture_failed"), ({"msgId": 0}, "capture_failed"),
-                                 ({"senderHi": 1}, "capture_failed"), ({"roomVtable": 0x400000}, "capture_failed"),
+                                 ({"senderHi": 1}, "capture_failed"), ({"senderLo": 0}, "capture_failed"),
+                                 ({"senderLo": None}, "capture_failed"), ({"roomVtable": 0x400000}, "capture_failed"),
                                  ({"template_hex": "00"}, "capture_failed"), ({"texthdr_hex": "zz" * 32}, "capture_failed"),
                                  ({"room180": 30}, "not_plain_room"), ({"room180": None}, "not_plain_room")):
             with self.subTest(broken=broken):
