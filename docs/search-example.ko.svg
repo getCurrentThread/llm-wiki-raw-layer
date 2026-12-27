@@ -32,12 +32,55 @@
     .timeline { stroke: var(--border); stroke-width: 2; }
     .confirmed { fill: var(--green); font-weight: 700; font-size: 23px; }
     .time { fill: var(--muted); font-variant-numeric: tabular-nums; }
+
+    .motion { opacity: 0; }
+    .focus { fill: none; stroke: var(--blue); stroke-width: 2.5; }
+    .tick { fill: none; stroke: var(--bg); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+    @media (prefers-reduced-motion: no-preference) {
+      .motion { animation: 12s ease-in-out infinite both; }
+      .focus { animation-name: follow-steps; }
+      .first { animation-name: pick; }
+      .third { animation-name: pick; animation-delay: 1.2s; }
+      .reading { animation-name: read-message; transform-origin: 86px 365px; }
+      .correction { animation-name: correct-time; stroke-dasharray: 100; }
+      .check { animation-name: confirm; transform-origin: 790px 420px; }
+    }
+    @keyframes follow-steps {
+      0%, 98%, 100% { opacity: 0; }
+      4%, 93% { opacity: 1; }
+      0%, 29% { transform: translateY(0); }
+      38%, 61% { transform: translateY(183px); stroke: var(--blue); }
+      71%, 100% { transform: translateY(299px); stroke: var(--green); }
+    }
+    @keyframes pick {
+      0%, 6%, 62%, 100% { opacity: 0; }
+      10%, 57% { opacity: 1; }
+    }
+    @keyframes read-message {
+      0%, 40% { opacity: 0; transform: scaleX(0); }
+      44% { opacity: 1; }
+      57%, 68% { opacity: 1; transform: scaleX(1); }
+      76%, 100% { opacity: 0; transform: scaleX(1); }
+    }
+    @keyframes correct-time {
+      0%, 70% { opacity: 0; stroke-dashoffset: 100; }
+      72% { opacity: 1; }
+      78%, 93% { opacity: 1; stroke-dashoffset: 0; }
+      98%, 100% { opacity: 0; stroke-dashoffset: 0; }
+    }
+    @keyframes confirm {
+      0%, 78% { opacity: 0; transform: scale(.5); }
+      81% { opacity: 1; transform: scale(1.15); }
+      84%, 93% { opacity: 1; transform: scale(1); }
+      98%, 100% { opacity: 0; transform: scale(1); }
+    }
   </style>
 
   <rect class="canvas" x="1" y="1" width="838" height="468" rx="19"/>
   <text class="title" x="28" y="47">회의가 몇 시로 바뀌었을까요?</text>
   <text class="muted" x="28" y="79">검색 예시 · Mattermost · 2026-11-03</text>
   <path class="timeline" d="M44 122V417"/>
+  <circle class="motion focus" cx="44" cy="121" r="22" aria-hidden="true"/>
 
   <circle cx="44" cy="121" r="16" fill="var(--blue)"/>
   <text class="step" x="44" y="127">1</text>
@@ -46,6 +89,18 @@
   <rect class="card" x="78" y="144" width="734" height="126" rx="12"/>
   <rect class="selected" x="86" y="151" width="718" height="36" rx="6"/>
   <rect class="selected" x="86" y="227" width="718" height="36" rx="6"/>
+  <g aria-hidden="true" fill="var(--blue)" stroke="var(--blue)" stroke-width="2">
+    <g class="motion first">
+      <rect x="86" y="151" width="718" height="36" rx="6" fill="none"/>
+      <circle cx="782" cy="169" r="10"/>
+      <path class="tick" d="M777 169l3 3 7-7"/>
+    </g>
+    <g class="motion third">
+      <rect x="86" y="227" width="718" height="36" rx="6" fill="none"/>
+      <circle cx="782" cy="245" r="10"/>
+      <path class="tick" d="M777 245l3 3 7-7"/>
+    </g>
+  </g>
   <text class="number" x="108" y="175">1</text>
   <text class="time" x="139" y="175">09:00</text>
   <text x="221" y="175">[회의] [일정]은 14:00입니다.</text>
@@ -62,6 +117,7 @@
   <text class="command" x="799" y="310" text-anchor="end">--pick 1,3 --max-text 0</text>
   <text class="number" x="108" y="343">1</text>
   <text x="139" y="343">회의 일정은 14:00입니다.</text>
+  <rect class="motion reading" x="86" y="351" width="718" height="31" rx="6" fill="var(--amber-soft)" aria-hidden="true"/>
   <text class="number" x="108" y="373">3</text>
   <text x="139" y="373">회의 시작 시각이 바뀌었습니다. 장소는 그대로입니다. 16:00에 시작합니다.</text>
 
@@ -72,4 +128,11 @@
   <text class="time" x="582" y="427">14:00</text>
   <path class="icon" color="var(--green)" d="M651 420h41m-8-8 8 8-8 8"/>
   <text class="confirmed" x="712" y="428">16:00</text>
+  <g aria-hidden="true">
+    <path class="motion correction icon" pathLength="100" color="var(--green)" d="M578 421h54"/>
+    <g class="motion check">
+      <circle cx="790" cy="420" r="10" fill="var(--green)"/>
+      <path class="tick" d="M785 420l3 3 7-7"/>
+    </g>
+  </g>
 </svg>

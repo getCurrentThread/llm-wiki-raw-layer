@@ -32,6 +32,50 @@
     .route { fill: none; stroke: var(--amber); stroke-width: 2; marker-end: url(#tip); }
     .divider { stroke: var(--border); }
     .answer { fill: var(--green); font-weight: 600; }
+
+    .motion { opacity: 0; }
+    .parcel { fill: var(--amber-soft); stroke: var(--amber); stroke-width: 1.8; stroke-linejoin: round; }
+    .highlight { fill: var(--blue-soft); stroke: var(--blue-border); }
+    @media (prefers-reduced-motion: no-preference) {
+      .motion { animation: 12s ease-in-out infinite both; }
+      .search { animation-name: spotlight; }
+      .lens { animation-name: local-search; }
+      .collect { animation-name: spotlight; animation-delay: 3s; }
+      .images { animation-name: spotlight; animation-delay: 6s; }
+      .outbound { animation-name: send; }
+      .photo { animation-delay: 3s; }
+      .response { animation-name: return-text; }
+      .indexed { animation-name: finish; }
+      .route { stroke-dasharray: 6 5; animation: march 1s linear infinite; }
+    }
+    @keyframes march { to { stroke-dashoffset: -11; } }
+    @keyframes spotlight {
+      0%, 24%, 100% { opacity: 0; }
+      4%, 20% { opacity: 1; }
+    }
+    @keyframes local-search {
+      0%, 2% { opacity: 0; transform: translate(320px, 144px); }
+      6% { opacity: 1; transform: translate(347px, 144px); }
+      12% { transform: translate(372px, 162px); }
+      18% { opacity: 1; transform: translate(344px, 166px); }
+      23%, 100% { opacity: 0; transform: translate(344px, 166px); }
+    }
+    @keyframes send {
+      0%, 29% { opacity: 0; transform: translateX(397px) scale(.6); }
+      33% { opacity: 1; transform: translateX(405px) scale(1); }
+      45% { opacity: 1; transform: translateX(488px) scale(1); }
+      49%, 100% { opacity: 0; transform: translateX(500px) scale(.6); }
+    }
+    @keyframes return-text {
+      0%, 75% { opacity: 0; transform: translate(662px, 384px); }
+      79% { opacity: 1; transform: translate(662px, 400px); }
+      91% { opacity: 1; transform: translate(420px, 400px); }
+      94%, 100% { opacity: 0; transform: translate(400px, 400px); }
+    }
+    @keyframes finish {
+      0%, 88%, 100% { opacity: 0; }
+      92%, 97% { opacity: 1; }
+    }
   </style>
   <defs>
     <marker id="tip" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
@@ -50,6 +94,12 @@
   <path class="icon" color="var(--amber)" d="M532 102a7 7 0 0 1-1-14 10 10 0 0 1 19 2 6 6 0 0 1 0 12Z"/>
   <text class="label remote" x="570" y="101">Model provider</text>
 
+  <g aria-hidden="true">
+    <rect class="motion highlight search" x="26" y="124" width="365" height="68" rx="10"/>
+    <rect class="motion highlight collect" x="26" y="212" width="365" height="70" rx="10"/>
+    <rect class="motion highlight images" x="26" y="309" width="365" height="70" rx="10"/>
+    <rect class="motion indexed" x="26" y="385" width="365" height="33" rx="9" fill="var(--green-soft)"/>
+  </g>
   <path class="divider" d="M26 201h788M26 298h788"/>
   <text class="command" x="44" y="150">search</text>
   <text x="44" y="179">Read the local index.</text>
@@ -62,16 +112,40 @@
   <text class="command" x="44" y="236">collect</text>
   <text x="44" y="266">Save Markdown in the wiki vault.</text>
   <text class="action" x="450" y="237">Wiki ingest</text>
-  <path class="route" d="M397 252h103"/>
+  <path class="route" d="M397 257h103"/>
   <text class="label" x="523" y="236">Selected provider</text>
   <text x="523" y="266">Receives the source text.</text>
 
   <text class="command" x="44" y="333">images</text>
   <text x="44" y="363">Photos from selected chats</text>
   <text class="action" x="450" y="334">Photos</text>
-  <path class="route" d="M397 349h103"/>
+  <path class="route" d="M397 354h103"/>
   <text class="label" x="523" y="333">Claude</text>
   <text x="523" y="363">Reads text in the photos.</text>
   <path d="M662 378v22H399" class="route"/>
   <text class="answer" x="44" y="406">Next capture indexes the text.</text>
+
+  <g aria-hidden="true">
+    <g class="motion lens icon" color="var(--blue)">
+      <circle r="10" fill="var(--bg)"/>
+      <path d="M7 7l9 9" stroke-width="4"/>
+    </g>
+    <g transform="translate(0 257)">
+      <g class="motion parcel outbound">
+        <path d="M-10-12H3l7 7v17h-20Z"/>
+        <path d="M3-12v7h7M-6 0H6M-6 5h9" fill="none"/>
+      </g>
+    </g>
+    <g transform="translate(0 354)">
+      <g class="motion parcel outbound photo">
+        <rect x="-14" y="-11" width="28" height="22" rx="3"/>
+        <circle cx="6" cy="-5" r="2" fill="var(--amber)"/>
+        <path d="M-14 6l9-10 8 9 4-4 7 7" fill="none"/>
+      </g>
+    </g>
+    <g class="motion response icon" color="var(--green)">
+      <rect x="-14" y="-11" width="28" height="22" rx="4" fill="var(--green-soft)"/>
+      <path d="M-9-5H9M-9 0H9M-9 5H3"/>
+    </g>
+  </g>
 </svg>

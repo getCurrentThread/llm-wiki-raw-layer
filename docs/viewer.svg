@@ -34,6 +34,56 @@
     .node { stroke: var(--bg); stroke-width: 2; }
     .divider { stroke: var(--border); }
     .failed { fill: #d74b52; }
+
+    .cursor, .signal, .estimate { opacity: 0; }
+    .signal { fill: none; stroke: var(--blue); stroke-width: 4; stroke-linecap: round; stroke-dasharray: 100; }
+    @media (prefers-reduced-motion: no-preference) {
+      .cursor { animation: tour 12s infinite both; }
+      .field { animation: select 12s infinite both; }
+      .earlier { animation: select 12s .8s infinite both; }
+      .later { animation: select 12s 1.6s infinite both; }
+      .signal { animation: connect 12s infinite both; }
+      .node circle { transform-box: fill-box; transform-origin: center; animation: pulse 12s infinite both; }
+      .node .minutes { animation-delay: -1.5s; }
+      .bar { transform-origin: 580px 309px; animation: tally 12s infinite both; }
+      .estimate { animation: estimate 12s infinite both; }
+    }
+    @keyframes tour {
+      0% { opacity: 0; transform: translate(190px, 188px); }
+      5%, 11% { opacity: 1; transform: translate(248px, 161px); }
+      19% { transform: translate(257px, 251px); }
+      26%, 30% { transform: translate(257px, 325px); }
+      34% { transform: translate(291px, 244px); }
+      39%, 43% { transform: translate(416px, 241px); }
+      45% { transform: translate(416px, 241px) scale(.75); }
+      47%, 58% { transform: translate(416px, 241px); }
+      65% { transform: translate(548px, 260px); }
+      70% { transform: translate(580px, 306px); }
+      84%, 91% { opacity: 1; transform: translate(795px, 306px); }
+      96%, 100% { opacity: 0; transform: translate(806px, 327px); }
+    }
+    @keyframes select {
+      0%, 4%, 23%, 100% { fill: var(--bg); stroke: var(--border); stroke-width: 1; }
+      8%, 18% { fill: var(--blue-soft); stroke: var(--blue); stroke-width: 2; }
+    }
+    @keyframes connect {
+      0%, 44% { opacity: 0; stroke-dashoffset: 100; }
+      46% { opacity: 1; }
+      56%, 62% { opacity: 1; stroke-dashoffset: 0; }
+      68%, 100% { opacity: 0; stroke-dashoffset: 0; }
+    }
+    @keyframes pulse {
+      0%, 54%, 64%, 100% { transform: scale(1); }
+      58% { transform: scale(1.28); }
+    }
+    @keyframes tally {
+      0%, 65%, 84%, 100% { transform: scaleX(1); }
+      70% { transform: scaleX(0); }
+    }
+    @keyframes estimate {
+      0%, 82%, 99%, 100% { opacity: 0; }
+      86%, 94% { opacity: 1; }
+    }
   </style>
 
   <rect class="canvas" x="1" y="1" width="838" height="398" rx="19"/>
@@ -44,18 +94,18 @@
   <path class="icon" color="var(--blue)" d="M44 92h23v16H54l-6 5v-5h-4Zm5 6h13m-13 5h7"/>
   <text class="label" x="80" y="110">Messages</text>
   <path class="divider" d="M24 127h254"/>
-  <rect class="canvas" x="38" y="142" width="226" height="40" rx="8"/>
+  <rect class="canvas field" x="38" y="142" width="226" height="40" rx="8"/>
   <g class="icon" color="var(--route)">
     <circle cx="58" cy="160" r="7"/>
     <path d="M63 165l6 6"/>
   </g>
   <text x="80" y="168">meeting</text>
   <text class="small" x="43" y="208">2 results</text>
-  <rect class="canvas" x="38" y="220" width="226" height="64" rx="9"/>
+  <rect class="canvas earlier" x="38" y="220" width="226" height="64" rx="9"/>
   <text class="key" x="50" y="243">Mattermost</text>
   <text class="small" x="250" y="243" text-anchor="end">09:00</text>
   <text x="50" y="270">Meeting at 14:00</text>
-  <rect class="canvas" x="38" y="294" width="226" height="64" rx="9"/>
+  <rect class="canvas later" x="38" y="294" width="226" height="64" rx="9"/>
   <text class="key" x="50" y="317">Mattermost</text>
   <text class="small" x="250" y="317" text-anchor="end">09:25</text>
   <text x="50" y="344">Meeting now at 16:00</text>
@@ -67,11 +117,14 @@
   <text class="small" x="420" y="158" text-anchor="middle">4 pages · 3 links</text>
   <g class="edge">
     <path d="M342 197L410 248L495 191M410 248L374 327"/>
+    <path class="signal" pathLength="100" d="M410 248L342 197"/>
+    <path class="signal" pathLength="100" d="M410 248L495 191"/>
+    <path class="signal" pathLength="100" d="M410 248L374 327"/>
   </g>
   <g class="node">
     <circle cx="342" cy="197" r="12" fill="#5597e8"/>
     <circle cx="495" cy="191" r="12" fill="#ae77dd"/>
-    <circle cx="410" cy="248" r="18" fill="#ea9346"/>
+    <circle class="minutes" cx="410" cy="248" r="18" fill="#ea9346"/>
     <circle cx="374" cy="327" r="12" fill="#28af9a"/>
   </g>
   <text class="stat" x="342" y="234" text-anchor="middle">Team</text>
@@ -99,10 +152,16 @@
   <circle class="failed" cx="587" cy="280" r="5"/>
   <text class="stat" x="602" y="286">Failed</text>
   <text class="count" x="794" y="287">1</text>
-  <rect x="580" y="305" width="86" height="8" rx="2" fill="var(--green)"/>
-  <rect x="668" y="305" width="42" height="8" rx="2" fill="var(--blue)"/>
-  <rect x="712" y="305" width="42" height="8" rx="2" fill="var(--route)"/>
-  <rect class="failed" x="756" y="305" width="42" height="8" rx="2"/>
+  <rect x="580" y="305" width="218" height="8" rx="2" fill="var(--border)"/>
+  <g class="bar">
+    <rect x="580" y="305" width="86" height="8" rx="2" fill="var(--green)"/>
+    <rect x="668" y="305" width="42" height="8" rx="2" fill="var(--blue)"/>
+    <rect x="712" y="305" width="42" height="8" rx="2" fill="var(--route)"/>
+    <rect class="failed" x="756" y="305" width="42" height="8" rx="2"/>
+  </g>
+  <rect class="estimate" x="572" y="324" width="234" height="33" rx="7" fill="var(--amber-soft)" aria-hidden="true"/>
   <text class="small" x="579" y="346">Next run estimate</text>
   <text class="bold" x="798" y="347" text-anchor="end">$0.63</text>
+  <path class="cursor" d="M0 0v18l5-5 4 8 4-2-4-8h7Z" fill="var(--ink)" stroke="var(--bg)"
+        stroke-width="2" stroke-linejoin="round" aria-hidden="true"/>
 </svg>
