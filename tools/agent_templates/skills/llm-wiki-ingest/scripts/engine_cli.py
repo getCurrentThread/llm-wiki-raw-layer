@@ -25,7 +25,7 @@ from ctypes import wintypes
 from dataclasses import dataclass
 
 from engine_api import PRICES, RULES_NOTE
-from engine_types import Result, child_env
+from engine_types import Result, child_env, token_counts
 from vault_tools import SCOPES, TOOLS, run, specs
 
 CLAUDE = pathlib.Path.home() / ".local" / "bin" / "claude.exe"
@@ -190,10 +190,16 @@ def claude_code(job, fake=None):
     with tempfile.TemporaryDirectory() as work:
         rules = pathlib.Path(work) / "rules.md"
         rules.write_text(job.rules, encoding="utf-8", newline="\n")
-        cmd = argv(job.text, job.model, job.scope, rules)
-        with started(cmd, env, job.vault, job.timeout, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        if job.draft:
+            cmd = [str(CLAUDE), "-p", "--model", job.model, "--effort", "medium", "--safe-mode", "--restricted",
+                   "--tools", "", "--permission-mode", "dontAsk", "--no-session-persistence",
+                   "--system-prompt-file", str(rules), "--output-format", "json"]
+        else:
+            cmd = argv(job.text, job.model, job.scope, rules)
+        with started(cmd, env, work if job.draft else job.vault, job.timeout,
+                     stdin=subprocess.PIPE if job.draft else subprocess.DEVNULL, stdout=subprocess.PIPE,
                      stderr=subprocess.PIPE) as p:
-            out, err = p.communicate()
+            out, err = p.communicate(job.text.encode() if job.draft else None)
     if p.late.is_set():
         return result("claude-code", "timeout", f"no answer in {job.timeout:.0f} s", model=job.model)
     try:
@@ -204,7 +210,10 @@ def claude_code(job, fake=None):
         text = err.decode("utf-8", "replace")[-2000:]
         return result("claude-code", why(text), text or "no answer", model=job.model, rc=p.returncode)
     used = j.get("modelUsage") or {}
+    u = j.get("usage") or {}
     more = {"model": max(used, key=lambda m: used[m].get("outputTokens", 0), default=job.model), "rc": p.returncode,
+            "tokens": token_counts(u.get("input_tokens"), u.get("cache_read_input_tokens", 0),
+                                   u.get("cache_creation_input_tokens", 0), u.get("output_tokens")),
             "cost_usd": j.get("total_cost_usd"), "turns": j.get("num_turns"),
             "denials": len(j.get("permission_denials") or [])}
     text = " ".join(map(str, [j.get("result") or "", *(j.get("errors") or [])]))
@@ -348,7 +357,20 @@ def codex_turn(c, job, more):
                 text = item.get("text") or text
         elif method == "thread/tokenUsage/updated":
             more["turns"] += 1
-            more["cost_usd"] = codex_cost(more["model"], params["tokenUsage"]["last"], more.get("cost_usd") or 0.0)
+            usage = params.get("tokenUsage") or {}
+            last = codex_counts(usage.get("last"))
+            counts = codex_counts(usage.get("total"))
+            if counts is None:
+                prev = more.get("tokens")
+                if more["turns"] == 1:
+                    counts = last
+                elif prev and last:
+                    counts = {k: v + prev[k] for k, v in last.items()}
+            more["tokens"] = counts
+            price = PRICES.get(more["model"])
+            before = more.get("cost_usd", 0.0)
+            more["cost_usd"] = (before + price.usd(last["new"], last["cached"], last["written"], last["output"])
+                                if price and last and before is not None else None)
         elif method == "model/rerouted":
             more["model"] = params["toModel"]
         elif method == "turn/completed":
@@ -369,12 +391,14 @@ def codex_end(e):
     return CODEX_ENDS.get(info if isinstance(info, str) else None) or why(e.get("message") or "", status)
 
 
-def codex_cost(model, used, before):
-    """`before` plus what the tokens of one more request would have cost on the API; None without a price."""
-    if model not in PRICES:
+def codex_counts(used):
+    if not isinstance(used, dict):
         return None
     cached, written = used.get("cachedInputTokens", 0), used.get("cacheWriteInputTokens", 0)
-    return before + PRICES[model].usd(used["inputTokens"] - cached - written, cached, written, used["outputTokens"])
+    total = used.get("inputTokens")
+    if not all(type(n) is int for n in (total, cached, written)):
+        return None
+    return token_counts(total - cached - written, cached, written, used.get("outputTokens"))
 
 
 # ---------- Antigravity ----------

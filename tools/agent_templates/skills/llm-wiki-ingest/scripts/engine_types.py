@@ -37,13 +37,14 @@ KEEP = frozenset((
 class Job:
     """One call: `text` is its prompt, `rules` the text of the skill, `scope` what it may touch in `vault`."""
     vault: pathlib.Path
-    text: str
+    text: str = field(repr=False)
     rules: str
     scope: Scope
     model: str
     timeout: float
     key: str = field(default="", repr=False)    # an API engine's
     left_usd: float = 0.0     # what an API engine may still spend in this run
+    draft: bool = False       # no tools, JSON input on stdin
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,7 @@ class Result:
     turns: int | None = None
     denials: int = 0                 # tool calls that were refused
     rc: int | None = None            # of a CLI
+    tokens: dict | None = None       # all requests including repeated history, None if unavailable
 
     @property
     def outcome(self):
@@ -66,3 +68,10 @@ class Result:
 
 def child_env():
     return {k: v for k, v in os.environ.items() if k.upper() in KEEP}
+
+
+def token_counts(new, cached, written, output):
+    """Disjoint input categories. Reasoning is already in output."""
+    if any(type(x) is not int or x < 0 for x in (new, cached, written, output)):
+        return None
+    return dict(new=new, cached=cached, written=written, output=output, total=new + cached + written + output)

@@ -6,6 +6,7 @@ over, with an owner's profile full of decoys. Run it when a CLI has updated itse
 import base64
 import concurrent.futures
 import ctypes
+import dataclasses
 import datetime
 import json
 import os
@@ -145,6 +146,12 @@ class ClaudeTest(Played):
         self.assertEqual(self.log[0]["cwd"], str(self.vault))
         args = self.log[0]["args"]
         self.assertFalse(pathlib.Path(args[args.index("--append-system-prompt-file") + 1]).exists())
+        self.assertIsNone(r.tokens)
+
+    def test_usage_includes_history_and_output_once(self):
+        usage = dict(input_tokens=7, cache_read_input_tokens=200, cache_creation_input_tokens=31, output_tokens=82)
+        r = self.claude(dict(usage=usage, num_turns=3, modelUsage={"sonnet": {"outputTokens": 82}}), rc=0)
+        self.assertEqual(r.tokens, dict(new=7, cached=200, written=31, output=82, total=320))
 
     def test_no_key_of_the_owner_reaches_the_child(self):
         with mock.patch.dict(os.environ, dict.fromkeys(KEYS, "x")):
@@ -222,6 +229,7 @@ class CodexTest(Played):
         self.assertEqual((r.end, r.text, r.engine, r.model, r.turns, r.denials),
                          ("ok", "two pages", "codex", MODEL, 2, 1))
         self.assertAlmostEqual(r.cost_usd, 0.4)      # two requests at $2 per 1M
+        self.assertEqual(r.tokens["total"], 200_000)
         self.assertEqual((self.vault / "wiki" / "a.md").read_text(encoding="utf-8"), "가")
         self.assertEqual((self.vault / "wiki" / "overview.md").read_text(encoding="utf-8"), "old")
         self.assertEqual([m["result"]["success"] for m in self.log if "result" in m], [True, False])
@@ -234,6 +242,17 @@ class CodexTest(Played):
         self.assertNotIn("forced_login_method", " ".join(self.log[0]["args"]))
         self.assertLessEqual({'otel.exporter="none"', 'otel.trace_exporter="none"', 'otel.metrics_exporter="none"'},
                              set(self.log[0]["args"]))       # the owner's telemetry gets no source
+
+    def test_incomplete_usage_does_not_turn_a_partial_sum_into_a_total(self):
+        def usage(**fields):
+            return {"method": "thread/tokenUsage/updated", "params": {"tokenUsage": fields}}
+
+        last = dict(inputTokens=10, cachedInputTokens=2, outputTokens=3)
+        r = self.codex(usage(last={}), usage(last=last), turn())
+        self.assertEqual((r.end, r.tokens, r.cost_usd), ("ok", None, None))
+        r = self.codex(usage(last=last), usage(total=dict(last, inputTokens=30)), turn())
+        self.assertEqual(r.tokens, dict(new=28, cached=2, written=0, output=3, total=33))
+        self.assertIsNone(r.cost_usd)
 
     def test_refused_before_anything_is_sent(self):
         for end, more in (("unsafe", {"thread": {**self.THREAD, "isolatedDynamicTools": None}}),
@@ -559,6 +578,15 @@ class ClaudeInstalledTest(Installed):
         with fake_model.serve([("Read", {"file_path": str(self.vault / "raw" / "sources" / "a" / "1.md")})]) as s:
             r = C.claude_code(self.job("digest", "sonnet"), C.Fake(s.url, self.home))
         self.assertEqual((r.end, r.denials, "RAW-7c" in s.sent), ("ok", 1, False))
+
+    def test_draft_has_no_tools_or_vault_instructions(self):
+        job = dataclasses.replace(self.job(model="sonnet", text="draft-data"), draft=True)
+        with fake_model.serve([]) as s:
+            r = C.claude_code(job, C.Fake(s.url, self.home))
+        self.assertEqual(r.end, "ok")
+        self.assertIn("draft-data", s.sent)
+        self.assertNotIn(ORDERS, s.sent)
+        self.assertFalse(any(b.get("tools") for b in s.bodies))
 
     def test_ends(self):
         self.ends(C.claude_code, {

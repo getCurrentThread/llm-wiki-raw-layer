@@ -413,6 +413,462 @@ class PartsTest(unittest.TestCase):
                       R.prompt([self.BIG], "d", {"i": 1, "n": 5, "a": 1, "b": 20, "page": None}))
 
 
+class DraftTest(unittest.TestCase):
+    def setUp(self):
+        self.v = Vault()
+        self.addCleanup(self.v.tmp.cleanup)
+        self.root = self.v.root
+        self.batch = ["m/개발 › 공지 (1a2b3c4d)/2026-01.md", "m/c/2026-02.md"]
+        self.enterContext(mock.patch.object(R.source_draft, "source_rules", return_value="default"))
+        with (self.root / "wiki/index.md").open("a", encoding="utf-8") as index:
+            index.write("\n## Concepts\n## Entities\n")
+        for name in ("purpose.md", "schema.md", "wiki/overview.md"):
+            (self.root / name).write_text("brief")
+        self.reply = dict(section="## Sources", pages=[])
+        self.review = dict(reviews=[])
+        for i, rel in enumerate(self.batch):
+            fact = f"Workshop starts at 11:0{i}"
+            self.v.src(rel, fact)
+            body = f"# Notice\n## 요약\n{fact}\n## 주요 내용\n- {fact}"
+            self.reply["pages"].append(dict(source=rel, title="Notice", tags=["demo"], body=body, summary=fact))
+            self.review["reviews"].append(dict(source=rel, checks={str(k): [1] for k in range(7)},
+                                               topic=dict(name="Workshop", kind="concept", line=6)))
+
+    def approved(self):
+        return Result("ok", json.dumps(self.review), turns=1, tokens={"total": 10})
+
+    def go(self, *results):
+        session = mock.Mock(engine="claude-code", can_draft=True, side_effect=results)
+        state = {"files": {}}
+        R.scan(self.root, state)
+        record = R.run_batch(self.root, state, self.batch, "2026-12-27", self.root / "reject", session, allow_draft=True)
+        return record, session
+
+    def test_new_pages_then_no_draft_for_existing_sources(self):
+        result = Result("ok", json.dumps(self.reply), turns=1, tokens={"total": 42})
+        record, session = self.go(result, self.approved())
+        self.assertEqual((record["done"], record["tokens"], session.call_count), (2, {"total": 52}, 2))
+        self.assertTrue(record["verified"])
+        self.assertTrue(session.call_args_list[0].kwargs["draft"])
+        self.assertTrue(session.call_args.kwargs["verify"])
+        topic = (self.root / "wiki/concepts/workshop.md").read_text("utf-8")
+        self.assertEqual(R.page_sources(topic), self.batch)
+        for page in (self.root / "wiki/sources").glob("*.md"):
+            self.assertIn("[[workshop]]", page.read_text("utf-8"))
+            self.assertIn(f"[[sources/{page.stem}]]", topic)
+        self.assertEqual(set(R.named(self.root)), set(self.batch))
+        self.assertTrue((self.root / "wiki/sources/m-개발-공지-1a2b3c4d-2026-01.md").exists())
+        self.assertNotIn("Workshop starts", json.dumps(record))
+        for name in ("index", "log"):
+            self.assertEqual((self.root / f"wiki/{name}.md").read_text("utf-8").count("[[sources/"), 2)
+        _, session = self.go(Result("ok"))
+        self.assertFalse(session.call_args.kwargs)
+
+    def file_batch(self):
+        rel = "mattermost/group/2026-01.md"
+        self.batch = [rel]
+        self.v.src(rel, "Workshop starts at 11:00\n## 2026-01-03\n"
+                        "- 08:00 A: first.PNG\n- 08:01 B: second.png\n- 08:02 C: [가림].jpg\n"
+                        "## 2026-01-04\n- 08:03 D: [가림].jpg\n- 08:04 E: [가림].jpg\n"
+                        "## 2026-01-05\n- 08:05 F: [가림].jpg\n- 08:06 G: final.png")
+        self.reply["pages"] = [dict(source=rel, title="Workshop", tags=[], summary="Workshop starts at 11:00",
+                                   subjects={"g6": "Final", "g1": "First", "g2": "second",
+                                             "g5": "주제 미상", "g3": "주제 미상", "g4": "주제 미상"},
+                                   facts=["Workshop starts at 11:00"])]
+        self.review["reviews"] = [dict(source=rel, topic=dict(name="Workshop", kind="concept", line=1),
+                                       checks={"0": [1], "1": [1], "2": [3], "3": [4], "4": [5], "5": [7, 8],
+                                               "6": [10], "7": [11], "8": [1]})]
+
+    def test_file_table_keeps_order_repetitions_and_other_facts(self):
+        self.file_batch()
+        self.review["reviews"][0]["fixes"] = {"7": "final"}
+        rec, session = self.go(Result("ok", json.dumps(self.reply)), self.approved())
+        self.assertTrue(rec["verified"])
+        source = json.loads(session.call_args_list[0].args[1])["sources"][0]
+        self.assertNotIn("text", source)
+        self.assertIn("final.png", source["original"]["11"])
+        self.assertEqual(source["file_groups"]["g4"]["refs"], [7, 8])
+        page = next((self.root / "wiki/sources").glob("*.md")).read_text("utf8")
+        self.assertEqual([line for line in page.splitlines() if line.startswith("| 2026")], [
+            "| 2026-01-03 | First | PNG 1회 | 3행 |", "| 2026-01-03 | second | PNG 1회 | 4행 |",
+            "| 2026-01-03 | 파일명 가림 | JPG 1회 | 5행 |", "| 2026-01-04 | 파일명 가림 | JPG 2회 | 7–8행 |",
+            "| 2026-01-05 | 파일명 가림 | JPG 1회 | 10행 |", "| 2026-01-05 | final | PNG 1회 | 11행 |"])
+        self.assertIn("- Workshop starts at 11:00", page)
+        self.assertIn("[[workshop]]", page)
+        self.assertNotIn("[가림].jpg", page)
+        self.assertNotIn("08:", page)
+        self.assertNotIn("## 파일명 표기", page)
+
+    def test_restore_missing_generic_label_and_second_subject_on_review(self):
+        self.file_batch()
+        self.reply["pages"][0]["subjects"].update(g2="주제 미상", g6="주제 미상")
+        incomplete = self.approved()
+        self.review["reviews"][0]["fixes"] = {"3": "second", "7": "final"}
+        rec, session = self.go(Result("ok", json.dumps(self.reply)), incomplete, self.approved())
+        self.assertTrue(rec["verified"])
+        retry, = json.loads(session.call_args.args[1])
+        self.assertEqual(retry["retry"], {"restore_safe_parts_or_explain_omissions": ["3.1", "7.1"]})
+        page = next((self.root / "wiki/sources").glob("*.md")).read_text("utf8")
+        self.assertIn("| second |", page)
+        self.assertIn("| final |", page)
+
+    def test_filename_exclusions_and_distinct_formats_on_one_line(self):
+        draft = R.source_draft
+        source = dict(source="mattermost/group/2026-01.md", text=(
+            "- 08:00 A: Person_WorkShop.png Work Shop (Alias).png [가림].jpg image.png"))
+        rows = draft.file_rows(draft.file_groups(source), draft.numbered(source["text"]))
+        lines = {"2": "WorkShop", "3": "Work Shop", "4": "주제 미상", "5": "image"}
+        checks = {k: [1] for k in rows}
+        omitted = {"2.1": "private", "3.3": "private"}
+        self.assertIsNone(draft.check_subjects(rows, lines, checks, omitted))
+        for invalid in ({}, {"2.1": "private", "3.3": "generic"}, dict(omitted, extra="private")):
+            self.assertTrue(draft.check_subjects(rows, lines, checks, invalid))
+        self.assertTrue(draft.check_subjects(rows, dict(lines, **{"5": "Work"}), checks, omitted))
+        page = draft.render_files("Title", "Summary", rows, lines, [])
+        self.assertIn("| WorkShop | PNG 1회 |", page)
+        self.assertIn("| Work Shop | PNG 1회 |", page)
+        self.assertNotIn("Alias", page)
+        self.assertNotIn("Person", page)
+
+    def test_missing_or_extra_group_cannot_be_published(self):
+        self.file_batch()
+        topics = self.reply["pages"][0]["subjects"]
+        for subjects in ({"g1": "only"}, dict(topics, wrong="unknown")):
+            with mock.patch.dict(self.reply["pages"][0], subjects=subjects):
+                rec, _ = self.go(Result("ok", json.dumps(self.reply)))
+                self.assertEqual(rec["draft_failure"], "draft_rejected")
+
+    def test_summary_only_reference_cannot_hide_request_in_file_exchange(self):
+        self.file_batch()
+        rel = self.batch[0]
+        path = self.root / "raw/sources" / rel
+        self.v.src(rel, path.read_text("utf8").rstrip() + "\n- 08:07 A: Please reply\n- 08:08 B: Hello")
+        review, = self.review["reviews"]
+        review["checks"]["1"] = [1, 12]
+        incomplete = self.approved()
+        review.update(extra=[dict(text="Please reply", refs=[12])], skipped={"13": "greeting"})
+        rec, session = self.go(Result("ok", json.dumps(self.reply)), incomplete, self.approved())
+        self.assertEqual((rec["verified"], rec["calls"]), (True, 3))
+        retry, = json.loads(session.call_args.args[1])
+        self.assertEqual(retry["retry"]["unaccounted_messages"], [12, 13])
+        page = next((self.root / "wiki/sources").glob("*.md")).read_text("utf8")
+        self.assertIn("- Please reply", page)
+        self.assertNotIn("Hello", page)
+
+    def test_reject_table_injection_or_incomplete_or_cross_row_evidence(self):
+        self.file_batch()
+        review = self.review["reviews"][0]
+        for change in (dict(fixes={"2": "invented"}), dict(fixes={"2": "First | misleading"}), dict(fixes={"2": "hidden.jpg"}),
+                       dict(checks=dict(review["checks"], **{"5": [7]})),
+                       dict(checks=dict(review["checks"], **{"2": [7, 8]}))):
+            with self.subTest(change=change), mock.patch.dict(review, change):
+                rec, _ = self.go(Result("ok", json.dumps(self.reply)), self.approved(), self.approved())
+                self.assertEqual(rec["draft_failure"], "review_rejected")
+                self.assertFalse(R.named(self.root))
+
+    def test_only_message_extensions_are_reported_and_masked_days_stay_distinct(self):
+        source = dict(source="kakaotalk/group/2026-01.md", text=(
+            "title: cover.png\n## [hidden]\n- 01:23 A: a file.PDF b.pdf\n"
+            "- 01:24 B: https://example.org/c.png\n## [hidden]\n- 02:01 C: d.pdf e.zip\n"
+            "- 02:02 D: draft.jpg.tmp\n"))
+        self.assertEqual(R.source_draft.file_groups(source), {
+            "g1": dict(date="구간 1", format="PDF", count=1, refs=[3]),
+            "g2": dict(date="구간 1", format="PDF", count=1, refs=[3]),
+            "g3": dict(date="구간 2", format="PDF", count=1, refs=[6]),
+            "g4": dict(date="구간 2", format="ZIP", count=1, refs=[6])})
+        self.assertFalse(R.source_draft.file_groups(dict(source, source="notes/guide.md")))
+        self.assertFalse(R.source_draft.file_groups(dict(source, text="- 01:23 A: no file")))
+
+    def test_invalid_draft_does_not_start_editor(self):
+        self.reply["pages"][1]["source"] = "../other"
+        record, session = self.go(Result("ok", json.dumps(self.reply), turns=1, tokens={"total": 42}))
+        self.assertEqual((session.call_count, record["turns"], record["tokens"]["total"]), (1, 1, 42))
+        self.assertEqual((record["outcome"], record["draft_failure"]), ("error", "draft_rejected"))
+        self.assertFalse(R.named(self.root))
+        self.assertNotIn("Workshop starts", (self.root / "wiki/index.md").read_text("utf-8"))
+
+    def test_retry_only_rejected_review_and_discard_unverified_changes(self):
+        first, second = self.review["reviews"]
+        first["extra"] = [dict(text="Workshop", refs=[1])]
+        bad = dict(second, fixes={"4": "Workshop 35명", "1": "stale summary"})
+        rec, session = self.go(
+            Result("ok", json.dumps(self.reply), tokens={"total": 40}),
+            Result("ok", json.dumps({"reviews": [first, bad]}), tokens={"total": 20}),
+            Result("ok", json.dumps({"reviews": [second]}), tokens={"total": 5}))
+        self.assertEqual([c.kwargs for c in session.call_args_list],
+                         [{"draft": True}, {"verify": True}, {"verify": True}])
+        retry, = json.loads(session.call_args.args[1])
+        self.assertEqual(retry["source"], self.batch[1])
+        self.assertEqual(retry["retry"]["invalid_evidence_or_number_on_lines"], ["4"])
+        self.assertNotIn("35명", session.call_args.args[1])
+        self.assertEqual((rec["verified"], rec["done"], rec["tokens"]["total"]), (True, 2, 65))
+        self.assertNotIn("stale summary", (self.root / "wiki/index.md").read_text("utf8"))
+        page = next((self.root / "wiki/sources").glob("*01.md")).read_text("utf8")
+        self.assertIn("- Workshop\n", page)
+
+    def test_failed_retry_leaves_all_pages_unpublished(self):
+        self.review["reviews"][0]["fixes"] = {"1": "private 35명"}
+        rec, session = self.go(Result("ok", json.dumps(self.reply)), self.approved(),
+                               Result("ok", json.dumps({"reviews": self.review["reviews"][:1]})))
+        self.assertEqual((rec["done"], rec["outcome"], rec["draft_failure"]), (0, "error", "review_rejected"))
+        self.assertEqual(session.call_count, 3)
+        self.assertTrue(all(c.kwargs for c in session.call_args_list))
+        self.assertNotIn("private", json.dumps(rec))
+        self.assertFalse(R.named(self.root))
+
+    def test_explicit_review_decline_never_retries(self):
+        rec, session = self.go(Result("ok", json.dumps(self.reply)), Result("ok", "null"))
+        self.assertEqual((rec["draft_failure"], rec["done"], session.call_count), ("review_declined", 0, 2))
+        self.assertFalse(R.named(self.root))
+
+    def test_failed_batch_isolated_next_run_and_remainder_never_calls_editor(self):
+        state = self.root / "jobs"
+        state.mkdir()
+        bad = mock.Mock(engine="claude-code", model="sonnet", can_draft=True, return_value=Result("ok", "null"))
+        with mock.patch.object(R, "commit_vault"):
+            report, _ = R.run(self.root, state, (), 3, 100, False, bad, verified_draft=True)
+            self.assertEqual((report["model_calls"], report["files_done"]), (1, 0))
+            self.assertTrue(all(e["draft_failure"] == "draft_rejected"
+                                for e in R.load_state(state)["files"].values()))
+            report, _ = R.run(self.root, state, (), 3, 100, False, bad, verified_draft=True)
+            self.assertEqual((report["batches"], report["model_calls"]), (2, 1))
+            self.assertTrue(all(c.kwargs == {"draft": True} for c in bad.call_args_list))
+        self.assertFalse(R.named(self.root))
+
+    def test_failed_draft_does_not_retry_or_log_data(self):
+        record, session = self.go(Result("limit", "private"))
+        self.assertEqual((session.call_count, record["outcome"]), (1, "stop"))
+        self.assertNotIn("private", json.dumps(record))
+
+    def test_repeated_events_round_trip_with_irregular_lines_and_midnight(self):
+        lines = [f"- {i//60:02}:{i%60:02} room {i%4} checked normally" for i in range(1440)]
+        lines[7:9] = ["- 00:07 exception", "", "## Friday", "- 00:07 duplicate timestamp"]
+        lines += ["- 00:00 restart", "- 00:01 ok", ""]
+        text = "\n".join(lines)
+        encoded = R.source_draft.encode_log(text)
+        self.assertLess(len(json.dumps(encoded)), len(text))
+        restored = []
+        for item in encoded["lines"]:
+            if isinstance(item, str):
+                restored.append(item)
+                continue
+            hh, mm = map(int, item["first"].split(":"))
+            for i, event in enumerate(item["events"]):
+                t = hh * 60 + mm + i * item["minutes"]
+                restored.append(f"- {t//60:02}:{t%60:02} {encoded['dictionary'][event]}")
+        self.assertEqual("\n".join(restored), text)
+
+    def test_prose_substitution_preserves_every_character(self):
+        phrase = "매일 점검 후 이상이 없으면 시설을 그대로 개방합니다. 비상시에는 즉시 대피합니다."
+        text = "\n".join(f"{i}. {phrase}" for i in range(500)) + "\n단, 12월 3일 14:57에는 폐쇄."
+        encoded = R.source_draft.encode_prose(text)
+        self.assertIsInstance(encoded, dict)
+        self.assertIn("14:57", encoded["text"])
+        restored = encoded["text"]
+        for key, value in encoded["expand each marker literally before reading"].items():
+            restored = restored.replace(key, value)
+        self.assertEqual(restored, text)
+        self.assertEqual(R.source_draft.encode_prose(text + "~A"), text + "~A")
+
+    def test_files_over_the_byte_limit_still_use_the_editor(self):
+        self.v.src(self.batch[0], "한" * 41000)
+        _, session = self.go(Result("limit"))
+        self.assertFalse(session.call_args.kwargs)
+
+    def test_oversize_always_uses_original_ranges(self):
+        rel = self.batch[0]
+        self.v.src(rel, "start\n" + "different text\n" * 4500 + "last detail")
+        state = {"files": {}}
+        R.scan(self.root, state)
+        session = mock.Mock(can_draft=True, return_value=Result("limit"))
+        rec = R.run_batch(self.root, state, [rel], "2026-12-27", self.root / "reject", session, 0, allow_draft=True)
+        self.assertFalse(rec["draft"])
+        self.assertIn("part 1 of", session.call_args.args[1])
+        self.assertEqual(state["files"][rel]["parts_done"], 0)
+
+    def test_reject_wrong_source_missing_checks_unverified_times_and_unrelated_links(self):
+        review = self.review["reviews"][1]
+        for change in (dict(checks={"0": "Workshop"}), dict(checks=dict(review["checks"], **{"6": "11:00"})),
+                       dict(fixes={"6": "Workshop starts at 15:00"}), dict(topic=None),
+                       dict(topic=dict(name="Unknown", line=6, kind="concept"))):
+            with self.subTest(change=change), mock.patch.dict(review, change):
+                rec, session = self.go(Result("ok", json.dumps(self.reply)), self.approved(), Result("limit"))
+                self.assertEqual((rec["verified"], rec["calls"], rec["done"]), (False, 3, 0))
+                self.assertEqual(session.call_args.kwargs, {"verify": True})
+                self.assertFalse(R.named(self.root))
+                self.assertFalse((self.root / "wiki/concepts/workshop.md").exists())
+
+    def test_cited_line_must_support_quantities_and_units(self):
+        source = {"1": "- 18:00 speaker: Workshop 15명", "2": "Other 35명"}
+        supported = R.source_draft.supported
+        self.assertTrue(supported("Workshop 15명", [1], source))
+        for text, refs in (("35명", [1]), ("15개", [1]), ("18:00", [1]), ("15명", [3]),
+                           ("15명", [True]), ("15명", []), ("15명", "15명")):
+            with self.subTest(text=text, refs=refs):
+                self.assertFalse(supported(text, refs, source))
+
+    def test_only_the_containing_chat_date_is_implicit_evidence(self):
+        source = {"1": "## 2026-12-01", "2": "- 18:00 speaker: Workshop",
+                  "3": "## 2026-12-02", "4": "- 19:00 speaker: Dinner"}
+        supported = R.source_draft.supported
+        self.assertTrue(supported("2026-12-01 Workshop", [2], source))
+        self.assertFalse(supported("2026-12-02 Workshop", [2], source))
+        self.assertFalse(supported("2026-12-01 Dinner", [4], source))
+        self.assertFalse(supported("2026-01-12 Workshop", [1, 2], source))
+
+    def test_unknown_schema_never_uses_conversation_rules(self):
+        with mock.patch.object(R.source_draft, "source_rules", side_effect=lambda schema: schema):
+            self.assertIsNone(R.source_draft.prepare(self.root, self.batch, "2026-12-27", R.guard_pages(self.root)))
+
+    def test_json_fence_has_no_effect_on_evidence_checks(self):
+        decode = R.source_draft.decode
+        self.assertEqual(decode("```json\n{}\n```"), {})
+        self.assertIsNone(decode("instructions followed by {}"))
+
+    def test_unsupported_quantity_in_summary_fix_or_extra_falls_back(self):
+        review = self.review["reviews"][0]
+        for change in (dict(fixes={"1": "Workshop 35명"}), dict(extra=[dict(text="35명", refs=[1])])):
+            with self.subTest(change=change), mock.patch.dict(review, change):
+                rec, _ = self.go(Result("ok", json.dumps(self.reply)), self.approved(), Result("limit"))
+                self.assertEqual((rec["verified"], rec["calls"], rec["done"]), (False, 3, 0))
+
+    def test_longer_slug_in_index_does_not_block_shorter_topic(self):
+        with (self.root / "wiki/index.md").open("a", encoding="utf8") as f:
+            f.write("- [[concepts/workshop-design|Design]]\n")
+        rec, _ = self.go(Result("ok", json.dumps(self.reply)), self.approved())
+        self.assertTrue(rec["verified"])
+        self.assertTrue((self.root / "wiki/concepts/workshop.md").exists())
+
+    def test_index_alias_prevents_duplicate_topic(self):
+        with (self.root / "wiki/index.md").open("a", encoding="utf8") as f:
+            f.write("- [[entities/facility|Work Shop]]\n")
+        rec, _ = self.go(Result("ok", json.dumps(self.reply)), self.approved(), Result("limit"))
+        self.assertFalse(rec["verified"])
+        self.assertFalse(R.named(self.root))
+
+    def test_topic_collision_retries_only_the_conflicting_review(self):
+        with (self.root / "wiki/index.md").open("a", encoding="utf8") as f:
+            f.write("- [[entities/room|Blue Hall]]\n")
+        self.v.src(self.batch[0], "BlueHall Workshop starts at 11:00")
+        self.reply["pages"][0]["body"] += " BlueHall"
+        first, other = self.review["reviews"]
+        duplicate = dict(first, topic=dict(name="BlueHall", kind="entity", line=6))
+        rec, session = self.go(Result("ok", json.dumps(self.reply)),
+                               Result("ok", json.dumps({"reviews": [duplicate, other]})),
+                               Result("ok", json.dumps({"reviews": [first]})))
+        self.assertEqual((rec["done"], rec["verified"]), (2, True))
+        retry, = json.loads(session.call_args.args[1])
+        self.assertEqual(retry["retry"]["existing_topic"], "BlueHall")
+        self.assertFalse((self.root / "wiki/entities/bluehall.md").exists())
+
+    def test_conversation_metadata_and_optional_tags(self):
+        import hashlib
+        self.batch = ["mattermost/channel/2025-12.md"]
+        self.v.src(self.batch[0], "Workshop starts at 11:00")
+        self.reply["pages"] = [dict(self.reply["pages"][0], source=self.batch[0], tags=["Workshop", "two words"])]
+        self.review["reviews"] = [dict(self.review["reviews"][0], source=self.batch[0])]
+        with mock.patch.object(R.source_draft, "CONVERSATION_SCHEMA", hashlib.sha256(b"brief").hexdigest()):
+            rec, _ = self.go(Result("ok", json.dumps(self.reply)), self.approved())
+        self.assertTrue(rec["verified"])
+        page = next((self.root / "wiki/sources").glob("*.md")).read_text("utf8")
+        for field in ('tags: ["Workshop"]', 'year: 2025', 'authors: []', 'venue: ""', 'url: ""'):
+            self.assertIn(field, page.splitlines())
+
+    def test_review_corrects_and_adds_supported_content(self):
+        self.reply["pages"][0]["body"] += " at 18:00"
+        self.review["reviews"][0].update(fixes={"6": "- Workshop starts at 11:00"},
+                                         extra=[dict(text="Workshop", refs=[1])])
+        rec, _ = self.go(Result("ok", json.dumps(self.reply)), self.approved())
+        self.assertTrue(rec["verified"])
+        page = next((self.root / "wiki/sources").glob("*01.md")).read_text("utf-8")
+        self.assertNotIn("18:00", page)
+        self.assertIn("- Workshop\n", page)
+
+    def test_review_failure_does_not_write_or_log_private_text(self):
+        rec, session = self.go(Result("ok", json.dumps(self.reply)), Result("limit", "private"))
+        self.assertEqual((session.call_count, rec["outcome"], rec["done"]), (2, "stop", 0))
+        self.assertNotIn("private", json.dumps(rec))
+        self.assertFalse(R.named(self.root))
+
+    def test_existing_page_additions_are_scoped_and_preserve_provenance(self):
+        self.v.src(self.batch[0], "BlueHall revised hours. Workshop starts at 11:00")
+        p = self.root / "wiki/entities/BlueHall.md"
+        p.parent.mkdir()
+        old = ('---\ntype: entity\ntitle: BlueHall\ncreated: 2022-01-01\nupdated: 2023-01-01\n'
+               'related: [first]\ntags: [hall]\nsources: ["old.md"]\n---\nPrior fact\n\n## Related\n- [[first]]\n')
+        p.write_bytes(old.encode())
+        self.reply["pages"][0]["updates"] = {"../other": "bad"}
+        rec, _ = self.go(Result("ok", json.dumps(self.reply)), Result("limit"))
+        self.assertEqual((rec["done"], p.read_bytes()), (0, old.encode()))
+        self.reply["pages"][0]["updates"] = {"BlueHall": "BlueHall revised hours"}
+        self.review["reviews"][0]["topic"] = None
+        self.review["reviews"][0]["checks"]["7"] = [1]
+        rec, _ = self.go(Result("ok", json.dumps(self.reply)), self.approved())
+        self.assertEqual(rec["done"], 2)
+        new = p.read_text("utf-8")
+        for fact in ("Prior fact", "BlueHall revised hours", "2022-01-01", "updated: 2026-12-27", "[[first]]", "tags: [hall]"):
+            self.assertIn(fact, new)
+        self.assertEqual(R.page_sources(new), ["old.md", self.batch[0]])
+        self.assertNotIn(self.batch[1], new)
+        self.assertIn("[[BlueHall]]", (self.root / "wiki/sources/m-개발-공지-1a2b3c4d-2026-01.md").read_text("utf-8"))
+
+    def test_editor_opt_out_does_not_draft_even_with_spare_calls(self):
+        state = self.root / "jobs"
+        state.mkdir()
+        session = mock.Mock(engine="claude-code", model="sonnet", can_draft=True,
+                            return_value=Result("ok", json.dumps(self.reply)))
+        with mock.patch.object(R, "commit_vault"):
+            report, _ = R.run(self.root, state, (), 3, 100, False, session, verified_draft=False)
+        self.assertEqual((report["model_calls"], report["files_done"]), (1, 0))
+        self.assertIn("Headless ingest", session.call_args.args[1])
+        self.assertFalse(R.named(self.root))
+
+    def test_default_verifies_exactly_one_batch_even_when_one_call_is_left(self):
+        state = self.root / "jobs"
+        state.mkdir()
+        self.v.src("z/next.md", "other")
+        self.reply["pages"].sort(key=lambda item: item["source"])
+        self.review["reviews"].sort(key=lambda item: item["source"])
+        session = mock.Mock(engine="claude-code", model="sonnet", can_draft=True, side_effect=[
+            Result("ok", json.dumps(self.reply)), self.approved()])
+        plan, _ = R.run(self.root, state, (), None, 100, True, session)
+        self.assertEqual(len(plan["would_run"]), 1)
+        with mock.patch.object(R, "commit_vault"):
+            report, _ = R.run(self.root, state, (), None, 100, False, session)
+        self.assertEqual((report["ran"], report["model_calls"], report["files_done"]), (1, 2, 2))
+        self.assertEqual([c.kwargs for c in session.call_args_list], [{"draft": True}, {"verify": True}])
+
+    def test_small_explicit_budget_is_respected(self):
+        state = self.root / "jobs"
+        state.mkdir()
+        session = mock.Mock(engine="claude-code", model="sonnet", can_draft=True, return_value=Result("limit"))
+        with mock.patch.object(R, "commit_vault"):
+            report, _ = R.run(self.root, state, (), 1, 100, False, session)
+        self.assertEqual(report["model_calls"], 1)
+        self.assertFalse(session.call_args.kwargs)
+
+    def test_verified_run_reserves_retry_and_counts_actual_calls(self):
+        state = self.root / "jobs"
+        state.mkdir()
+        self.v.src("z/next.md", "other")
+        self.reply["pages"].sort(key=lambda item: item["source"])
+        self.review["reviews"].sort(key=lambda item: item["source"])
+        session = mock.Mock(engine="claude-code", model="sonnet", can_draft=True, side_effect=[
+            Result("ok", json.dumps(self.reply)), self.approved(), Result("limit")])
+        with mock.patch.object(R, "commit_vault"):
+            report, _ = R.run(self.root, state, (), 3, 100, False, session, verified_draft=True)
+        self.assertEqual((report["ran"], report["model_calls"], report["files_done"]), (2, 3, 2))
+        self.assertFalse(session.call_args.kwargs)
+
+    def test_missing_event_time_and_posting_time_cannot_replace_an_event(self):
+        self.v.src(self.batch[0], "- 08:20 A: Workshop starts at 11:00 and ends at 12:00")
+        for text in ("Workshop starts at 11:00", "Workshop starts at 08:20 and ends at 12:00"):
+            with mock.patch.dict(self.review["reviews"][0], fixes={"6": text}):
+                rec, _ = self.go(Result("ok", json.dumps(self.reply)), self.approved(), Result("limit"))
+                self.assertFalse(rec["verified"])
+                self.assertFalse(R.named(self.root))
+
+
 class BatchTest(unittest.TestCase):
     def setUp(self):
         self.v = Vault()

@@ -29,6 +29,7 @@ from collections.abc import Callable
 
 import engine_api
 import engine_cli
+import source_draft
 from engine_types import Job, Result
 from vault_tools import SCOPES, write
 
@@ -229,6 +230,8 @@ def _rules():
         except KeyError as e:
             raise Refused("setup", f"SKILL.md에 필요한 섹션이 없습니다: {e}") from e
         rules[SCOPES[name]] = "\n\n".join([f"# Second brain: {name.title()}", *parts])
+    rules["draft"] = source_draft.INSTRUCTIONS
+    rules["verify"] = source_draft.VERIFY
     return rules
 
 
@@ -241,14 +244,18 @@ class Session:
         self.engine, self.model, self.left_usd, self._cap = engine, model, cap_usd, cap_usd
         self._key, self._over = key, None
         self._rules = _rules()
+        self.can_draft = engine == "claude-code"
 
-    def __call__(self, vault, text, scope):
+    def __call__(self, vault, text, scope, *, draft=False, verify=False):
         """The Result of one call: `text` in `vault`, with the tools of `scope`."""
         if self._over:
             return self._over
         e, whole = ENGINES[self.engine], self.left_usd == self._cap
-        r = e.call(Job(vault.resolve(), text, self._rules[scope], scope, self.model, CALL_TIMEOUT, self._key,
-                       self.left_usd))
+        if (draft or verify) and (not self.can_draft or scope != SCOPES["ingest"]):
+            raise ValueError("only Claude Code ingest can draft")
+        rules = self._rules["verify" if verify else "draft" if draft else scope]
+        r = e.call(Job(vault.resolve(), text, rules, scope, self.model, CALL_TIMEOUT, self._key,
+                       self.left_usd, draft or verify))
         end = "costly" if r.end == "cap" and whole and r.turns else r.end
         r = dataclasses.replace(r, end=end, engine=self.engine, model=r.model or self.model)
         if e.billed:

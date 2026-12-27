@@ -5,12 +5,14 @@ the new pages in hubs (only in a vault that has `*-허브.md` pages) and the str
 touched. State, rules and scheduling: SKILL.md.
 
 python -s -B ingest_runner.py [--vault DIR] [--state DIR] [--app NAME ...] [--limit N] [--skip-oversize]
-                              [--engine NAME] [--model NAME] [--dry-run]
+                              [--engine NAME] [--model NAME] [--no-verified-draft] [--dry-run]
   --vault      the vault (default VAULT, second-brain)
   --state      its state folder (default STATE, jobs\ingest); state.json, run.log and the lock live there. hub_sync
                gets jobs\hub-sync for the default state folder and <state>\hub-sync for any other
   --app        only sources under raw/sources/<NAME>/ (repeatable)
-  --limit      at most N calls this run (default 1); a batch is one call, a part of an oversize file is one call
+  --limit      at most N calls this run (default one batch or part, up to three calls)
+  --no-verified-draft  use the editor directly. By default eligible Claude Code batches use a draft,
+                       evidence review and at most one targeted retry. Explicit budgets below three use the editor.
   --skip-oversize  run no oversize part: their progress (parts_done) and status stay as they are
   --engine     for this run only: an engine that engines.py lets the vault use, in place of the one chosen there
   --model      for this run only: a model of the engine
@@ -19,7 +21,7 @@ python -s -B ingest_runner.py [--vault DIR] [--state DIR] [--app NAME ...] [--li
 
 Oversize files (over OVERSIZE characters): split() cuts the file into 1-based inclusive line ranges, at `## ` day
 headings, and inside a day longer than the cap at line boundaries. A call gets "part i of n of <source>, lines A-B"
-and reads that range itself: no copy of the text is written.
+and reads that range itself.
 
 Each call, whatever the engine: tools that read, search, write and edit files only (no shell: sources are other people's
 messages), reads inside the vault only, writes under wiki/ only and not to DENIED, SKILL.md as the rules, no transcript
@@ -58,6 +60,7 @@ import traceback
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "llm-wiki-lint" / "scripts"))
 from lint_structural import lint, page_sources  # noqa: E402
 import engines  # noqa: E402  (this folder is on sys.path: it holds this script)
+import source_draft  # noqa: E402
 from vault_tools import DENIED, SCOPES, matches, write  # noqa: E402
 
 DATA = pathlib.Path.home() / "llm-wiki-data"
@@ -192,13 +195,14 @@ def scan(vault, state, apps=(), max_chars=OVERSIZE):
     return cands, held_
 
 
-def plan(cands):
+def plan(cands, *, separate=()):
     """Batches: consecutive files of one app (path order keeps a container's months, and a project's sessions,
-    together) up to BATCH_CHARS and BATCH_FILES; the apps take turns."""
+    together) up to BATCH_CHARS and BATCH_FILES; the apps take turns. Retry rejected drafts separately so one source cannot block its neighbors."""
     per_app = collections.defaultdict(list)
     for rel, n in cands:
         b = per_app[rel.split("/")[0]]
-        if not b or sum(c for _, c in b[-1]) + n > BATCH_CHARS or len(b[-1]) >= BATCH_FILES:
+        if (not b or rel in separate or b[-1][0][0] in separate
+                or sum(c for _, c in b[-1]) + n > BATCH_CHARS or len(b[-1]) >= BATCH_FILES):
             b.append([])
         b[-1].append((rel, n))
     rounds = itertools.zip_longest(*per_app.values())
@@ -379,8 +383,8 @@ def named(vault, before=None):
     return out
 
 
-def run_batch(vault, state, batch, today, reject_dir, session, part=None):
-    """One call of `session` (engines.Session) for `batch`; updates state. Returns the run.log record. `part` is the
+def run_batch(vault, state, batch, today, reject_dir, session, part=None, *, allow_draft=False):
+    """Process one batch. Drafts need a verification call and room for one targeted retry. Returns the run.log record. `part` is the
     0-based index of the part when the call is one part of the oversize file batch[0]. A call that damaged a page,
     index.md or log.md gets the old file back (the new text goes to a folder of its own under reject_dir). The sources
     a damaged page names are not done; none of the batch is when index.md or log.md lost a line, or a damaged page names
@@ -394,8 +398,19 @@ def run_batch(vault, state, batch, today, reject_dir, session, part=None):
     # Even a page written or restored a moment ago is no work of this call.
     before = {p.stat().st_mtime_ns for p in (vault / "wiki" / "sources").glob("*.md")}
     start = time.time()
-    r = session(vault, prompt(batch, today, info), SCOPES["ingest"])
+    text = prompt(batch, today, info)
+    packet = None
+    if allow_draft and part is None and getattr(session, "can_draft", False) is True:
+        packet = source_draft.prepare(vault.resolve(), batch, today, kept)
+    if packet:
+        r, calls, verified = source_draft.process(session, vault.resolve(), packet)
+    else:
+        r, calls, verified = session(vault, text, SCOPES["ingest"]), 1, False
     result = r.outcome
+    if packet and not verified and r.text in source_draft.REJECTIONS:
+        by_stage = {"draft_failure": r.text}
+    else:
+        by_stage = {}
     reject_dir /= time.strftime("%Y%m%d-%H%M%S")
     logs = restore_logs(vault, guarded, reject_dir)
     pages_back = restore_pages(vault, kept, reject_dir, () if part else batch)   # a later part adds, it does not rewrite
@@ -415,15 +430,18 @@ def run_batch(vault, state, batch, today, reject_dir, session, part=None):
                          status="done" if info["i"] == info["n"] else "oversize")
             else:
                 e.update(status="done", at=now)
+            e.pop("draft_failure", None)
             done.append(rel)
         elif result != "stop":
             k = "part_attempts" if info else "attempts"
+            e.update(by_stage)
             e[k] = e.get(k, 0) + 1
             e.update(status="failed" if e[k] >= MAX_ATTEMPTS else "oversize" if info else "pending", at=now)
             failed.append(rel)
     extra = {"part": f"{info['i']}/{info['n']}", "file_done": int(state["files"][batch[0]]["status"] == "done")} \
         if info else {}
-    return {**extra, "time": now, "kind": "part" if info else "batch", "outcome": result, "files": len(batch),
+    return {**extra, **by_stage, "time": now, "kind": "part" if info else "batch", "outcome": result, "files": len(batch),
+            "calls": calls, "draft": bool(packet), "verified": verified,
             "done": len(done), "not_done": [rel for rel in batch if rel not in done], "restored": logs,
             "restored_pages": len(pages_back), **spent(r), "seconds": round(time.time() - start)}
 
@@ -432,7 +450,7 @@ def spent(r):
     """What a call's record holds of its Result; digest_runner.py uses it too. `reason`: the end, when it is not ok."""
     return {"engine": r.engine, "model": r.model, "reason": "" if r.end == "ok" else r.end, "rc": r.rc,
             "timeout": r.end == "timeout", "cost_usd": r.cost_usd, "turns": r.turns, "denials": r.denials,
-            "result": r.text[:1500]}
+            "tokens": r.tokens, "result": r.text[:1500]}
 
 
 # ---------- after the batches ----------
@@ -528,12 +546,16 @@ def jobs(state, batches, oversize):
                 break
 
 
-def run(vault, state_dir, apps, limit, max_chars, dry, session, skip_oversize=False):
+def run(vault, state_dir, apps, limit, max_chars, dry, session, skip_oversize=False, verified_draft=True):
+    one_job = limit is None
+    if one_job:
+        limit = 3 if verified_draft else 1
     if not dry:
         recover(vault, state_dir)    # before the counts, and before the commit, which would keep a killed call's damage
     state = load_state(state_dir)
     cands, held_ = scan(vault, state, apps, max_chars)
-    batches = plan(cands)
+    separate = {rel for rel, _ in cands if verified_draft and state["files"][rel].get("draft_failure")}
+    batches = plan(cands, separate=separate)
     oversize = [] if skip_oversize else [o["path"] for o in held_["oversize"]]   # in parts, path order
     parts = [e for r, e in state["files"].items() if "ranges" in e and (not apps or r.split("/")[0] in apps)]
     by = {"engine": session.engine, "model": session.model}
@@ -546,14 +568,24 @@ def run(vault, state_dir, apps, limit, max_chars, dry, session, skip_oversize=Fa
                             "files_done": sum(e["status"] == "done" for e in parts)}}
     if dry:   # counts only for the oversize files: their paths are not listed
         left = sum(state["files"][r]["parts_total"] - state["files"][r]["parts_done"] for r in oversize)
+        if one_job:
+            limit = 1
         return dict(summary, dry_run=True, would_run=batches[:limit],
                     would_run_parts=min(max(limit - len(batches), 0), left)), 0
     commit_vault(vault, state_dir, "before an ingest run")   # raises: no call without a way back
     save_state(state_dir, state)  # new, changed and oversize files recorded before any call
     start, today, rc, records = time.time() - 1, datetime.date.today().isoformat(), 0, []
-    for batch, part in itertools.islice(jobs(state, batches, oversize), limit):
+    calls = 0
+    for batch, part in jobs(state, batches, oversize):
+        if calls >= limit or (one_job and records):
+            break
+        if limit >= 3 and limit - calls < 3 and batch[0] in separate:
+            # Do not turn a pending verification retry into an editor call at the end of a run.
+            break
         write(state_dir / CALL, json.dumps({"batch": batch, "part": part, **by}).encode("utf-8"))
-        rec = run_batch(vault, state, batch, today, state_dir / "rejected", session, part)
+        rec = run_batch(vault, state, batch, today, state_dir / "rejected", session, part,
+                        allow_draft=verified_draft and limit - calls >= 3)
+        calls += rec["calls"]
         save_state(state_dir, state)
         log(state_dir, rec)
         records.append(rec)
@@ -564,7 +596,7 @@ def run(vault, state_dir, apps, limit, max_chars, dry, session, skip_oversize=Fa
             rc = 75
             break
     report = {"time": datetime.datetime.now().isoformat(timespec="seconds"), "kind": "run", **summary,
-              "ran": len(records),
+              "ran": len(records), "model_calls": calls,
               "files_done": sum(r["done"] for r in records if r["kind"] == "batch") + sum(
                   r.get("file_done", 0) for r in records),
               "parts_done": sum(r["done"] for r in records if r["kind"] == "part"),
@@ -592,7 +624,9 @@ def main(argv=None):
     ap.add_argument("--vault", type=pathlib.Path, default=VAULT)
     ap.add_argument("--state", type=pathlib.Path, default=STATE)
     ap.add_argument("--app", action="append", default=[])
-    ap.add_argument("--limit", type=int, default=1)
+    ap.add_argument("--limit", type=int, help="cap model calls (default one batch or part)")
+    ap.add_argument("--verified-draft", action=argparse.BooleanOptionalAction, default=True,
+                    help="try a draft and a separate evidence check when at least three calls remain")
     ap.add_argument("--skip-oversize", action="store_true")
     ap.add_argument("--engine")
     ap.add_argument("--model")
@@ -611,8 +645,9 @@ def main(argv=None):
                 opened = engines.choose if a.dry_run else engines.open_session
                 session = opened(a.vault, a.engine, a.model)
                 by = {"engine": session.engine, "model": session.model}
-                rep, rc = run(a.vault, a.state, set(a.app), max(a.limit, 0), OVERSIZE, a.dry_run, session,
-                              a.skip_oversize)
+                rep, rc = run(a.vault, a.state, set(a.app), None if a.limit is None else max(a.limit, 0),
+                              OVERSIZE, a.dry_run, session,
+                              a.skip_oversize, a.verified_draft)
     except engines.Refused as no:
         rep, rc = refused(a.state, no, a.dry_run)
     except Exception:  # pythonw has no console: keep the traceback in run.log

@@ -77,6 +77,7 @@ class Cases:
             [("edit_file", {"path": "wiki/index.md", "old": "## Sources", "new": "## Sources\n- [[달]]"}),
              ("append_file", {"path": "wiki/log.md", "text": "- 달"})]], final="Done: 달.")
         self.assertEqual((r.end, r.outcome, r.text, r.turns, r.denials), ("ok", "ok", "Done: 달.", 5, 0))
+        self.assertEqual((r.tokens["total"], r.tokens["output"]), (75, 25))
         self.assertEqual((self.vault / "wiki/sources/달.md").read_bytes().decode(), "달\n")
         self.assertEqual((self.vault / "wiki/index.md").read_bytes().decode(), "# Index\n\n## Sources\n- [[달]]\n")
         self.assertEqual((self.vault / "wiki/log.md").read_bytes().decode(), "# Log\n- 달\n")

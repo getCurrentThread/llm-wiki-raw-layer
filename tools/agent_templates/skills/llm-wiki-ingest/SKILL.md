@@ -39,24 +39,42 @@ note contradictions with existing pages, and record it in the index and the log.
 ## The runner (`scripts/ingest_runner.py`)
 
 ```
-python -s -B {{SKILLS_POSIX}}/llm-wiki-ingest/scripts/ingest_runner.py [--vault DIR] [--state DIR] [--app NAME ...] [--limit N] [--skip-oversize] [--engine NAME] [--model NAME] [--dry-run]
+python -s -B {{SKILLS_POSIX}}/llm-wiki-ingest/scripts/ingest_runner.py [--vault DIR] [--state DIR] [--app NAME ...] [--limit N] [--skip-oversize] [--engine NAME] [--model NAME] [--no-verified-draft] [--dry-run]
 ```
 
 - `--vault`/`--state`: default second-brain and `jobs\ingest`. For dev-brain pass both:
   `--vault {{DATA_POSIX}}/dev-brain --state {{DATA_POSIX}}/jobs/ingest-dev`.
 - `--skip-oversize`: run no oversize part; their progress and status stay as they are.
+- By default the runner uses two or three tool-free Claude Code calls for eligible new sources under the default
+  schema or monthly Mattermost and KakaoTalk files under the reviewed legacy conversation schema.
+  Other schemas use the editor. The second call checks draft lines against the uncompressed sources.
+  The runner checks numeric literals and common units against cited source lines and checks
+  clock times and reciprocal links before writing. These checks cannot prove every assertion.
+  For Mattermost and KakaoTalk the runner supplies numbered lines and `file_groups` when it recognizes
+  filename extensions. Draft `subjects` for every group and keep other claims in `facts` instead of
+  generating a Markdown body. Only consecutive matching stems and formats on the same day share a row.
+  Keep safe group numbers and generic labels. The reviewer must restore missing words or account for
+  each excluded part by ID in `omitted_parts`. The runner checks references, then renders the one-line
+  summary, table and other facts. The table shows the date, filename topic, format with occurrence count
+  and original line numbers. A mention does not establish file contents, unique files or successful delivery.
+  Only rejected reviews get one fresh check. An explicit refusal, invalid draft or failed final check
+  leaves the batch unpublished. No editor call follows a draft. The next verified run retries the
+  affected sources individually under the normal attempt limit. See `draft_failure` in the batch record.
+  Use `--no-verified-draft` for direct editing. Explicit budgets below three and oversize parts also use the editor.
+  With fewer than three calls left in a larger run, pending verification retries wait for the next run.
+  The dry run lists an upper bound on batches.
 - It finds the files under `raw/sources/` (`.md`, `.txt`) that are new or changed since they were done (SHA-256),
   and sends them to the vault's engine one call at a time: consecutive files of one app, up to 8 files and 24,000
-  characters per call; the apps take turns. `--limit` caps the calls of a run (default 1; a part of an oversize file
-  is one call).
-- A file over 60,000 characters is `oversize`: it is ingested in parts, after all the normal files (section
-  "Oversize parts").
+  characters per batch. The apps take turns. `--limit` caps model calls. Without it the runner handles
+  one batch or part, with up to three calls for a verified draft or one for the editor.
+- Files over 60,000 characters run after the normal files, one part per call. Resumed files continue at
+  the saved part (see "Oversize parts").
 - After its calls it runs `hub_sync.py --force` on that vault (only when it has `*-허브.md` pages: not dev-brain) and
   the structural lint on the pages it touched, and reports both. After a dev-brain run that did not end in an error,
   once its lock is released and while `jobs\project-vaults\registry.json` exists, it runs `project_vaults.py apply`
   and `mirror`.
 - A source is `done` when a page under `wiki/sources/` written by its call names it in `sources`. Otherwise it
-  stays `pending`, and after 3 calls it is `failed`. What is not the source's fault (a limit, a sign-in
+  stays `pending`, and after 3 failed attempts it is `failed`. What is not the source's fault (a limit, a sign-in
   that ends during the run, the service, the cost cap) stops the run and leaves the files as they were (exit 75);
   signed out before the first call is exit 2, reason `signin`. To retry a failed file, delete its entry from
   `state.json`.
@@ -65,8 +83,11 @@ python -s -B {{SKILLS_POSIX}}/llm-wiki-ingest/scripts/ingest_runner.py [--vault 
   and calls nothing. It takes no lock, so it also works while a run goes. Its output and `run.log` hold source
   paths, which name people and rooms: report counts, not paths.
 - State, per vault: `{{DATA}}\jobs\ingest\` (second-brain), `jobs\ingest-dev\` (dev-brain) —
-  `state.json` (per source: sha256, status, attempts, at), `run.log` (a JSON line per call and per run: outcome,
-  `reason` when it is not ok, engine, model, files done, cost, `restored_pages`, hub placements, lint counts),
+  `state.json` (per source: sha256, status, attempts, at), `run.log` (a JSON line per batch or part and per run: outcome,
+  `reason` when it is not ok, engine, model, files done, cost, `restored_pages`, hub placements, lint counts).
+  A batch, part or digest's `tokens.total` counts new input, cache reads, cache writes and output across all turns.
+  Missing usage is unknown. A batch records `calls`, `draft` (attempted) and `verified` (accepted).
+  The run's `model_calls` includes reviews and fallbacks.
   `rejected\<time>\` (what a call wrote over a page that was put back), `call.json` (there while a call is under way)
   and `ingest.lock` (held while a run goes; hub-sync waits for the second-brain one).
 - Way back: a run commits `wiki/`, `schema.md` and `purpose.md` before its calls (also when it has none), after each
@@ -156,6 +177,18 @@ source: then follow "Oversize parts" below as well). In that run:
 - Ingest the sources in the order given, each one completely (summary, pages, index line, log entry) before the
   next.
 - Never change a file in `raw/sources/`. One changed byte makes the whole file new again.
+- For in-scope Mattermost and KakaoTalk conversations, check each summary against its own messages.
+  Preserve exceptions, conditions, later corrections and event times verbatim. Omit posting timestamps.
+  Keep requests and plans distinct from confirmed outcomes. Do not infer causes or assign unnamed actors.
+  Check each number, date and unit against the message supporting the claim.
+  For long conversations first make a private checklist by day and topic. In the source summary itself
+  cover each substantive issue, technical detail, decision, deadline, exception and unresolved action,
+  even when another page also covers it. Compare against the checklist through the final message and
+  restore omissions before finishing. Use dates for chronology without the message posting times.
+- When such a conversation supports a reusable entity or concept, look it up in the index and add the
+  supported facts to its page. Create a page only for a substantive new topic. Link the two pages in both
+  Markdown bodies, include both slugs in the respective related lists and add the raw path to both sources
+  lists. Check both directions before finishing. Never invent a topic just to add a link.
 - The summary page of each source must carry `sources: ["<the path given, without raw/sources/>"]`: the runner
   marks a source done only when it finds that page. Write it even when the source is thin (a line saying what it
   holds), unless the source is out of scope by `purpose.md`; then write the summary with a one-line note and no
@@ -167,7 +200,7 @@ source: then follow "Oversize parts" below as well). In that run:
 
 ## Oversize progress
 
-A source over 60,000 characters (the long claudecode sessions) is ingested in parts: the runner cuts it into line
+A source over 60,000 characters is ingested in parts: the runner cuts it into line
 ranges of at most 60,000 characters, at `## ` day headings (a day longer than that, at line boundaries), and runs one
 range per call, in order, after all the normal files. Nothing is copied: the call reads its lines of the source.
 

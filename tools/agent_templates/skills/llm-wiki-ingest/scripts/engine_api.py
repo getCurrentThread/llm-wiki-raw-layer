@@ -24,7 +24,7 @@ import urllib.request
 from dataclasses import dataclass
 
 import vault_tools
-from engine_types import Result
+from engine_types import Result, token_counts
 
 RULES_NOTE = """You work on a wiki vault by the rules below. They name the tools of another program; use yours instead:
 - Read: read_file (`offset` is the first line, `limit` the number of lines).
@@ -275,9 +275,12 @@ def size(x):
 
 def talk(service, job, base):
     price, spent, turns, denials, model = PRICES.get(job.model), 0.0, 0, 0, job.model
+    usage = (0, 0, 0, 0)
+    lost = False
 
     def result(end, text):
-        return Result(end, text, service.engine, model, spent, turns, denials)
+        return Result(end, text, service.engine, model, spent, turns, denials,
+                      tokens=token_counts(*usage) if turns and not lost else None)
 
     if not price:
         return result("setup", f"the price of {model} is not known here, so its cost cannot be capped")
@@ -304,12 +307,14 @@ def talk(service, job, base):
                 "network" if e.end == "timeout" and seconds > QUIET else e.end
             tries += 1
             if e.lost:
+                lost = True
                 spent += price.usd(0, 0, tokens, most) * service.dearest
             if e.wait is None or tries == TRIES or e.wait > min(MAX_WAIT, deadline - time.monotonic()):
                 return result(end, str(e))
             time.sleep(e.wait)
             continue
         spent += price.usd(*turn.used) * turn.times
+        usage = tuple(a + b for a, b in zip(usage, turn.used))
         turns, tries, model = turns + 1, 0, turn.model
         if turn.end == "cut":
             return result("cap" if most < MAX_OUTPUT else "error", f"the answer was cut at {most} tokens")

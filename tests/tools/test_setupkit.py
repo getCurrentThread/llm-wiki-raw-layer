@@ -330,6 +330,15 @@ class Vaults(Folder):
             for section in sections:
                 self.assertIn(f"\n## {section}\n", schema)
 
+    def test_draft_uses_only_relevant_rules_unless_the_schema_changed(self):
+        schema = (self.make("second-brain") / "schema.md").read_text("utf-8")
+        rules = ingest_runner.source_draft.source_rules
+        self.assertNotIn("## File names", rules(schema))
+        for section in ("- A source page:", "## Pages", "## Contradiction Handling", "Never write a phone number"):
+            self.assertIn(section, rules(schema))
+        custom = schema + "\nCustom rule"
+        self.assertEqual(rules(custom), custom)
+
     def test_the_first_ingest(self):
         """a run of the runner whose engine is a stand-in that writes what the schema asks for."""
         source = "mattermost/개발 › 공지 (1a2b3c4d)/2026-01.md"
