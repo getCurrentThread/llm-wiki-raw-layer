@@ -30,6 +30,8 @@ copy intact.
 
 ### Where your data goes
 
+![Search reads the local index and collect saves Markdown on this PC. Wiki ingest sends source text to the selected provider. The images command sends photos to Claude and the next capture indexes the text it returns.](docs/data-flow.svg)
+
 Keep archives, settings and credentials in the data folder outside the checkout. For an installation
 under your Windows profile, that folder is `%USERPROFILE%\llm-wiki-data`. Keep it private and use
 the connectors only with your own accounts and machine. KakaoTalk uses the local Windows client
@@ -112,6 +114,8 @@ numbered snippets. To read the full records, repeat the same query, filters, sor
 `--pick` and `--max-text 0`. Positions can change after a capture, so check the source and date.
 Read the full text and context when checking decisions, dates or later corrections.
 
+![A sample meeting announcement says 14:00. The third snippet cuts off the correction. Reading results 1 and 3 in full with --pick 1,3 --max-text 0 reveals the new start time of 16:00.](docs/search-example.svg)
+
 ```powershell
 python -s -B manage.py search all "meeting OR schedule" --limit 5 --format skim
 python -s -B manage.py search all "meeting OR schedule" --limit 5 --pick 1,3 --max-text 0
@@ -134,6 +138,8 @@ python -s -B manage.py collect mattermost --dry-run
 python -s -B manage.py search wiki "meeting OR schedule" --vault second-brain --format lines
 python -s -B manage.py view
 ```
+
+![Three illustrated views with sample data. Messages finds two meeting announcements, Graph links the minutes to related pages, and Progress shows how many sources were processed and the estimated cost of the next run.](docs/viewer.svg)
 
 The viewer reads and edits pages, shows links in a graph and searches captured records. Its setup
 screen walks through connector configuration, capture, tasks and vault creation. Its progress

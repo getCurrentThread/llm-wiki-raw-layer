@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="470" viewBox="0 0 840 470" xml:lang="en" role="img" aria-labelledby="diagram-title diagram-desc">
+  <title id="diagram-title">Did the meeting time change?</title>
+  <desc id="diagram-desc">In this example, search all returns three Mattermost results. The 09:00 post says 14:00. The 09:25 snippet cuts off the new time. Repeating the same search with --pick 1,3 --max-text 0 reveals the change to 16:00 in the third result.</desc>
+  <style>
+    :root {
+      --bg: #ffffff; --panel: #f6f8fa; --border: #d0d7de;
+      --ink: #1f2328; --muted: #505c68; --route: #647688;
+      --blue: #165ea9; --blue-soft: #edf5ff; --blue-border: #83afd5;
+      --green: #16664a; --green-soft: #e4f4eb;
+      --amber: #825000; --amber-soft: #fff3d6;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117; --panel: #151b23; --border: #3d4854;
+        --ink: #f0f6fc; --muted: #b2bec9; --route: #8fa3b8;
+        --blue: #93c6ff; --blue-soft: #162b40; --blue-border: #466f99;
+        --green: #91dbb5; --green-soft: #14382f;
+        --amber: #f2cc81; --amber-soft: #342a18;
+      }
+    }
+    text { font: 18px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; fill: var(--ink); }
+    .title { font-size: 29px; font-weight: 700; }
+    .label { font-size: 21px; font-weight: 700; }
+    .muted { fill: var(--muted); }
+    .canvas { fill: var(--bg); stroke: var(--border); }
+    .card { fill: var(--panel); stroke: var(--border); }
+    .icon { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .command { font: 17px ui-monospace, Consolas, "Liberation Mono", monospace; fill: var(--blue); }
+    .step { font-weight: 700; fill: var(--bg); text-anchor: middle; }
+    .number { font-weight: 700; text-anchor: middle; fill: var(--blue); }
+    .selected { fill: var(--blue-soft); }
+    .timeline { stroke: var(--border); stroke-width: 2; }
+    .confirmed { fill: var(--green); font-weight: 700; font-size: 23px; }
+    .time { fill: var(--muted); font-variant-numeric: tabular-nums; }
+  </style>
+
+  <rect class="canvas" x="1" y="1" width="838" height="468" rx="19"/>
+  <text class="title" x="28" y="47">Did the meeting time change?</text>
+  <text class="muted" x="28" y="79">Example search · Mattermost · 2026-11-03</text>
+  <path class="timeline" d="M44 122V417"/>
+
+  <circle cx="44" cy="121" r="16" fill="var(--blue)"/>
+  <text class="step" x="44" y="127">1</text>
+  <text class="label" x="78" y="128">Skim the results</text>
+  <text class="command" x="799" y="127" text-anchor="end">--format skim</text>
+  <rect class="card" x="78" y="144" width="734" height="126" rx="12"/>
+  <rect class="selected" x="86" y="151" width="718" height="36" rx="6"/>
+  <rect class="selected" x="86" y="227" width="718" height="36" rx="6"/>
+  <text class="number" x="108" y="175">1</text>
+  <text class="time" x="139" y="175">09:00</text>
+  <text x="221" y="175">[Meeting] [schedule]: 14:00.</text>
+  <text class="muted" x="108" y="213" text-anchor="middle">2</text>
+  <text class="time" x="139" y="213">09:10</text>
+  <text class="muted" x="221" y="213">[Meeting] agenda attached.</text>
+  <text class="number" x="108" y="251">3</text>
+  <text class="time" x="139" y="251">09:25</text>
+  <text x="221" y="251">[Meeting] update for today. Sa…</text>
+
+  <circle cx="44" cy="304" r="16" fill="var(--blue)"/>
+  <text class="step" x="44" y="310">2</text>
+  <text class="label" x="78" y="311">Read the full messages</text>
+  <text class="command" x="799" y="310" text-anchor="end">--pick 1,3 --max-text 0</text>
+  <text class="number" x="108" y="343">1</text>
+  <text x="139" y="343">Meeting schedule: 14:00.</text>
+  <text class="number" x="108" y="373">3</text>
+  <text x="139" y="373">Meeting update for today. Same room, new time. We start at 16:00.</text>
+
+  <circle cx="44" cy="420" r="16" fill="var(--green)"/>
+  <text class="step" x="44" y="426">3</text>
+  <rect x="78" y="395" width="734" height="50" rx="12" fill="var(--green-soft)"/>
+  <text class="label" x="100" y="428">Use the time from the later post</text>
+  <text class="time" x="582" y="427">14:00</text>
+  <path class="icon" color="var(--green)" d="M651 420h41m-8-8 8 8-8 8"/>
+  <text class="confirmed" x="712" y="428">16:00</text>
+</svg>

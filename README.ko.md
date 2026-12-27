@@ -30,6 +30,8 @@ Discord와 Notion은 데스크톱 앱의 캐시에 남아 있는 자료만 읽�
 
 ### 데이터가 저장되고 전송되는 곳
 
+![검색은 PC의 색인을 읽고 collect는 Markdown 원문을 PC에 저장합니다. 위키 정리는 원문을 선택한 모델 제공사로 보냅니다. images는 사진을 Claude로 보내고 다음 수집 때 돌려받은 글자를 색인에 추가합니다.](docs/data-flow.ko.svg)
+
 보관 자료, 설정, 인증 정보는 저장소 밖의 데이터 폴더에 둡니다. 프로젝트를 Windows
 사용자 폴더 아래에 설치하면 데이터 폴더는 `%USERPROFILE%\llm-wiki-data`입니다. 이
 폴더는 공유하지 말고, 커넥터는 본인 계정과 PC에서만 사용하세요. 카카오톡 커넥터는
@@ -118,6 +120,8 @@ python -s -B tools/bootstrap.py agents install
 번호가 달라질 수 있으니 출처와 날짜를 확인하세요. 결정, 일정, 이후 정정 사항을 확인할
 때는 본문과 주변 대화를 함께 읽으세요.
 
+![가상의 회의 공지에서 1번은 14:00에 시작한다고 알리고, 3번은 변경된 시각이 잘려 보입니다. --pick 1,3 --max-text 0으로 두 메시지의 원문을 읽으면 변경된 시작 시각이 16:00임을 확인할 수 있습니다.](docs/search-example.ko.svg)
+
 ```powershell
 python -s -B manage.py search all "회의 OR 일정" --limit 5 --format skim
 python -s -B manage.py search all "회의 OR 일정" --limit 5 --pick 1,3 --max-text 0
@@ -140,6 +144,8 @@ python -s -B manage.py collect mattermost --dry-run
 python -s -B manage.py search wiki "회의 OR 일정" --vault second-brain --format lines
 python -s -B manage.py view
 ```
+
+![가상 자료로 그린 뷰어 화면입니다. 메시지에서 회의 공지 두 건을 찾고, 그래프에서 회의록과 연결된 페이지를 살펴보고, 진행 화면에서 원문 처리 건수와 다음 실행의 예상 비용을 확인합니다.](docs/viewer.ko.svg)
 
 뷰어에서는 위키 페이지를 읽고 고치거나 페이지 간 연결을 그래프로 볼 수 있습니다.
 수집한 기록도 검색할 수 있습니다. 설정 화면에서 커넥터 설정, 첫 수집, 예약 작업, 위키

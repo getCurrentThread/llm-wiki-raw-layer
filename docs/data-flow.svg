@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="442" viewBox="0 0 840 442" xml:lang="en" role="img" aria-labelledby="diagram-title diagram-desc">
+  <title id="diagram-title">When does a model receive your data?</title>
+  <desc id="diagram-desc">Search reads the local index. Collect writes Markdown on this PC. A separate wiki ingest sends source text to the configured provider. Images sends selected photos to Claude. The next capture indexes the returned text.</desc>
+  <style>
+    :root {
+      --bg: #ffffff; --panel: #f6f8fa; --border: #d0d7de;
+      --ink: #1f2328; --muted: #505c68; --route: #647688;
+      --blue: #165ea9; --blue-soft: #edf5ff; --blue-border: #83afd5;
+      --green: #16664a; --green-soft: #e4f4eb;
+      --amber: #825000; --amber-soft: #fff3d6;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117; --panel: #151b23; --border: #3d4854;
+        --ink: #f0f6fc; --muted: #b2bec9; --route: #8fa3b8;
+        --blue: #93c6ff; --blue-soft: #162b40; --blue-border: #466f99;
+        --green: #91dbb5; --green-soft: #14382f;
+        --amber: #f2cc81; --amber-soft: #342a18;
+      }
+    }
+    text { font: 18px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; fill: var(--ink); }
+    .title { font-size: 29px; font-weight: 700; }
+    .label { font-size: 21px; font-weight: 700; }
+    .muted { fill: var(--muted); }
+    .canvas { fill: var(--bg); stroke: var(--border); }
+    .card { fill: var(--panel); stroke: var(--border); }
+    .icon { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .local { fill: var(--blue); }
+    .remote { fill: var(--amber); }
+    .command { font: bold 20px ui-monospace, Consolas, "Liberation Mono", monospace; fill: var(--blue); }
+    .action { font-size: 17px; fill: var(--amber); font-weight: 700; text-anchor: middle; }
+    .route { fill: none; stroke: var(--amber); stroke-width: 2; marker-end: url(#tip); }
+    .divider { stroke: var(--border); }
+    .answer { fill: var(--green); font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="tip" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+      <path fill="var(--amber)" d="M1 1L7 4L1 7Z"/>
+    </marker>
+  </defs>
+  <rect class="canvas" x="1" y="1" width="838" height="440" rx="19"/>
+  <text class="title" x="28" y="47">When does a model receive your data?</text>
+  <rect x="26" y="72" width="376" height="44" rx="11" fill="var(--blue-soft)"/>
+  <g class="icon" color="var(--blue)" transform="translate(46 82)">
+    <rect x="1" y="1" width="26" height="17" rx="3"/>
+    <path d="M14 18v5m-6 0h12"/>
+  </g>
+  <text class="label local" x="88" y="101">On this PC</text>
+  <rect x="504" y="72" width="310" height="44" rx="11" fill="var(--amber-soft)"/>
+  <path class="icon" color="var(--amber)" d="M532 102a7 7 0 0 1-1-14 10 10 0 0 1 19 2 6 6 0 0 1 0 12Z"/>
+  <text class="label remote" x="570" y="101">Model provider</text>
+
+  <path class="divider" d="M26 201h788M26 298h788"/>
+  <text class="command" x="44" y="150">search</text>
+  <text x="44" y="179">Read the local index.</text>
+  <g class="icon" color="var(--green)" transform="translate(522 147)">
+    <rect x="2" y="6" width="18" height="14" rx="3"/>
+    <path d="M6 6V3a5 5 0 0 1 10 0v3m-5 6v2"/>
+  </g>
+  <text class="answer" x="558" y="163">No model call</text>
+
+  <text class="command" x="44" y="236">collect</text>
+  <text x="44" y="266">Save Markdown in the wiki vault.</text>
+  <text class="action" x="450" y="237">Wiki ingest</text>
+  <path class="route" d="M397 252h103"/>
+  <text class="label" x="523" y="236">Selected provider</text>
+  <text x="523" y="266">Receives the source text.</text>
+
+  <text class="command" x="44" y="333">images</text>
+  <text x="44" y="363">Photos from selected chats</text>
+  <text class="action" x="450" y="334">Photos</text>
+  <path class="route" d="M397 349h103"/>
+  <text class="label" x="523" y="333">Claude</text>
+  <text x="523" y="363">Reads text in the photos.</text>
+  <path d="M662 378v22H399" class="route"/>
+  <text class="answer" x="44" y="406">Next capture indexes the text.</text>
+</svg>
