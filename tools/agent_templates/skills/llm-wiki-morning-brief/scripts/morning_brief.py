@@ -152,6 +152,8 @@ def claude(prompt, rules, folders, timeout):
                            text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"claude": "timeout"}
+    except OSError as e:
+        return {"claude": "not_started", "error": type(e).__name__}
     try:
         j = json.loads(p.stdout)
     except ValueError:

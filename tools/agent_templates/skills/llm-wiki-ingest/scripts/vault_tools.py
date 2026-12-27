@@ -44,20 +44,26 @@ class Refused(Exception):
     pass
 
 
-def write(p, data):
-    """Write the bytes `data` to p in one step: a kill leaves the old file or the new one, never a part of it. Windows
-    refuses that step while another program has p open (the viewer reads a page): when p is still open after a second,
-    it is written in place."""
-    tmp = p.with_name(p.name + ".tmp")
-    tmp.write_bytes(data)
+def in_time(step):
+    """Whether step(), which Windows refuses while another program has its file open, went through within a second."""
     for _ in range(10):
         try:
-            os.replace(tmp, p)
-            return
+            step()
+            return True
         except PermissionError:
             time.sleep(0.1)
-    tmp.unlink()
-    p.write_bytes(data)
+    return False
+
+
+def write(p, data, tmp=None):
+    """Write the bytes `data` to p in one step: a kill leaves the old file or the new one, never a part of it. Windows
+    refuses that step while another program has p open (the viewer reads a page): when p is still open after a second,
+    it is written in place. `tmp`: where the new file is made first, beside p by default."""
+    tmp = tmp or p.with_name(p.name + ".tmp")
+    tmp.write_bytes(data)
+    if not in_time(lambda: os.replace(tmp, p)):
+        tmp.unlink()
+        p.write_bytes(data)
 
 
 def same(page):

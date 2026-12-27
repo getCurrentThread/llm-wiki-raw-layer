@@ -1,5 +1,6 @@
 """python -s -B -m unittest test_hub_sync (from this folder)"""
 import json
+import os
 import pathlib
 import tempfile
 import unittest
@@ -126,6 +127,13 @@ class HubSyncTest(unittest.TestCase):
         self.assertEqual(hub.count("[[가상반-1기|"), 1)  # listed under Related only: not placed again
         self.assertIn("hub-sync | 허브 배치 3건", self.read("log.md"))
         self.assertTrue((self.state / "hubs" / "평가-허브.md").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows refuses to replace an open file")
+    def test_a_hub_that_the_viewer_reads_is_still_written(self):
+        self.ingest()
+        with open(self.wiki / "synthesis/평가-허브.md", "rb"):
+            self.run_sync()
+        self.assertIn("[[새-시험-규정|", self.read("synthesis/평가-허브.md"))
 
     def test_crlf_preserved_and_no_change_skip(self):
         self.write("concepts/공지-c.md", page("concept", "공지 C", ["공지-a", "공지-b"]))

@@ -46,6 +46,7 @@ import traceback
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import engines  # noqa: E402
 import ingest_runner as R  # noqa: E402
+from lint_structural import is_stub  # noqa: E402
 from vault_tools import SCOPES  # noqa: E402
 
 STATE = R.STATE.parent / "digest"
@@ -261,7 +262,7 @@ def writable(vault, items):
         for s in it[2]:
             ents |= {r.casefold() for r in related((w / "worklogs" / f"{s}.md").read_text("utf-8", errors="replace"))}
     pages = {p for p in (w / "entities").glob("*.md") if p.stem.casefold() in ents}
-    pages = {p for p in pages if "stub" not in front(p.read_text("utf-8", errors="replace")).get("tags", "")}
+    pages = {p for p in pages if not is_stub(p.read_text("utf-8", errors="replace"))}
     return ({w / "index.md", w / "log.md"} | {w / "digests" / it[4] for it in items} | pages
             | {w / "entities" / f"{safe(pr)}.md" for pr, *_ in items})
 

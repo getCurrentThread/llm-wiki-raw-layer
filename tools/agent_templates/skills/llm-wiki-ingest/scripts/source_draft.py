@@ -165,6 +165,8 @@ def source_rules(schema):
 
 def matches(vault, kept, sources):
     """Only named, editable entity and concept pages with simple metadata can receive additions."""
+    from lint_structural import is_stub
+
     found = {}
     ranked = collections.defaultdict(list)
     texts = [same(s["text"]) for s in sources]
@@ -188,7 +190,7 @@ def matches(vault, kept, sources):
         page = data.decode("utf-8").replace("\r\n", "\n")
         header, sep, _ = page.partition("\n---\n")
         kind = "entity" if folder == "entities" else "concept"
-        if (not sep or not header.startswith("---\n") or "stub" in header.casefold()
+        if (not sep or not header.startswith("---\n") or is_stub(page)
                 or f"type: {kind}" not in header.splitlines()
                 or any(len(re.findall(rf"^{field}: \[[^\n]*\]$", header, re.M)) != 1 for field in ("related", "sources"))
                 or len(re.findall(r"^updated: \d{4}-\d\d-\d\d$", header, re.M)) != 1):
@@ -215,9 +217,17 @@ def extend(page, today, additions):
         old = match[1].strip()
         new = [json.dumps(x, ensure_ascii=False) for x in values if x not in [v.strip(' "') for v in old.split(",")]]
         header = header[:match.start(1)] + ", ".join(filter(None, [old, *new])) + header[match.end(1):]
-    before, sep, links = ("\n" + body.rstrip() + "\n").partition("\n## Related\n")
+    body = "\n" + body.rstrip() + "\n"
+    start = visible(body).find("\n## Related\n")
+    before, sep, links = (body, "", "") if start < 0 else (body[:start], "\n", body[start + 1:])
     notes = "\n\n".join(f"### {today} · [[{s['page'][5:-3]}]]\n\n{text}" for s, text in additions)
     return f"{header}\n---\n{before[1:].rstrip()}\n\n{notes}\n{sep}{links}"
+
+
+def visible(text):
+    # The runner loads the lint skill. Engine-only commands also import this module without it.
+    from lint_structural import plain
+    return plain(text)
 
 
 def indexed(index, name):
@@ -256,6 +266,7 @@ def prepare(vault, batch, today, kept):
         original = context["schema.md"]
         context["schema.md"] = source_rules(original)
         index = (vault / "wiki/index.md").read_bytes().decode("utf-8")
+        index = visible(index)
         headings = [line for line in index.splitlines() if line in ("## Sources", "## 출처")]
         if not headings or any(indexed(index, name) for name in pages):
             return None
@@ -560,6 +571,7 @@ def taken_names(vault, packet):
     """Check aliases at review time, then check the live index again before publishing."""
     taken = {identity(p.stem) for p in (vault / "wiki").rglob("*.md")}
     index = place(vault, SCOPE, "wiki/index.md", True).read_text("utf-8")
+    index = visible(index)
     for target, alias in re.findall(r"\[\[([^|\]]+)(?:\|([^\]]+))?\]\]", index):
         taken.update((identity(target.rsplit("/", 1)[-1]), identity(alias)))
     taken.update(identity(s["page"].split("/")[-1][:-3]) for s in packet["sources"])
@@ -636,10 +648,13 @@ def apply(vault, packet, draft):
     path = place(vault, SCOPE, "wiki/index.md", True)
     index = path.read_bytes().decode("utf-8")
     parts = index.splitlines(keepends=True)
-    for section, lines in sections.items():
-        if index.splitlines().count(section) != 1:
-            return False
-        at = next(i for i, line in enumerate(parts) if line.rstrip("\r\n") == section)
+    index = visible(index)
+    headings = index.splitlines()
+    if any(headings.count(section) != 1 for section in sections):
+        return False
+    for section in sorted(sections, key=headings.index, reverse=True):
+        lines = sections[section]
+        at = headings.index(section)
         parts.insert(at + 1, like(index, ("" if parts[at].endswith("\n") else "\n") + "\n".join(lines) + "\n"))
     prepared = []
     for name, kind, title, tags, links, sources, body in writes:

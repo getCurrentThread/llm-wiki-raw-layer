@@ -69,6 +69,11 @@ class Send(unittest.TestCase):
 
 
 class Call(unittest.TestCase):
+    def test_start_failure_is_logged(self):
+        with mock.patch.object(mb, "checkout", return_value=mb.OUT), \
+                mock.patch.object(mb.subprocess, "run", side_effect=FileNotFoundError("claude.exe")):
+            self.assertEqual(mb.summarize("2026-11-02"), {"claude": "not_started", "error": "FileNotFoundError"})
+
     def test_usage(self):
         usage = dict(input_tokens=3, cache_read_input_tokens=200, cache_creation_input_tokens=45, output_tokens=7)
         done = subprocess.CompletedProcess([], 0, json.dumps(dict(usage=usage, num_turns=4)), "")

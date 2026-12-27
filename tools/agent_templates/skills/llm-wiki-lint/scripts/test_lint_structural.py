@@ -96,19 +96,21 @@ class LintStructuralTest(unittest.TestCase):
         write(vault, "sources/s.md", '---\ntype: source\ntitle: x\nsources: ["a/here.md", "a/moved, 1.md", "a/gone.md", '
                                      '"wiki/concepts/beta.md", "beta"]\n---\n')
         write(vault, "sources/stub.md", '---\ntags: [stub]\nsources: ["a/gone.md"]\n---\n')
+        write(vault, "sources/no-stub.md", '---\ntype: source\ntitle: y\ntags: [api-stub]\nsources: ["a/api.md"]\n---\n')
         write(vault, "concepts/beta.md", "x")
         return [(f["page"], f["severity"], f["detail"]) for f in self.by_type(lint(vault)).get("missing-source", [])]
 
     def test_missing_source(self):
         gone = ("sources/s", "info", "source a/gone.md not found")
+        api = ("sources/no-stub", "info", "source a/api.md not found")
         moved = ("sources/s", "info", "source a/moved, 1.md not found")
         vault = self.root / "second-brain"
         for p in (vault / "raw/sources/a/here.md", self.root / "dev-brain/raw/sources/a/moved, 1.md"):
             p.parent.mkdir(parents=True)
             p.write_text("x", encoding="utf-8")
-        self.assertEqual(self.sources(vault), [gone])
+        self.assertEqual(self.sources(vault), [api, gone])
         write(vault, "sources/bad.md", '---\ntype: source\ntitle: a\nsources: ["a/x [y", "z "] w.md"]\n---\n')   # bad-frontmatter says it
-        self.assertEqual(self.sources(vault), [gone])
+        self.assertEqual(self.sources(vault), [api, gone])
         with mock.patch.object(L, "DATA", self.root):         # a project vault: its sources are all in dev-brain
             self.assertNotIn(moved, self.sources(self.root / "repo" / ".dev-brain"))
 

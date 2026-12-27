@@ -34,6 +34,7 @@ import traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "llm-wiki-lint" / "scripts"))
 from lint_structural import CODE, LINK, base, frontmatter, frontmatter_error, norm  # noqa: E402
+from vault_tools import write  # noqa: E402
 from ingest_runner import held, log  # noqa: E402  (this folder is on sys.path: it holds this script)
 
 DATA = pathlib.Path.home() / "llm-wiki-data"
@@ -347,9 +348,7 @@ def write_atomic(path, text, crlf, expect_raw, tmpdir):
     the wiki so the app never sees it."""
     if path.read_bytes().decode("utf-8", errors="replace") != expect_raw:
         raise RuntimeError(f"{path.name} changed during the run; retry next time")
-    tmp = tmpdir / (path.name + ".tmp")
-    tmp.write_bytes((text.replace("\n", "\r\n") if crlf else text).encode("utf-8"))
-    os.replace(tmp, path)
+    write(path, (text.replace("\n", "\r\n") if crlf else text).encode("utf-8"), tmpdir / (path.name + ".tmp"))
 
 
 def plan(w, state):

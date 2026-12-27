@@ -20,7 +20,7 @@ import sys
 DATA = pathlib.Path.home() / "llm-wiki-data"
 DEFAULT_PROJECT = str(DATA / "second-brain")
 LINK = re.compile(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|(?:(?!\[\[)[^\]])*)?\]\]")     # [[ ends it: else many take minutes
-CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
+CODE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*\1[`~]*[ \t]*\r?$|\Z)|`[^`\n]*`", re.S | re.M)
 AGGREGATE = {"index", "log", "overview"}
 FM = re.compile(r"^---\r?\n(.*?)\r?\n---", re.S)
 QUOTED = re.compile(r'"(?:[^"\\]|\\(?:[0abtnvfre "/\\N_LP]|x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}))*"|\'(?:[^\']|\'\')*\'')
@@ -71,6 +71,15 @@ def frontmatter(text):
 def as_list(value):
     """A frontmatter value as a list: `tags: stub` is a list of one, an absent or empty one none."""
     return value if isinstance(value, list) else [value] if value else []
+
+
+def plain(text):
+    """Mask code without moving headings or links in the original text."""
+    return CODE.sub(lambda m: re.sub(r"[^\r\n]", "\0", m[0]), text)
+
+
+def is_stub(text):
+    return "stub" in as_list(frontmatter(text).get("tags"))
 
 
 def page_sources(text):
@@ -157,7 +166,7 @@ def lint(project):
     findings = []
     for key, path in pages.items():
         raw = path.read_text(encoding="utf-8", errors="replace")
-        text = CODE.sub("", raw)
+        text = plain(raw)
         links = [norm(m) for m in LINK.findall(text)]
         outlinks[key] = links
         skip = key in ignored or base(key) in ignored
@@ -171,8 +180,7 @@ def lint(project):
                 findings.append({"type": "broken-link", "severity": "warning", "page": key,
                                  "detail": f"[[{link}]] target not found", "brokenTarget": link,
                                  "suggestedTarget": resolve[close[0]] if close else None})
-        fm = FM.match(raw)
-        if skip or base(key) in AGGREGATE or (fm and re.search(r"^tags:.*\bstub\b", fm[1], re.M)):
+        if skip or base(key) in AGGREGATE or is_stub(raw):
             continue
         why = frontmatter_error(raw)
         if why:

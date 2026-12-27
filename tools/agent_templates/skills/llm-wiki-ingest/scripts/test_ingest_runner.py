@@ -732,6 +732,14 @@ class DraftTest(unittest.TestCase):
                 rec, _ = self.go(Result("ok", json.dumps(self.reply)), self.approved(), Result("limit"))
                 self.assertEqual((rec["verified"], rec["calls"], rec["done"]), (False, 3, 0))
 
+    def test_index_examples_are_not_headings_or_links(self):
+        path = self.root / "wiki/index.md"
+        example = "~~~md\n## Sources\n[[concepts/workshop]]\n~~~\n`[[entities/room|Workshop]]`\n"
+        path.write_text(example + path.read_text("utf8"), "utf8")
+        rec, _ = self.go(Result("ok", json.dumps(self.reply)), self.approved())
+        self.assertTrue(rec["verified"])
+        self.assertTrue(path.read_text("utf8").startswith(example))
+
     def test_longer_slug_in_index_does_not_block_shorter_topic(self):
         with (self.root / "wiki/index.md").open("a", encoding="utf8") as f:
             f.write("- [[concepts/workshop-design|Design]]\n")
@@ -795,7 +803,7 @@ class DraftTest(unittest.TestCase):
         p = self.root / "wiki/entities/BlueHall.md"
         p.parent.mkdir()
         old = ('---\ntype: entity\ntitle: BlueHall\ncreated: 2022-01-01\nupdated: 2023-01-01\n'
-               'related: [first]\ntags: [hall]\nsources: ["old.md"]\n---\nPrior fact\n\n## Related\n- [[first]]\n')
+               'related: [first]\ntags: [api-stub]\nsources: ["old.md"]\n---\nPrior fact\n```\n## Related\n```\n\n## Related\n- [[first]]\n')
         p.write_bytes(old.encode())
         self.reply["pages"][0]["updates"] = {"../other": "bad"}
         rec, _ = self.go(Result("ok", json.dumps(self.reply)), Result("limit"))
@@ -806,7 +814,7 @@ class DraftTest(unittest.TestCase):
         rec, _ = self.go(Result("ok", json.dumps(self.reply)), self.approved())
         self.assertEqual(rec["done"], 2)
         new = p.read_text("utf-8")
-        for fact in ("Prior fact", "BlueHall revised hours", "2022-01-01", "updated: 2026-12-27", "[[first]]", "tags: [hall]"):
+        for fact in ("Prior fact", "BlueHall revised hours", "2022-01-01", "updated: 2026-12-27", "[[first]]", "tags: [api-stub]", "```\n## Related\n```"):
             self.assertIn(fact, new)
         self.assertEqual(R.page_sources(new), ["old.md", self.batch[0]])
         self.assertNotIn(self.batch[1], new)

@@ -3,6 +3,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 import pathlib
 import re
 import sqlite3
@@ -50,7 +51,7 @@ class ProjectVaultsTest(unittest.TestCase):
         patches = {"HOME": home, "DATA": data, "DB": self.db, "JOB": job, "INGEST_DEV": data / "jobs" / "ingest-dev",
                    "DIGEST": data / "jobs" / "digest", "INDEX": data / "index.sqlite",
                    "ATTIC": data / "_attic" / "trash", "TEMP": re.compile(r"\\faketemp(\\|$)", re.I),
-                   "GENERIC": [home, home / "Downloads"], "SERVED": [home / "served"]}
+                   "GENERIC": [home, home / "Downloads"]}
         for k, val in patches.items():
             p = mock.patch.object(P, k, val)
             p.start()
@@ -72,6 +73,7 @@ class ProjectVaultsTest(unittest.TestCase):
         (self.repoA / "sub").mkdir()
         (self.repoA / "sub" / ".git").write_text("gitdir: ../.git/modules/sub\n", "utf-8")
         job.mkdir(parents=True)
+        (job / "served.json").write_text(json.dumps([str(home / "served")]), "utf-8")
         (job / "moved.json").write_text(json.dumps({"moved": {str(home / "old" / "repoB"): str(self.repoB)},
                                                     "hold": [str(home / "kb")]}), "utf-8")
         # sessions
@@ -218,6 +220,58 @@ class ProjectVaultsTest(unittest.TestCase):
         reg["targets"][P.pid(self.repoA)]["folder"] = str(new)
         (self.job / "registry.json").write_text(json.dumps(reg), "utf-8")
         return new
+
+    def test_a_folder_table_that_does_not_parse_stops_a_plan_and_no_hook(self):
+        self.main("apply")
+        (self.job / "served.json").write_text("[", "utf-8")
+        run = subprocess.run([sys.executable, "-s", "-B", P.__file__, "hook"], input="{}", text=True,
+                             capture_output=True, env={**os.environ, "USERPROFILE": str(self.elsewhere())})
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "", ""))
+        with self.assertRaises(ValueError):
+            P.excluded(self.repoA, self.repoA, [])
+
+    def elsewhere(self):
+        """A home folder whose served.json does not parse."""
+        job = self.home / "other" / "llm-wiki-data" / "jobs" / "project-vaults"
+        job.mkdir(parents=True)
+        (job / "served.json").write_text("[", "utf-8")
+        return self.home / "other"
+
+    def test_no_table_of_moved_folders_is_an_empty_one(self):
+        (self.job / "moved.json").unlink()
+        self.assertEqual(self.main("apply")[0], 0)
+        self.assertTrue((self.repoA / ".dev-brain").is_dir())
+
+    def test_a_tag_that_only_holds_the_word_is_no_stub(self):
+        self.put("concepts/rpc.md", page("concept", "rpc").replace("tags: []", "tags: [grpc-stubs]"))
+        self.put("concepts/moved.md", page("concept", "moved").replace("tags: []", "tags: [stub]"))
+        v = P.Vault(self.db)
+        self.assertEqual([v.is_stub(f"concepts/{x}.md") for x in ("rpc", "moved")], [False, True])
+        self.assertEqual([P.is_stub_file(self.db / "wiki" / f"concepts/{x}.md") for x in ("rpc", "moved")], [False, True])
+
+    @unittest.skipUnless(os.name == "nt", "Windows refuses to replace an open file")
+    def test_a_page_that_the_viewer_reads_is_still_written(self):
+        p = self.home / "page.md"
+        P.write(p, "old")
+        with open(p, "rb"):
+            P.write(p, "new")
+        self.assertEqual(p.read_text("utf-8"), "new")
+
+    @unittest.skipUnless(os.name == "nt", "Windows refuses to delete an open file")
+    def test_a_move_waits_for_the_viewer_to_let_go_of_a_page(self):
+        page = open(self.db / "wiki" / f"worklogs/{self.wl['a1']}.md", "rb")
+        unlink, tries = pathlib.Path.unlink, []
+
+        def let_go(p, *a, **kw):
+            if p.name == pathlib.Path(page.name).name:
+                tries.append(p)
+                if len(tries) == 3:
+                    page.close()
+            return unlink(p, *a, **kw)
+        self.addCleanup(page.close)
+        with mock.patch.object(pathlib.Path, "unlink", let_go):
+            self.assertEqual(self.main("apply")[0], 0)
+        self.assertEqual(len(tries), 3)
 
     def test_a_moved_repository_keeps_its_id(self):
         A = P.pid(self.repoA)

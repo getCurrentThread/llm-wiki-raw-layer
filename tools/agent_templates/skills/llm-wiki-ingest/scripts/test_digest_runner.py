@@ -246,7 +246,7 @@ class DigestTest(unittest.TestCase):
     def test_a_project_page_under_another_name_may_be_written_but_not_a_stub(self):
         ents = self.root / "wiki" / "entities"
         ents.mkdir()
-        (ents / "알파-프로젝트.md").write_text("---\ntype: entity\ntags: [project]\n---\n", encoding="utf-8")
+        (ents / "알파-프로젝트.md").write_text("---\ntype: entity\ntags: [grpc-stubs]\n---\n", encoding="utf-8")
         (ents / "사람.md").write_text("---\ntype: entity\ntags: [stub]\n---\n", encoding="utf-8")
         self.put("a-2026-01-y-작업기록", worklog("alpha", "2026-01-05", "2026-01-06", related="[알파-프로젝트, 사람]"))
         rep, _ = self.go(Fake(touch=["wiki/entities/알파-프로젝트.md"]), project="alpha", month="2026-01")

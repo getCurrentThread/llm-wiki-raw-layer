@@ -60,7 +60,7 @@ import urllib.parse
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "llm-wiki-lint" / "scripts"))
 sys.path.insert(0, str(HERE))
-from lint_structural import CODE, base, norm  # noqa: E402
+from lint_structural import CODE, base, is_stub, norm  # noqa: E402
 import digest_runner as D  # noqa: E402
 import ingest_runner as R  # noqa: E402
 import vault_tools  # noqa: E402
@@ -78,17 +78,20 @@ VD = ".dev-brain"
 GENERIC = [HOME, HOME / "Downloads", HOME / "Desktop", HOME / "Documents", pathlib.Path("C:\\"), pathlib.Path(r"C:\Users")]
 
 
-def _served():
-    """The folders a web server publishes, where no vault may be made: the list of paths in served.json of JOB.
-    No file: none. A file that does not parse is an error, not an empty list."""
+def table(name, empty):
+    """What a file of JOB holds, `empty` without the file. One that does not parse is an error, not an empty one."""
+    p = JOB / name
     try:
-        text = (JOB / "served.json").read_text(encoding="utf-8")
+        return json.loads(p.read_text("utf-8"))
     except FileNotFoundError:
-        return []
-    return [pathlib.Path(x) for x in json.loads(text)]
+        return empty
 
 
-SERVED = _served()
+def served():
+    """The folders a web server publishes, where no vault may be made: the list of paths in served.json of JOB."""
+    return [pathlib.Path(x) for x in table("served.json", [])]
+
+
 TEMP = re.compile(r"\\(temp|tmp)(\\|$)|scratchpad", re.I)
 H8 = re.compile(r"\(([0-9a-f]{8})\)/")
 LINK = re.compile(r"\[\[([^\[\]|#]+)(#[^\[\]|]*)?(\|(?:(?!\[\[)[^\]])*)?\]\]")
@@ -169,7 +172,7 @@ class Vault:
         return " ".join((scalar(TITLE, self.text[rel]) or rel.rsplit("/", 1)[-1][:-3]).split())
 
     def is_stub(self, rel):
-        return "stub" in D.front(self.text[rel]).get("tags", "")
+        return is_stub(self.text[rel])
 
 
 def write(path, data):
@@ -245,7 +248,7 @@ def excluded(folder, repo, hold):
         return "claude-home"
     if under(folder, DATA) or (folder / RAW_LAYER).is_dir():
         return "data"
-    if any(under(folder / VD, s) for s in SERVED):
+    if any(under(folder / VD, s) for s in served()):
         return "served"
     if (folder / "package.json").is_file():
         try:
@@ -436,7 +439,7 @@ def build(reg, only=None, attic=True, plan_only=False, pending=None, skip=()):
     already moved (read as central pages and moved again: only the bookkeeping is left); skip: places that get
     nothing (their vault could not be protected)."""
     pending = pending or {}
-    rules = json.loads((JOB / "moved.json").read_text("utf-8"))
+    rules = table("moved.json", {"moved": {}, "hold": []})
     v, sess = Vault(DB, {r: x for r, (_, x) in pending.items()}), sessions()
     st = R.load_state(INGEST_DEV)
     open_h8 = {h for k, e in st["files"].items() if e.get("parts_total") and e.get("status") != "done"
@@ -821,11 +824,11 @@ def resume():
 
 
 def is_stub_file(p):
-    return p.is_file() and "stub" in D.front(p.read_text("utf-8", errors="replace")).get("tags", "")
+    return p.is_file() and is_stub(p.read_text("utf-8", errors="replace"))
 
 
 def apply(only, attic, today, stamp):
-    reg = json.loads((JOB / "registry.json").read_text("utf-8")) if (JOB / "registry.json").exists() else {}
+    reg = table("registry.json", {})
     pending, fresh_before = resume()
     b = build(reg, only, attic, pending=pending)
     unprotected = {}
@@ -866,7 +869,8 @@ def apply(only, attic, today, stamp):
         if sha(dst.read_bytes()) != sha(v.raw[rel]):
             raise RuntimeError("a moved page's bytes differ: the central page is kept, see the manifest")
         if src.is_file() and sha(src.read_bytes()) == sha(v.raw[rel]):   # a resumed page may be a stub here by now
-            src.unlink()
+            if not vault_tools.in_time(src.unlink):
+                src.unlink()
     for p, s in b["vstubs"].items():
         for t, text in s.items():
             if not (wiki_of(p, folders) / t).exists():
@@ -921,7 +925,7 @@ def apply(only, attic, today, stamp):
 # ---------- mirror ----------
 
 def mirror():
-    reg = json.loads((JOB / "registry.json").read_text("utf-8")) if (JOB / "registry.json").exists() else {}
+    reg = table("registry.json", {})
     n = collections.Counter()
     for i, t in sorted(reg.get("targets", {}).items()):
         vd, dst = pathlib.Path(t["folder"]) / VD, JOB / "mirror" / i
@@ -982,7 +986,7 @@ def main(argv=None):
     today, stamp = datetime.date.today().isoformat(), datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     rc = 0
     if a.cmd == "plan":
-        reg = json.loads((JOB / "registry.json").read_text("utf-8")) if (JOB / "registry.json").exists() else {}
+        reg = table("registry.json", {})
         b = build(reg, attic=True, plan_only=True)
         rep = {"time": stamp, "kind": "plan", **summary(b, reg)}
         write(JOB / "plan-run.json", json.dumps(dict(rep, registry=registry(b, reg, today), dest=b["dest"]),
