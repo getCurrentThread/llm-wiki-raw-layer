@@ -151,7 +151,7 @@ def search_all(apps, argv):
     # shortcut: --max-text under --width cuts a text that kept no snippet, compact here instead if it matters
     if own.format == "skim":
         own.width = min(own.width, s.SKIM_WIDTH)
-    full = ["--fields", "all"] if own.fields or own.format == "lines" else []
+    full = ["--fields", "all"] if own.fields or own.format != "json" else []
     end = rest.index("--") if "--" in rest else len(rest)       # it ends the options
     asked = [*rest[:end], *full, "--limit", str(own.limit), "--sort", own.sort, "--width", str(own.width), "--json",
              "--max-text", str(min(own.max_text, 0)), *rest[end:]]     # a negative one is the app's to refuse

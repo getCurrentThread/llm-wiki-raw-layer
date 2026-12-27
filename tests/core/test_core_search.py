@@ -447,6 +447,7 @@ class TestSearch(Scenario):
         preview = search("--format", "skim")
         self.assertIn("total=2 shown=2", preview)
         self.assertIn("\n2 ", preview)
+        self.assertIn("raise --limit", search("--format", "skim", "--limit", "1"))
         self.assertIn("\n2 ", search("--format", "skim", "--pick", "2"))
         full = json.loads(search("--context", "1"))
         picked = json.loads(search("--pick", "2", "--context", "1"))
@@ -507,9 +508,10 @@ class TestOutputForms(unittest.TestCase):
         env = {"source": "all", "total": 3, "apps": {
             "toy": {"total": 3, "index": {"stale": True}, "relaxed": True, "notes": ["warning"]},
             "bad": {"error": "usage", "message": "unavailable"}},
-            "rows": [{"app": "toy", "date": "2026-03-05 07:20", "text": "long body", "snippet": "…match…"}]}
-        out = s.lines(env, skim=True)
-        for flag in ("stale", "relaxed", "warning", "unavailable", "1 20260305 toy …match…"):
+            "rows": [{"app": "toy", "date": "2026-03-05 07:20", "room": "lab", "sender": "A",
+                      "text": "long body", "snippet": "…match…"}]}
+        out = s.lines(env, place=("room",), skim=True)
+        for flag in ("stale", "relaxed", "warning", "unavailable", "1 2026-03-05 07:20 | toy | lab | A | …match…"):
             self.assertIn(flag, out)
         self.assertNotIn("long body", out)
 

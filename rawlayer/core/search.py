@@ -831,10 +831,11 @@ text longer than --width. --fields all prints every key (the other ids, cursors,
 
 def output_options(parser):
     parser.add_argument("--format", choices=("json", "lines", "skim"), default="json",
-                        help="lines: date | place | sender | snippet. skim: numbered date, app and short snippet "
-                             f"({SKIM_WIDTH} characters plus marks). Use --limit 5 for a first look")
+                        help="lines: date | place | sender | snippet. skim: numbered lines with short snippets "
+                             f"({SKIM_WIDTH} characters plus marks). Check full text for corrections")
     parser.add_argument("--pick", type=row_numbers, metavar="N[,N...]",
-                        help="keep numbered results from the same query, filters, sort and limit (1-based)")
+                        help="keep positions in this run (1-based). Repeat the query, filters, sort and limit. "
+                             "Positions may change after an index update")
 
 
 def row_numbers(value):
@@ -1175,8 +1176,9 @@ def search(app, argv):
         if a.max_text and (cut := cut_texts(res["rows"], a.max_text, app["cut"])):
             note(f"{cut} text(s) longer than --max-text {a.max_text} were cut there (cut: true); "
                  f"--max-text 0 prints them whole")
-        if res["mode"] == "hits" and res["total"] > shown and not a.pick and a.format != "skim":
-            note(f"{shown} of {res['total']} {LIMIT_NOTE}")
+        if res["mode"] == "hits" and res["total"] > shown:
+            note(f"{shown} of {res['total']} rows available before --pick: raise --limit for the rest" if a.pick
+                 else f"{shown} of {res['total']} {LIMIT_NOTE}")
         if folded:
             note(f"{folded} row(s) with the text of an earlier row were folded into it (also)")
         if a.fields and a.fields != "all":
@@ -1292,21 +1294,13 @@ def lines(env, width=WIDTH, place=(), skim=False, pick=None):
     out = [f"# {env.get('source')} {mode} total={env.get('total')} shown={len(rows)}{tags(env)}"]
     for app, e in apps.items():
         out.append(f"# {app}" + (f" total={e['total']}" if "total" in e else "") + tags(e))
-        out += [f"# note [{app}]: {n}" for n in e.get("notes") or []
-                if not (skim and n.endswith(LIMIT_NOTE))]
+        out += [f"# note [{app}]: {n}" for n in e.get("notes") or []]
     out += [f"# note: {n}" for n in env.get("notes") or []]
     if env.get("page"):
         out.append("# page " + json.dumps(env["page"], ensure_ascii=False))
     out = [flat(h) for h in out]        # a note, an error or an app name may hold a line break too
     numbers = sorted(pick) if pick else range(1, len(rows) + 1)
     for i, r in zip(numbers, rows):
-        if skim and "n" not in r:
-            text = r.get("snippet") or flat(r.get("text"))
-            if not r.get("snippet") and len(text) > width:
-                text = text[:width] + "…"
-            day = (r.get("date") or "?").split(" ", 1)[0].replace("-", "")
-            out.append(flat(f"{i} {day} {r.get('app', '')} {text}"))
-        else:
-            out.append((f"{i} " if skim else "") + line(r))
+        out.append((f"{i} " if skim else "") + line(r))
         out.extend(("> " if c.get("hit") else "  ") + line(c, r) for c in r.get("context") or [])
     return "\n".join(out)

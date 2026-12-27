@@ -50,13 +50,14 @@ Never print or read back either file.
    Read `{{DATA}}\jobs\morning-brief\out\sources.md`. If it does not exist, write nothing, say so and stop.
 3. Sweep announcements since the last brief: `--since` is the previous weekday (`<date>` minus 3 days on Monday,
    minus 1 day otherwise), as `YYYY-MM-DD`. For each search sources.md lists, with one `--in` per room it names:
-   - `python -s -B manage.py search <app> "<query>" --since <since> --in "<room>" --mode hits --limit 30 --format skim`
-   - For all clipped (… or cut), unclear or relevant rows, repeat that command replacing `--format skim` with
-     `--pick <comma-separated row numbers> --max-text 0 --json`. Check the match before using or ruling it out.
+   - `python -s -B manage.py search <app> "<query>" --since <since> --in "<room>" --mode hits --limit 30 --max-text 0 --json`
+   - If total exceeds the returned rows, narrow the date range or raise the limit until all hits are covered.
+     Report any incomplete coverage. Check corrections and cancellations against earlier announcements.
    - Keep only items that fall on `<date>` (a deadline, event or class change that day). Resolve relative dates
      ("내일", "다음주 월요일") against the message time. Re-read an unclear hit with `--context 2`.
    - Ignore messages starting with `[아침 브리핑` (earlier briefs, captured back from the self-chat).
-   - Skip items the page already lists. If an index result says `stale`, just continue.
+   - Skip duplicates. Apply confirmed changes and cancellations to the brief even if the page still lists the old
+     event. If a search fails, is incomplete or reports a stale index, flag the gap in the final line of step 6.
 4. Write `{{DATA}}\jobs\morning-brief\out\<date>.txt` with up to three blocks separated by one blank line:
    - Block 1, the timetable. First line `M/D(요일) <cohort_week from the frontmatter>` (e.g. `11/2(월) 18W`), then
      one line per row: `HH:MM 내용`. Drop the rows sources.md names; shorten the content to a few words.
@@ -72,7 +73,8 @@ Never print or read back either file.
 5. Check the size: `python -s -B {{SKILLS_POSIX}}/llm-wiki-morning-brief/scripts/morning_brief.py --date <date> --print`
    (prints the messages, sends nothing). If it shows more than one message, shorten the lines (fewer words;
    drop the least important 할 일 or (추정) items) and rewrite the file. Re-check, at most twice.
-6. Print one Korean line: the file written, message count, and new items found in step 3 (or "새 공지 없음").
+6. Print one Korean line with the file written, message count, new items and any gaps from step 3.
+   Say "새 공지 없음" only after a complete search.
 
 ## Do not
 

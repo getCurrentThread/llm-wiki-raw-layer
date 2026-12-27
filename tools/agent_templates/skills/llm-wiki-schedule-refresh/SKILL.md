@@ -54,15 +54,15 @@ month list between its `auto:months` markers. All are `type: schedule` in `wiki/
    among the `wiki/schedules/일정-일간-*.md` files.
 2. **Sweep.** Run the searches with the working directory at the raw-layer repo
    (`{{PROJECT}}`). Do not cd: the scheduler already starts there.
-   - Command: `python -s -B manage.py search <app> "<query>" --since <last_run date> --mode hits --limit 40 --format skim`
+   - Command: `python -s -B manage.py search <app> "<query>" --since <last_run date> --mode hits --limit 40 --max-text 0 --json`
+   - If total exceeds the returned rows, narrow the date range or raise the limit until all hits are covered.
+     Report any incomplete coverage. Check corrections and cancellations against earlier announcements.
    - The apps, their channels and rooms (`--in "<room>"`) and the queries: `sources.md`.
    - Skip messages starting with `[아침 브리핑`: the morning brief this machine sends to the self-chat
      (llm-wiki-morning-brief), captured back into the ledger.
-   - Check the header for `stale`. When stale, say in the summary that recent captures may be missing.
+   - Read `index.stale` from each result. When it is stale, say in the summary that recent captures may be missing.
      Do not run collect or rebuild an index.
-3. **Verify.** For clipped (… or cut) or unclear rows, repeat the same command replacing `--format skim` with
-   `--pick <comma-separated row numbers> --max-text 0 --json` before ruling them out. For every candidate use
-   that replacement with `--context 3`. Check the match and original timestamp.
+3. **Verify.** For each candidate, re-read the message with `--context 3`.
    - Resolve relative dates ("다음주 월요일") against the message timestamp.
    - Keep the item only when its date falls between today and the last page date, and it concerns the audience that
      `sources.md` names.
@@ -103,7 +103,8 @@ month list between its `auto:months` markers. All are `type: schedule` in `wiki/
 8. **Wrap up.**
    - Append `## [<today>] schedule-refresh | new N, changed M, pages K` and 1–3 bullets in Korean to `wiki/log.md`.
      Put the entry at the **end of the file**, as ingest does.
-   - Set `state.json`'s `last_run` to this run's start time (the second argument).
+   - Set `state.json`'s `last_run` to this run's start time (the second argument) only if every search completed
+     with a fresh index and all hits were covered. Otherwise keep the previous value so the next run retries the gap.
    - Print the result in Korean in 6 lines or fewer: events added, changed and cancelled, pages updated, Talk
      Calendar created/updated/deleted and orphans, any stale index, and items needing manual follow-up.
 
