@@ -69,6 +69,14 @@ class Send(unittest.TestCase):
 
 
 class Call(unittest.TestCase):
+    def test_usage(self):
+        usage = dict(input_tokens=3, cache_read_input_tokens=200, cache_creation_input_tokens=45, output_tokens=7)
+        done = subprocess.CompletedProcess([], 0, json.dumps(dict(usage=usage, num_turns=4)), "")
+        with mock.patch.object(mb, "checkout", return_value=pathlib.Path("C:/demo")), \
+                mock.patch.object(mb.subprocess, "run", return_value=done):
+            result = mb.summarize("2026-12-27")
+        self.assertEqual((result["tokens"]["total"], result["turns"]), (255, 4))
+
     def test_the_call_cannot_reach_the_kakao_files(self):
         done = subprocess.CompletedProcess([], 0, json.dumps({"result": "r", "permission_denials": [{}]}), "")
         with mock.patch.object(mb, "checkout", return_value=pathlib.Path("C:/any name")), \

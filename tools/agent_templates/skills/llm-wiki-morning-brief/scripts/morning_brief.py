@@ -156,7 +156,12 @@ def claude(prompt, rules, folders, timeout):
         j = json.loads(p.stdout)
     except ValueError:
         return {"claude": "bad_output", "claude_exit": p.returncode, "stderr": p.stderr[-300:]}
-    return {"claude": "error" if j.get("is_error") else "ok", "cost_usd": j.get("total_cost_usd"),
+    fields = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+    usage = j.get("usage") or {}
+    counts = [usage.get(k, 0 if k.startswith("cache_") else None) for k in fields]
+    metrics = {"tokens": dict(zip(("new", "cached", "written", "output"), counts), total=sum(counts)),
+               "turns": j.get("num_turns")} if all(type(n) is int and n >= 0 for n in counts) else {}
+    return {**metrics, "claude": "error" if j.get("is_error") else "ok", "cost_usd": j.get("total_cost_usd"),
             "denied": len(j.get("permission_denials") or []), "claude_result": (j.get("result") or "")[:2000]}
 
 
