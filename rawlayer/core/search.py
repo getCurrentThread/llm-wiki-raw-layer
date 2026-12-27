@@ -93,6 +93,8 @@ from ..search import fts as tx, normalize
 from . import ledger
 
 LIMIT, WIDTH, MAX_TEXT = 20, 140, 2000          # the defaults of --limit, --width and --max-text
+SKIM_WIDTH = 28
+LIMIT_NOTE = "rows shown: raise --limit for the rest"
 FULL_REBUILD_RECORDS = 200_000                  # a catch-up larger than this rebuilds instead (bulk FTS build)
 META_DDL = """
 CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;
@@ -798,9 +800,7 @@ def search_parser(app):
         help="cut a row's text, tools and recipients at N characters, marking the row cut: true "
              f"(default {MAX_TEXT}; 0 = whole texts)")
     add("--include-deleted", action="store_true", help="also show deleted messages (hidden by default)")
-    add("--format", choices=("json", "lines"), default="json",
-        help="lines: one text line per row (date | room, channel or page | sender | snippet) under a "
-             "line of totals, instead of the JSON envelope")
+    output_options(p)
     add("--json", action="store_true", help="a failure is one object on stdout too (the result always is one)")
     add("--literal", action="store_true",
         help="match the terms as typed: no Korean particle/ending stripping, no verb forms, no relaxing "
@@ -827,6 +827,29 @@ the envelope (no "deleted": not deleted; no "relaxed": false; no "notes": none),
 page or session the envelope names (nor a context row its hit's), and "snippet" comes only where a query matched in a
 text longer than --width. --fields all prints every key (the other ids, cursors, ts_ms, flags) and the whole envelope.
 --format lines prints the rows as text, one line per row, instead of the object."""
+
+
+def output_options(parser):
+    parser.add_argument("--format", choices=("json", "lines", "skim"), default="json",
+                        help="lines: date | place | sender | snippet. skim: numbered date, app and short snippet "
+                             f"({SKIM_WIDTH} characters plus marks). Use --limit 5 for a first look")
+    parser.add_argument("--pick", type=row_numbers, metavar="N[,N...]",
+                        help="keep numbered results from the same query, filters, sort and limit (1-based)")
+
+
+def row_numbers(value):
+    parts = value.split(",")
+    if not all(n.isdecimal() and 0 < int(n) <= MAX_ROWS for n in parts):
+        raise argparse.ArgumentTypeError("expected positive row numbers, e.g. 1,3")
+    return {int(n) for n in parts}
+
+
+def pick_rows(rows, numbers, notes):
+    if not numbers:
+        return rows
+    if max(numbers) > len(rows):
+        notes.append(f"--pick exceeded the {len(rows)} available rows; check --limit")
+    return [r for i, r in enumerate(rows, 1) if i in numbers]
 
 
 MAX_ROWS = 10 ** 9          # SQLite binds an int64: a larger number is a usage error, not an OverflowError
@@ -1090,6 +1113,8 @@ def search(app, argv):
     root = load_data_root(a.config, a.data)
     tz = parse_tz(a.tz)
     check_numbers(a)
+    if a.format == "skim":
+        a.width = min(a.width, SKIM_WIDTH)
     if a.query is not None and a.query_opt is not None:
         raise usage("give the query once: either QUERY or -q")
     query = a.query if a.query is not None else a.query_opt
@@ -1146,11 +1171,12 @@ def search(app, argv):
             del res["rows"][a.limit:]
             folded = sum(len(r.get("also", ())) for r in res["rows"])
         shown = len(res["rows"]) + folded
+        res["rows"] = pick_rows(res["rows"], a.pick, NOTES)
         if a.max_text and (cut := cut_texts(res["rows"], a.max_text, app["cut"])):
             note(f"{cut} text(s) longer than --max-text {a.max_text} were cut there (cut: true); "
                  f"--max-text 0 prints them whole")
-        if res["mode"] == "hits" and res["total"] > shown:
-            note(f"{shown} of {res['total']} rows shown: raise --limit for the rest")
+        if res["mode"] == "hits" and res["total"] > shown and not a.pick and a.format != "skim":
+            note(f"{shown} of {res['total']} {LIMIT_NOTE}")
         if folded:
             note(f"{folded} row(s) with the text of an earlier row were folded into it (also)")
         if a.fields and a.fields != "all":
@@ -1163,7 +1189,7 @@ def search(app, argv):
         if a.fields is None and a.format == "json":
             compact_rows(env["rows"], app["fields"], a.width if q is not None else 0, env, app["shared"])
             env = compact_env(env)
-        print(lines(env, a.width, (app["place"],)) if a.format == "lines" else dumps(env))
+        print(dumps(env) if a.format == "json" else lines(env, a.width, (app["place"],), a.format == "skim", a.pick))
     finally:
         con.close()
     return 0
@@ -1240,7 +1266,7 @@ def compact_env(env):
     return {k: v for k, v in out.items() if v or k not in QUIET}
 
 
-def lines(env, width=WIDTH, place=()):
+def lines(env, width=WIDTH, place=(), skim=False, pick=None):
     """--format lines: a "#" line of totals and flags (and, for search all, one per app with its notes), the notes, the
     page, then one line per row: date | [app] | the first place key the row (a context row: else its hit) holds |
     sender or role | snippet (a group or timeline row: [app] | label | n); context rows indented under their hit, the
@@ -1266,12 +1292,21 @@ def lines(env, width=WIDTH, place=()):
     out = [f"# {env.get('source')} {mode} total={env.get('total')} shown={len(rows)}{tags(env)}"]
     for app, e in apps.items():
         out.append(f"# {app}" + (f" total={e['total']}" if "total" in e else "") + tags(e))
-        out += [f"# note [{app}]: {n}" for n in e.get("notes") or []]
+        out += [f"# note [{app}]: {n}" for n in e.get("notes") or []
+                if not (skim and n.endswith(LIMIT_NOTE))]
     out += [f"# note: {n}" for n in env.get("notes") or []]
     if env.get("page"):
         out.append("# page " + json.dumps(env["page"], ensure_ascii=False))
     out = [flat(h) for h in out]        # a note, an error or an app name may hold a line break too
-    for r in rows:
-        out.append(line(r))
+    numbers = sorted(pick) if pick else range(1, len(rows) + 1)
+    for i, r in zip(numbers, rows):
+        if skim and "n" not in r:
+            text = r.get("snippet") or flat(r.get("text"))
+            if not r.get("snippet") and len(text) > width:
+                text = text[:width] + "…"
+            day = (r.get("date") or "?").split(" ", 1)[0].replace("-", "")
+            out.append(flat(f"{i} {day} {r.get('app', '')} {text}"))
+        else:
+            out.append((f"{i} " if skim else "") + line(r))
         out.extend(("> " if c.get("hit") else "  ") + line(c, r) for c in r.get("context") or [])
     return "\n".join(out)

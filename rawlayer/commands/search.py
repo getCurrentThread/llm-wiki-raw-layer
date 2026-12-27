@@ -23,7 +23,7 @@ def searched(row):
     return "\n".join([row.get("text") or "", row.get("tools") or "", *map(str, row.get("files") or ())])
 
 
-def merge(envs, limit=s.LIMIT, sort="rank", dedup=False, fields=None, max_text=0, literal=False):
+def merge(envs, limit=s.LIMIT, sort="rank", dedup=False, fields=None, max_text=0, literal=False, pick=None):
     """One envelope from each app's ({app: envelope}): the rows tagged with their app -- by date for --sort
     newest/oldest (undated rows last), timeline rows by month (the newest `limit`, as an app keeps its own: taking
     turns cut each app's newest months), else by how far each falls short of the query (fts.shortfall), the apps
@@ -49,6 +49,7 @@ def merge(envs, limit=s.LIMIT, sort="rank", dedup=False, fields=None, max_text=0
     folded = dedup and s.dedup(rows, ALSO)
     if not timeline:                    # clip_buckets cut them, and its limit 0 keeps every month
         rows = rows[:limit]
+    rows = s.pick_rows(rows, pick, notes)
     if max_text and (cut := s.cut_texts(rows, max_text, CUT)):
         notes.append(f"{cut} text(s) longer than --max-text {max_text} were cut there (cut: true); "
                      f"--max-text 0 prints them whole")
@@ -125,8 +126,8 @@ def search_all(apps, argv):
     ap.add_argument("--fields")
     ap.add_argument("--dedup", action="store_true")
     ap.add_argument("--max-text", type=int, default=s.MAX_TEXT)     # cut here, after --dedup compared the whole texts
-    ap.add_argument("--format", choices=("json", "lines"), default="json")     # the apps answer in JSON
-    ap.add_argument("--width", default=str(s.WIDTH))
+    s.output_options(ap)
+    ap.add_argument("--width", type=int, default=s.WIDTH)
     own, rest = ap.parse_known_args(argv)
     project = Path(conf.PROJECT_DIR)
     if "-h" in argv or "--help" in argv:            # no envelope: one page, every app asked for its help text
@@ -137,7 +138,7 @@ def search_all(apps, argv):
         got = each(apps, page)
         s.setup_stdio()
         print("search all: the same search in every app; it takes --limit, --sort, --fields, --dedup, --max-text,\n"
-              "--format and --width itself, and an app's own options (--guild, --team, --session, ...) fail in the other apps.\n"
+              "--format, --pick and --width itself. An app's own options (--guild, --team, --session, ...) fail in the other apps.\n"
               "It answers {\"source\": \"all\", \"total\", \"rows\" (each naming its \"app\"), \"apps\" (each app's total,\n"
               "index, notes or error), \"notes\"}. Each app's --config is supplied for you (do not pass it).\n"
               "Where and when first, then read: search all \"A OR B\" --mode timeline --format lines (hits per app and\n"
@@ -148,19 +149,21 @@ def search_all(apps, argv):
 
     # without --fields each app answers compact (core compact_rows), which the merge and --dedup read as well
     # shortcut: --max-text under --width cuts a text that kept no snippet, compact here instead if it matters
+    if own.format == "skim":
+        own.width = min(own.width, s.SKIM_WIDTH)
     full = ["--fields", "all"] if own.fields or own.format == "lines" else []
     end = rest.index("--") if "--" in rest else len(rest)       # it ends the options
-    asked = [*rest[:end], *full, "--limit", str(own.limit), "--sort", own.sort, "--width", own.width, "--json",
+    asked = [*rest[:end], *full, "--limit", str(own.limit), "--sort", own.sort, "--width", str(own.width), "--json",
              "--max-text", str(min(own.max_text, 0)), *rest[end:]]     # a negative one is the app's to refuse
     envs = each(apps, lambda app: ask(app, asked))
     s.setup_stdio()
     env = merge(envs, own.limit, own.sort, own.dedup,
                 [f.strip() for f in own.fields.split(",")] if own.fields and own.fields != "all" else None,
-                own.max_text, "--literal" in rest)
-    if not full:
+                own.max_text, "--literal" in rest, own.pick)
+    if not full and own.format == "json":
         env = s.compact_env(env)
-    print(s.lines(env, int(own.width) if own.width.isdigit() else s.WIDTH, PLACE_KEYS) if own.format == "lines"
-          else s.dumps(env))
+    print(s.dumps(env) if own.format == "json" else
+          s.lines(env, own.width, PLACE_KEYS, own.format == "skim", own.pick))
     rcs = [e.get("rc", 0) for e in envs.values()]
     return 0 if 0 in rcs else (rcs[0] if rcs else 2)
 

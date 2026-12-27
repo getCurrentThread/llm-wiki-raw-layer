@@ -14,6 +14,10 @@ Checkout: `{{PROJECT}}`. The owner's private conversations and documents (apps: 
 append-only ledgers that `{{RUN}} search all` (or `search <app>`) searches from any folder; `search --help` is the
 one page of every app's options. Inside the checkout, its `AGENTS.md` holds the rules.
 
+- For counts use `--mode count`. For discovery start with `--format skim --limit 5`. Widen the limit or narrow by
+  app and date if needed. For evidence replace `--format skim` with `--pick 1,3 --max-text 0` (example row numbers),
+  adding `--context 2` if needed. Keep the query, filters, order and limit. Verify the match again as ranks can change.
+  Never infer absence from previews.
 - Run `capture`, `collect`, `images`, `schedule` or an `admin.py` only when the owner asks. `collect` sends private
   data out of the raw layer (to the wiki vault, whose ingest sends it to an LLM), `images` sends pictures to Claude,
   and `collect --prune` deletes: only on an explicit yes. An `admin.py` writes outward (posts, channels, messages): first its read-only step or

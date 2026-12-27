@@ -50,7 +50,9 @@ Never print or read back either file.
    Read `{{DATA}}\jobs\morning-brief\out\sources.md`. If it does not exist, write nothing, say so and stop.
 3. Sweep announcements since the last brief: `--since` is the previous weekday (`<date>` minus 3 days on Monday,
    minus 1 day otherwise), as `YYYY-MM-DD`. For each search sources.md lists, with one `--in` per room it names:
-   - `python -s -B manage.py search <app> "<query>" --since <since> --in "<room>" --mode hits --limit 30 --max-text 0 --json`
+   - `python -s -B manage.py search <app> "<query>" --since <since> --in "<room>" --mode hits --limit 30 --format skim`
+   - For all clipped (… or cut), unclear or relevant rows, repeat that command replacing `--format skim` with
+     `--pick <comma-separated row numbers> --max-text 0 --json`. Check the match before using or ruling it out.
    - Keep only items that fall on `<date>` (a deadline, event or class change that day). Resolve relative dates
      ("내일", "다음주 월요일") against the message time. Re-read an unclear hit with `--context 2`.
    - Ignore messages starting with `[아침 브리핑` (earlier briefs, captured back from the self-chat).

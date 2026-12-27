@@ -57,7 +57,14 @@ python -s -B manage.py check
 
 ## 검색
 
+처음에는 `--format skim`으로 날짜와 검색어 주변 28자까지 확인합니다. 더 많은 결과가 필요하면
+`--limit`을 늘리세요. 원문은 같은 검색 조건과 순서, 건수를 유지하고 `--pick`에 결과 번호를 넣어
+읽습니다. 번호는 검색할 때마다 새로 매기므로 색인이 바뀌었다면 날짜와 내용을 다시 확인하세요.
+기본 JSON과 `--format lines`도 그대로 쓸 수 있습니다.
+
 ```powershell
+python -s -B manage.py search all "회의 OR 일정" --limit 5 --format skim
+python -s -B manage.py search all "회의 OR 일정" --limit 5 --pick 1,3 --max-text 0
 python -s -B manage.py search all "회의 OR 일정" --since 7d --sort newest --format lines
 python -s -B manage.py search mattermost "공지" --in "자료공유" --format lines
 python -s -B manage.py search kakaotalk --in "방 이름" --sort newest --format lines

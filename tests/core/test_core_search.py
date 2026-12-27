@@ -438,6 +438,23 @@ def outcome(rc, out, err):
 
 
 class TestSearch(Scenario):
+    def test_skim_then_pick(self):
+        def search(*args):
+            rc, out, err = run_search("search", "toy", "--config", self.cfg, "10월", *args)
+            self.assertEqual((rc, err), (0, ""))
+            return out
+
+        preview = search("--format", "skim")
+        self.assertIn("total=2 shown=2", preview)
+        self.assertIn("\n2 ", preview)
+        self.assertIn("\n2 ", search("--format", "skim", "--pick", "2"))
+        full = json.loads(search("--context", "1"))
+        picked = json.loads(search("--pick", "2", "--context", "1"))
+        self.assertEqual(picked["rows"], full["rows"][1:])
+        self.assertEqual(picked["total"], 2)
+        self.assertTrue(picked["rows"][0]["context"])
+        self.assertIn("--pick", search("--pick", "3"))
+
     def test_every_mode(self):
         """For the command lines of EVERY_MODE: the exit code and what it printed; a failure is one line on stderr and,
         with --json, the same message in an error object on stdout; a success prints nothing on stderr."""
@@ -486,6 +503,26 @@ SHARED = ("room", "channel", "team", "guild", "page_title", "page_id", "subject"
 
 
 class TestOutputForms(unittest.TestCase):
+    def test_skim_preserves_warnings_and_omits_body(self):
+        env = {"source": "all", "total": 3, "apps": {
+            "toy": {"total": 3, "index": {"stale": True}, "relaxed": True, "notes": ["warning"]},
+            "bad": {"error": "usage", "message": "unavailable"}},
+            "rows": [{"app": "toy", "date": "2026-03-05 07:20", "text": "long body", "snippet": "…match…"}]}
+        out = s.lines(env, skim=True)
+        for flag in ("stale", "relaxed", "warning", "unavailable", "1 20260305 toy …match…"):
+            self.assertIn(flag, out)
+        self.assertNotIn("long body", out)
+
+    def test_pick_after_merge(self):
+        def ask(app, args):
+            self.assertNotIn("--pick", args)
+            return {"mode": "hits", "total": 1, "rows": [{"date": app, "text": app}]}
+
+        with mock.patch.object(search_cmd, "ask", ask), contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = search_cmd.search_all(["a", "b"], ["word", "--sort", "newest", "--pick", "2"])
+        self.assertEqual(rc, 0)
+        self.assertEqual([r["app"] for r in json.loads(out.getvalue())["rows"]], ["a"])
+
     """The envelope's output forms and search all, over generated envelopes and rows."""
     CELLS = ("plain", "a\nb", "a\r\nb", "a | b", "", "넓은 한글 칸", "x\N{LINE SEPARATOR}y", "tab\there")
     CASES = 300

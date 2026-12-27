@@ -24,7 +24,9 @@ gives "File does not exist".
 
 - Who said what, when, how many times (a person, a date, a count, a message or mail): raw message search first:
   `{{RUN}} search all "<A OR B>" --mode timeline --format lines` (which app, which months), then that app with
-  `--since` (`search --help`; `manage.py` below is that command); the wiki only adds context. Date comparisons: the next rule.
+  `--since` and `--format skim --limit 5`. Expand as needed. Replace `--format skim` with `--pick 2,4 --max-text 0`
+  (example positions) to verify evidence with the same filters, sort and limit. The wiki only adds context.
+  `manage.py` below is that command. For date comparisons see the next rule.
 - Comparing dates across cohorts or periods (기수·학기별 날짜 비교): read the `wiki/schedules` monthly pages and
   their linked timelines first, build a table marking each date 확인 (confirmed, with its source) or 추정 (inferred),
   and go to raw search only for the blank or 추정 cells.

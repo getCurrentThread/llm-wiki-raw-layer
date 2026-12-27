@@ -29,7 +29,6 @@ from engine_types import Result, child_env
 from vault_tools import SCOPES, TOOLS, run, specs
 
 CLAUDE = pathlib.Path.home() / ".local" / "bin" / "claude.exe"
-SKILL = pathlib.Path(__file__).resolve().parents[1] / "SKILL.md"
 TOOLS_SERVER = pathlib.Path(__file__).resolve().parent / "vault_tools.py"
 SIGNIN_TIMEOUT = 40      # a check of the sign-in asks no model: it takes a second or two
 # UTF-8 bytes per answer of our tools: agy gives the model about 10 KB of one and cuts the rest away, Codex about 48 KB
@@ -136,7 +135,7 @@ def tail(fh):
 
 # ---------- Claude Code ----------
 
-def argv(text, model, scope):
+def argv(text, model, scope, rules_file):
     """The claude command line for prompt `text`. --restricted already confines the file tools to the vault; Read is
     scoped too, so a prompt-injected source cannot make the model read a token or key outside it. Reads inside the
     working folder need no allow rule, so only a deny rule keeps Read (and, best-effort, Grep and Glob) out of raw/ in a
@@ -151,7 +150,7 @@ def argv(text, model, scope):
             "--disallowedTools", *([] if raw else ["Read(./raw/**)"]),
             *(f"{tool}(./wiki/{x})" for glob in scope.denied for x in spellings(glob) for tool in ("Write", "Edit")),
             "--permission-mode", "dontAsk", "--no-session-persistence",
-            "--append-system-prompt-file", str(SKILL), "--output-format", "json"]
+            "--append-system-prompt-file", str(rules_file), "--output-format", "json"]
 
 
 def spellings(glob):
@@ -188,9 +187,13 @@ def claude_code(job, fake=None):
         env.update(ANTHROPIC_BASE_URL=fake.url, ANTHROPIC_API_KEY="fake-not-a-key", CLAUDE_CONFIG_DIR=str(fake.home),
                    ANTHROPIC_CONFIG_DIR=str(fake.home), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
                    CLAUDE_CODE_MAX_RETRIES="0")
-    with started(argv(job.text, job.model, job.scope), env, job.vault, job.timeout, stdin=subprocess.DEVNULL,
-                 stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
-        out, err = p.communicate()
+    with tempfile.TemporaryDirectory() as work:
+        rules = pathlib.Path(work) / "rules.md"
+        rules.write_text(job.rules, encoding="utf-8", newline="\n")
+        cmd = argv(job.text, job.model, job.scope, rules)
+        with started(cmd, env, job.vault, job.timeout, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                     stderr=subprocess.PIPE) as p:
+            out, err = p.communicate()
     if p.late.is_set():
         return result("claude-code", "timeout", f"no answer in {job.timeout:.0f} s", model=job.model)
     try:

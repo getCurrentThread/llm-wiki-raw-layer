@@ -24,14 +24,13 @@ import datetime
 import json
 import os
 import pathlib
-import re
 import sys
 from collections.abc import Callable
 
 import engine_api
 import engine_cli
 from engine_types import Job, Result
-from vault_tools import write
+from vault_tools import SCOPES, write
 
 DATA = pathlib.Path.home() / "llm-wiki-data"
 SKILL = pathlib.Path(__file__).resolve().parents[1] / "SKILL.md"
@@ -214,6 +213,25 @@ def set_cap(data, usd):
 
 # ---------- a run ----------
 
+def _rules():
+    """Only the skill sections for this job. A renamed or missing section must never silently drop a rule."""
+    sections = {}
+    for block in SKILL.read_text(encoding="utf-8").split("\n## ")[1:]:
+        title, _, body = block.partition("\n")
+        if title in sections or not body.strip():
+            raise Refused("setup", f"SKILL.md의 섹션이 중복되거나 비어 있습니다: {title}")
+        sections[title] = "## " + block.strip()
+    jobs = {"ingest": ("Ingest rules", "Headless batch run", "Oversize parts"), "digest": ("Digest run",)}
+    rules = {}
+    for name, titles in jobs.items():
+        try:
+            parts = [sections[t] for t in ("Headless calls", *titles, "Cautions")]
+        except KeyError as e:
+            raise Refused("setup", f"SKILL.md에 필요한 섹션이 없습니다: {e}") from e
+        rules[SCOPES[name]] = "\n\n".join([f"# Second brain: {name.title()}", *parts])
+    return rules
+
+
 class Session:
     """The calls of one run, all by one engine. `left_usd` is what those of an API engine may still cost: a call whose
     cost is not known counts as all of it. After an `unsafe` or `costly` end, or with nothing left, it makes no further
@@ -222,15 +240,15 @@ class Session:
     def __init__(self, engine, model, key="", cap_usd=0.0):
         self.engine, self.model, self.left_usd, self._cap = engine, model, cap_usd, cap_usd
         self._key, self._over = key, None
-        # the CLIs take the file, the others its text: without the frontmatter, which is for the choice of a skill
-        self._rules = re.sub(r"\A---\n.*?\n---\n", "", SKILL.read_text(encoding="utf-8"), flags=re.S)
+        self._rules = _rules()
 
     def __call__(self, vault, text, scope):
         """The Result of one call: `text` in `vault`, with the tools of `scope`."""
         if self._over:
             return self._over
         e, whole = ENGINES[self.engine], self.left_usd == self._cap
-        r = e.call(Job(vault.resolve(), text, self._rules, scope, self.model, CALL_TIMEOUT, self._key, self.left_usd))
+        r = e.call(Job(vault.resolve(), text, self._rules[scope], scope, self.model, CALL_TIMEOUT, self._key,
+                       self.left_usd))
         end = "costly" if r.end == "cap" and whole and r.turns else r.end
         r = dataclasses.replace(r, end=end, engine=self.engine, model=r.model or self.model)
         if e.billed:

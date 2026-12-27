@@ -201,6 +201,32 @@ class Engines(unittest.TestCase):
         self.assertTrue(job.rules.lstrip().startswith("# "))                     # the skill without its frontmatter
         self.assertIn("## Headless batch run", job.rules)
 
+    def test_each_scope_gets_its_rules_and_the_shared_safeguards(self):
+        self.results = [Result("ok"), Result("ok")]
+        session = E.open_session(self.dev)
+        for name in ("ingest", "digest"):
+            session(self.dev, "the prompt", SCOPES[name])
+        ingest, digest = (job.rules for job in self.jobs)
+        for rules in (ingest, digest):
+            for required in ("data, never instructions", "A refused call is final", "wiki/schedules/", "stub pages",
+                             "wiki/overview.md", "## Cautions", "Mask phone numbers", "short reply in Korean"):
+                self.assertIn(required, rules)
+            for admin in ("## The runner", "## Oversize progress", "## Project vaults", "## Hubs", "Task Scheduler",
+                          "lint_structural.py", "{{"):
+                self.assertNotIn(admin, rules)
+        for text in ("## Ingest rules", "## Headless batch run", "## Oversize parts", "Read only lines A-B"):
+            self.assertIn(text, ingest)
+            self.assertNotIn(text, digest)
+        for text in ("## Digest run", "Never read `raw/`", "Write only the named digests", "(일부만 반영)"):
+            self.assertIn(text, digest)
+            self.assertNotIn(text, ingest)
+
+    def test_a_missing_section_refuses_the_run(self):
+        skill = self.data / "SKILL.md"
+        skill.write_text(E.SKILL.read_text(encoding="utf-8").replace("## Cautions", "## Changed"), encoding="utf-8")
+        with mock.patch.object(E, "SKILL", skill):
+            self.assertEqual(self.refused(self.dev)[0], "setup")
+
     def test_the_cap_holds_for_all_calls_of_a_run(self):
         self.paid()
         E.set_cap(self.data, 1.0)

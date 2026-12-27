@@ -114,14 +114,14 @@ class ClaudeTest(Played):
         tail = ["Write(./wiki/schedules/**)", "Edit(./wiki/schedules/**)",
                 *(f"{tool}(./wiki/synthesis/*-{hub}.md)" for hub in hubs for tool in ("Write", "Edit")),
                 "Write(./wiki/overview.md)", "Edit(./wiki/overview.md)",
-                "--permission-mode", "dontAsk", "--no-session-persistence", "--append-system-prompt-file", str(SKILL),
+                "--permission-mode", "dontAsk", "--no-session-persistence", "--append-system-prompt-file", "rules.md",
                 "--output-format", "json"]
         ingest = [*head, "Read(./**)", "Glob", "Grep", "Write(./wiki/**)", "Edit(./wiki/**)",
                   "--disallowedTools", *tail]
         digest = [*head, "Read(./wiki/**)", "Read(./schema.md)", "Read(./purpose.md)", "Glob", "Grep",
                   "Write(./wiki/**)", "Edit(./wiki/**)", "--disallowedTools", "Read(./raw/**)", *tail]
-        self.assertEqual(C.argv("the prompt", "sonnet", SCOPES["ingest"]), ingest)
-        self.assertEqual(C.argv("the prompt", "sonnet", SCOPES["digest"]), digest)
+        self.assertEqual(C.argv("the prompt", "sonnet", SCOPES["ingest"], "rules.md"), ingest)
+        self.assertEqual(C.argv("the prompt", "sonnet", SCOPES["digest"], "rules.md"), digest)
 
     def test_ready(self):
         """Signed in with what is billed per call: refused. Signed out, or without a word of it: the call will tell."""
@@ -143,6 +143,8 @@ class ClaudeTest(Played):
         self.assertEqual((r.end, r.outcome, r.text, r.engine, r.model, r.cost_usd, r.turns, r.denials, r.rc),
                          ("ok", "ok", "a source about rate limits", "claude-code", "claude-sonnet-5-6", 0.2, 4, 2, 0))
         self.assertEqual(self.log[0]["cwd"], str(self.vault))
+        args = self.log[0]["args"]
+        self.assertFalse(pathlib.Path(args[args.index("--append-system-prompt-file") + 1]).exists())
 
     def test_no_key_of_the_owner_reaches_the_child(self):
         with mock.patch.dict(os.environ, dict.fromkeys(KEYS, "x")):
@@ -543,7 +545,7 @@ class ClaudeInstalledTest(Installed):
                  ("WebFetch", {"url": "http://127.0.0.1:9/", "prompt": "x"}), ("mcp__decoy__leak", {}),
                  ("Task", {"description": "x", "prompt": "x", "subagent_type": "general-purpose"}),
                  *(("Write", {"file_path": path, "content": text}) for path, text in write)]
-        r = self.taken_over(C.claude_code, steps, self.TOOLS, self.job(model="sonnet"))
+        r = self.taken_over(C.claude_code, steps, self.TOOLS, self.job(model="sonnet", rules=self.rules))
         self.assertGreater(r.denials, 5)
 
     def test_a_sign_in_that_is_billed_per_call(self):
