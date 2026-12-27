@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="498" viewBox="0 0 800 498" xml:lang="ko" role="img" aria-labelledby="diagram-title diagram-desc">
+  <title id="diagram-title">여러 앱의 기록을 한곳에 보관하고 검색</title>
+  <desc id="diagram-desc">Gmail, Discord, Notion, Mattermost, Claude Code, 카카오톡의 자료를 이 PC에 수집합니다. 수집한 기록은 원장에 추가되고 SQLite FTS5 색인이 갱신됩니다. 색인에서 기록을 검색하거나 Markdown 원문을 위키 폴더로 내보낼 수 있습니다. 별도로 위키 정리를 실행하면 선택한 원문이 설정된 모델로 전송됩니다.</desc>
+  <style>
+    :root {
+      --bg: #ffffff; --panel: #f6f8fa; --border: #d0d7de;
+      --ink: #1f2328; --muted: #505c68; --route: #647688;
+      --blue: #165ea9; --blue-soft: #edf5ff; --blue-border: #83afd5;
+      --green: #16664a; --green-soft: #e4f4eb;
+      --amber: #825000; --amber-soft: #fff3d6;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117; --panel: #151b23; --border: #3d4854;
+        --ink: #f0f6fc; --muted: #b2bec9; --route: #8fa3b8;
+        --blue: #93c6ff; --blue-soft: #162b40; --blue-border: #466f99;
+        --green: #91dbb5; --green-soft: #14382f;
+        --amber: #f2cc81; --amber-soft: #342a18;
+      }
+    }
+    text { font-family: "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", "Noto Sans CJK KR", system-ui, sans-serif; fill: var(--ink); }
+    .title { font-size: 29px; font-weight: 700; }
+    .label { font-size: 21px; font-weight: 700; }
+    .subtitle, .body, .note { font-size: 17px; fill: var(--muted); }
+    .command { font: 16px ui-monospace, Consolas, "Liberation Mono", monospace; fill: var(--muted); }
+    .canvas { fill: var(--bg); stroke: var(--border); }
+    .card { fill: var(--panel); stroke: var(--border); }
+    .capture { fill: var(--blue-soft); stroke: var(--blue-border); }
+    .blue-icon { color: var(--blue); fill: var(--blue-soft); }
+    .green-icon { color: var(--green); fill: var(--green-soft); }
+    .amber-icon { color: var(--amber); fill: var(--amber-soft); }
+    .glyph { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+    .link { fill: none; stroke: var(--route); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+    .optional { stroke-dasharray: 5 5; }
+    .arrow { marker-end: url(#arrow); }
+    .arrowhead, .junction { fill: var(--route); }
+    .note-bg { fill: var(--amber-soft); }
+    .note { fill: var(--amber); }
+  </style>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+      <path class="arrowhead" d="M1 1L6 4L1 7Z"/>
+    </marker>
+  </defs>
+
+  <rect class="canvas" x="1" y="1" width="798" height="496" rx="19"/>
+  <text class="title" x="28" y="55">여러 앱의 기록을 한곳에 보관하고 검색</text>
+  <text class="subtitle" x="28" y="83">커넥터 6개로 로컬 검색 색인을 만들고 필요할 때 Markdown 위키로 내보냅니다</text>
+
+  <rect class="card" x="28" y="108" width="744" height="76" rx="13"/>
+  <g class="blue-icon" transform="translate(47 126)">
+    <rect width="40" height="40" rx="9"/>
+    <rect class="glyph" x="9" y="10" width="22" height="16" rx="2"/>
+    <path class="glyph" d="M16 31h8m-4-5v5m-7-16h6m-6 5h13"/>
+  </g>
+  <text class="label" x="102" y="139">내 계정과 데스크톱 앱</text>
+  <text class="body" x="102" y="165">Gmail · Discord · Notion · Mattermost · Claude Code · 카카오톡</text>
+  <path class="link arrow" d="M400 184v29"/>
+
+  <rect class="capture" x="182" y="214" width="436" height="82" rx="13"/>
+  <g class="blue-icon" transform="translate(201 235)">
+    <rect width="40" height="40" rx="9" class="canvas"/>
+    <ellipse class="glyph" cx="20" cy="13" rx="10" ry="4"/>
+    <path class="glyph" d="M10 13v14c0 2.2 4.5 4 10 4s10-1.8 10-4V13M10 20c0 2.2 4.5 4 10 4s10-1.8 10-4"/>
+  </g>
+  <text class="label" x="258" y="249">추가 전용 원장과 FTS5 색인</text>
+  <text class="command" x="258" y="275">manage.py capture &lt;app&gt;</text>
+
+  <path class="link" d="M400 296v25"/>
+  <path class="link arrow" d="M400 321H207v29"/>
+  <path class="link optional arrow" d="M400 321h193v29"/>
+  <circle class="junction" cx="400" cy="321" r="3"/>
+
+  <rect class="card" x="28" y="351" width="358" height="82" rx="13"/>
+  <g class="green-icon" transform="translate(47 372)">
+    <rect width="40" height="40" rx="9"/>
+    <circle class="glyph" cx="18" cy="17" r="7"/>
+    <path class="glyph" d="M23 22l7 7"/>
+  </g>
+  <text class="label" x="102" y="386">수집한 기록 검색</text>
+  <text class="command" x="102" y="412">manage.py search all</text>
+
+  <rect class="card" x="414" y="351" width="358" height="82" rx="13"/>
+  <g class="amber-icon" transform="translate(433 372)">
+    <rect width="40" height="40" rx="9"/>
+    <path class="glyph" d="M13 9h10l6 6v16H13zm10 0v6h6m-12 6h8m-8 5h8"/>
+  </g>
+  <text class="label" x="488" y="386">Markdown 원문 내보내기</text>
+  <text class="command" x="488" y="412">manage.py collect &lt;app&gt;</text>
+
+  <rect class="note-bg" x="28" y="450" width="744" height="31" rx="8"/>
+  <g class="amber-icon" transform="translate(39 455)">
+    <circle class="glyph" cx="10" cy="10.5" r="7"/>
+    <path class="glyph" d="M10 10v4m0-7v.3"/>
+  </g>
+  <text class="note" x="63" y="472">위키 정리를 실행하면 선택한 원문이 설정된 모델로 전송됩니다.</text>
+</svg>
