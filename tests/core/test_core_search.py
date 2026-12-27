@@ -812,6 +812,24 @@ class TestOutputForms(unittest.TestCase):
                 self.assertEqual((a.query, a.limit, a.json, a.max_text, a.sort),
                                  ("-w b" if "--" in argv else "b", 3, True, 0, "rank"))
 
+    def test_search_all_passes_on_a_query_that_starts_with_a_dash(self):
+        """What follows a "--" is the query, for every app's own parser too: nothing the command adds comes after it."""
+        asked = []
+
+        def ask(app, argv, run=None):
+            asked.append(s.search_parser(APP).parse_args(argv))
+            return {"total": 0, "rows": [], "notes": []}
+        for argv in (["--", "-foo"], ["--limit", "3", "--literal", "--", "-foo"],
+                     ["--", "--help"], ["--", "--literal"], ["x", "--"]):
+            with self.subTest(argv=argv), mock.patch.object(search_cmd, "ask", ask), \
+                    mock.patch.object(search_cmd, "merge", wraps=search_cmd.merge) as merge, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(search_cmd.search_all(["toy"], argv), 0)
+                self.assertIs(merge.call_args[0][-2], "--literal" in argv[:argv.index("--")])
+        self.assertEqual([(a.query, a.limit, a.json) for a in asked], [
+            ("-foo", 20, True), ("-foo", 3, True), ("--help", 20, True), ("--literal", 20, True),
+            ("x", 20, True)])
+
     def test_cut_texts(self):
         """For all rows (context rows nested in them) holding strings, other values or none under "text", "tools",
         "recipients" and other keys, and n in 1..5: cut_texts leaves every such string at most n + 1 long, cuts the

@@ -203,9 +203,10 @@ class TestApplier(unittest.TestCase):
         appfix.fold_manifest(self.con, kakao.APP, self.st, 1, [self.rec("backup_decrypted", key, 1, native={"message": "원문 텍스트", "type": 1})])
         self.assertEqual(self.con.execute("SELECT origins, gone, message, deleted FROM kakao").fetchone(), (BACKUP, 0, "원문 텍스트", 0))
         appfix.fold_manifest(self.con, kakao.APP, self.st, 2, [self.rec("backup_decrypted", key, 1, native={"message": "다른 것"}),   # stale rev
+                                             self.rec("backup_decrypted", key, 2 ** 63, native={"message": "큰 것"}),    # no rev of SQLite
                                              None])                                                              # no shape
         counts = dict(self.con.execute("SELECT k, n FROM counts"))
-        self.assertEqual((counts["stale_rev"], counts["bad_record"]), (1, 1))
+        self.assertEqual((counts["stale_rev"], counts["bad_record"]), (1, 2))
         appfix.fold_manifest(self.con, kakao.APP, self.st, 3, [self.rec("backup_decrypted", key, 2, op="purged")])
         origins, _gone, message, _d = self.con.execute("SELECT origins, gone, message, deleted FROM kakao").fetchone()
         self.assertEqual((origins & BACKUP, message), (0, ""))

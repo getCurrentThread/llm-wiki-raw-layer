@@ -60,7 +60,6 @@ import sqlite3
 from appkit.images import compose
 from rawlayer.capture.canon import as_int, as_str
 from rawlayer.core import search as s
-from rawlayer.core.ledger import OPS
 from rawlayer.search import fts as tx
 
 RANK = {"edb": 0, "backup_decrypted": 2}   # text, best first; bit 1 is retired, the index on disk uses these values
@@ -156,13 +155,11 @@ def by_name(con, sql, params=()):
 def fold(con, rec, seq, st):
     """One ledger record into ksrc and texts (a message), room_src (a room) or img_text (a photo's text)."""
     c = st["counts"]
-    if not isinstance(rec, dict):
+    if not s.is_record(rec, (*RANK, IMAGES)) or not isinstance(rec.get("key"), str):
         c["bad_record"] += 1
         return
-    kind, origin, op, rev, key = rec.get("kind"), rec.get("origin"), rec.get("op"), rec.get("rev"), rec.get("key")
-    if origin not in (*RANK, IMAGES) or op not in OPS or not s.is_int(rev) or not isinstance(key, str):
-        c["bad_record"] += 1
-    elif origin == IMAGES:
+    kind, origin, op, rev, key = rec.get("kind"), rec["origin"], rec["op"], rec["rev"], rec["key"]
+    if origin == IMAGES:
         fold_img(con, rec, seq, op, rev, key, st)
     elif kind == "msg":
         fold_msg(con, rec, seq, origin, op, rev, key, st)

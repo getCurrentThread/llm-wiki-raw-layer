@@ -144,8 +144,9 @@ class TestApplier(unittest.TestCase):
         for seq, r in ((1, rec(key, 1, native={"message": "원문 텍스트", "channel_id": "c1", "create_at": 1})),
                        (2, rec(key, 1, native={"message": "다른 것"}))):     # a stale rev changes nothing
             fold(con, st, seq, [r])
-        self.assertEqual((row(), dict(con.execute("SELECT k, n FROM counts"))["stale_rev"]),
-                         ((1, 0, "원문 텍스트", "c1"), 1))
+        fold(con, st, 2, [rec(key, 2 ** 63, native={"message": "큰 것"})])       # nor one that SQLite cannot store
+        counts = dict(con.execute("SELECT k, n FROM counts"))
+        self.assertEqual((row(), counts["stale_rev"], counts["bad_record"]), ((1, 0, "원문 텍스트", "c1"), 1, 1))
         for seq, op, expected in ((3, "absent", (0, 1, "원문 텍스트", "c1")), (4, "purged", (0, 1, "", "c1"))):
             fold(con, st, seq, [rec(key, seq - 1, op=op)])
             self.assertEqual(row(), expected)

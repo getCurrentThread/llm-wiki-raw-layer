@@ -130,7 +130,9 @@ def search_all(apps, argv):
     ap.add_argument("--width", type=int, default=s.WIDTH)
     own, rest = ap.parse_known_args(argv)
     project = Path(conf.PROJECT_DIR)
-    if "-h" in argv or "--help" in argv:            # no envelope: one page, every app asked for its help text
+    end = rest.index("--") if "--" in rest else len(rest)
+    options, query = rest[:end], rest[end:]
+    if "-h" in options or "--help" in options:            # no envelope: one page, every app asked for its help text
         def page(app):
             return subprocess.run([sys.executable, "-s", "-B", str(project / "manage.py"), "search", app, "--help"],
                                   cwd=project, capture_output=True, encoding="utf-8", errors="replace",
@@ -152,14 +154,13 @@ def search_all(apps, argv):
     if own.format == "skim":
         own.width = min(own.width, s.SKIM_WIDTH)
     full = ["--fields", "all"] if own.fields or own.format != "json" else []
-    end = rest.index("--") if "--" in rest else len(rest)       # it ends the options
-    asked = [*rest[:end], *full, "--limit", str(own.limit), "--sort", own.sort, "--width", str(own.width), "--json",
-             "--max-text", str(min(own.max_text, 0)), *rest[end:]]     # a negative one is the app's to refuse
+    asked = [*options, *full, "--limit", str(own.limit), "--sort", own.sort, "--width", str(own.width), "--json",
+             "--max-text", str(min(own.max_text, 0)), *(query if len(query) > 1 else [])]     # a negative one is the app's to refuse
     envs = each(apps, lambda app: ask(app, asked))
     s.setup_stdio()
     env = merge(envs, own.limit, own.sort, own.dedup,
                 [f.strip() for f in own.fields.split(",")] if own.fields and own.fields != "all" else None,
-                own.max_text, "--literal" in rest, own.pick)
+                own.max_text, "--literal" in options, own.pick)
     if not full and own.format == "json":
         env = s.compact_env(env)
     print(s.dumps(env) if own.format == "json" else

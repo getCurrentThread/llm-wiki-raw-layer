@@ -54,7 +54,6 @@ import re
 from appkit.images import compose
 from rawlayer.capture.canon import as_int
 from rawlayer.core import search as s
-from rawlayer.core.ledger import OPS
 from rawlayer.search import fts as tx
 
 ORIGINS = ("mm_archive", "mm_image_text")
@@ -203,13 +202,10 @@ def native(rec, counts):
 def fold(con, rec, seq, st):
     """One ledger record into matter, ch_src, users, blobs or img_text; odd values are counted, never raised."""
     c = st["counts"]
-    if not isinstance(rec, dict):
+    if not s.is_record(rec, ORIGINS) or not isinstance(rec.get("key"), str):
         c["bad_record"] += 1
         return
-    op, rev, key = rec.get("op"), rec.get("rev"), rec.get("key")
-    if rec.get("origin") not in ORIGINS or op not in OPS or not s.is_int(rev) or not isinstance(key, str):
-        c["bad_record"] += 1
-        return
+    op, rev, key = rec["op"], rec["rev"], rec["key"]
     m = KEY.fullmatch(key)
     if m is None or rec.get("kind") != m[1]:
         c["bad_key"] += 1
