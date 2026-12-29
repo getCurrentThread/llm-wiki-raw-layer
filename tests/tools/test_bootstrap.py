@@ -73,6 +73,7 @@ class NextStep(unittest.TestCase):
 
     def test_a_task_of_launchd_which_forgets_its_runs_at_each_sign_in(self):
         done, never = {"5.10": {"at": "2026-10-01T00:00:00Z"}}, TASK | {"never_ran": True}
+        self.enterContext(mock.patch.object(B, "_of_windows", return_value=None))
         with mock.patch.object(B, "MAC", True):
             for name, over, want in (("installed", {"task": never}, "5.8"), ("ran", {}, "5.10"),
                                      ("recorded", {"checkpoints": done}, "8"),
@@ -438,6 +439,8 @@ class Pc(Home):
     def test_a_checkout_of_another_account(self):
         """git answers nothing about it but where it is told to trust the folder, as capture tells it."""
         repo = self.home / "checkout"
+        self.enterContext(mock.patch.dict(os.environ, {     # a PC may trust every folder
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(self.home / "no.gitconfig")}))
         subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
         self.enterContext(mock.patch.object(B, "PROJECT", repo))
         for env, checkout, problem in (

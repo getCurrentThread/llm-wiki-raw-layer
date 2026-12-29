@@ -71,6 +71,8 @@ class Ingest(unittest.TestCase):
         self.state = self.data / "jobs/ingest"
         self.site = server.Site(self.data)
         self.enterContext(mock.patch.dict(os.environ, {fixtures.HOME: str(home)}))
+        self.admin = schedule.elevated()
+        self.enterContext(mock.patch.object(schedule, "elevated", return_value=False))
         self.addCleanup(self.finish)
 
     def finish(self):
@@ -290,6 +292,8 @@ class Ingest(unittest.TestCase):
         self.assertEqual(self.look()["plan"]["calls"], 2)
 
     def test_a_run_outlives_its_server(self):
+        if self.admin:
+            self.skipTest("the viewer is a process of its own here, and as administrator it starts no run")
         (self.play / "wait").touch()
         with self.view() as ask:
             self.assertEqual(ask("POST", {**ASK, "calls": 1}), (202, {"started": True}))

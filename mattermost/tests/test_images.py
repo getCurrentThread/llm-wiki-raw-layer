@@ -6,6 +6,7 @@ import io
 import json
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from appkit import archive, images as step
@@ -33,6 +34,7 @@ class Images(unittest.TestCase):
     def setUp(self):
         self.fx = Fixture()
         self.addCleanup(h.force_rmtree, self.fx.base)
+        self.enterContext(mock.patch.object(step, "CLAUDE", Path(__file__)))        # never started here
         self.fx.write_config(mm_url="https://mm.example", mm_images_include=["개발 채널"])
         self.posts, self.asked, self.sent = [], [], []  # the archive; the server paths fetched; the [file=N] lines sent
 

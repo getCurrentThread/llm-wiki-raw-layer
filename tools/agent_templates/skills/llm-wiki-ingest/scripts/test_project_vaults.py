@@ -49,7 +49,7 @@ class ProjectVaultsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        r = pathlib.Path(self.tmp.name)
+        r = pathlib.Path(self.tmp.name).resolve()       # as git says it
         home, data = r / "home", r / "home" / "data"
         self.home, self.data = home, data
         self.db = data / "dev-brain"

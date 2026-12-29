@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest import mock
 
 from appkit import images as step
@@ -38,6 +39,7 @@ class Images(unittest.TestCase):
     def setUp(self):
         self.fx = Fixture()
         self.addCleanup(h.force_rmtree, self.fx.base)
+        self.enterContext(mock.patch.object(step, "CLAUDE", Path(__file__)))        # never started here
         make_room(self.fx.backup / "301.sqlite", 301, 0)        # what titles the room
         (self.fx.backup / "_manifest.json").write_text(json.dumps({"decrypted": [{"chatId": "301", "title": "우리 반"}]}), encoding="utf-8")
         self.fx.config_path.write_text(json.dumps({**json.loads(self.fx.config_path.read_text(encoding="utf-8")),

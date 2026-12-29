@@ -86,6 +86,7 @@ class Played(Case):
         started = C.started
         self.enter(mock.patch.object(C, "started", lambda cmd, *a, **k: started(
             [sys.executable, "-I", "-S", "-B", str(self.tmp / "cli.py"), *cmd[1:]], *a, **k)))
+        self.enter(mock.patch.object(C, "CLAUDE", self.tmp / "cli.py"))
         self.enter(mock.patch.object(C, "codex_exe", lambda: "codex"))
         self.enter(mock.patch.object(C, "agy_exe", lambda: "agy"))
 

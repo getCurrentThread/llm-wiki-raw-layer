@@ -75,7 +75,7 @@ class Agents(S.Case):
                          (LABEL, [1, 4, 7, 10, 13, 16, 19, 22], {14}))
         self.assertEqual(agent["ProgramArguments"][-7:],
                          ["-s", "-B", str(Path(conf.PROJECT_DIR, "manage.py")), "capture", "toy", "--config",
-                          str(self.fx.config_path)])
+                          str(self.fx.config_path.resolve())])
         self.assertEqual(agent["ProgramArguments"][4], str(2 * 3600))
         lint = subprocess.run(["/usr/bin/plutil", "-lint", str(self.file)], capture_output=True, check=False)
         self.assertEqual((lint.returncode, self.file.stat().st_mode & 0o777), (0, 0o644))

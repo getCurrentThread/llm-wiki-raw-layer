@@ -22,6 +22,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24              # the viewer uses RegExp.escape
       - run: python -s -m pip install pycryptodome
       - run: python -s -B manage.py test
       - run: python -s -B manage.py check
@@ -46,8 +49,8 @@ jobs:
             echo '{"type": "user", "sessionId": "'$id'", "uuid": "00000000-0000-4000-8000-00000000000'$n'", "timestamp": "2026-01-0'$n'T00:00:00.000Z", "cwd": "/toy", "message": {"content": "invented note '$n'"}}'
           done > ~/.claude/projects/toy/$id.jsonl
       - name: Set up, capture and search
-        working-directory: /Users/runner/llm-wiki-raw-layer
         run: |
+          cd ~/llm-wiki-raw-layer
           python -s -B tools/bootstrap.py doctor || test $? = 3
           python -s -B manage.py setup claudecode
           test "$(readlink ~/llm-wiki-data)" = llm-wiki-data.noindex
@@ -57,8 +60,8 @@ jobs:
           python -s -B manage.py search claudecode invented --mode count --json
           python -s -B tools/bootstrap.py config set claudecode cc_sync true
       - name: Schedule, run once and remove
-        working-directory: /Users/runner/llm-wiki-raw-layer
         run: |
+          cd ~/llm-wiki-raw-layer
           log=~/llm-wiki-data/raw/claudecode/reports/task.log
           python -s -B manage.py schedule install claudecode
           runs() { cat "$log" 2>/dev/null | grep -c 'step=index rc=0' || true; }
@@ -74,7 +77,7 @@ jobs:
           python -s -B manage.py schedule remove claudecode
           test ! -e ~/Library/LaunchAgents/llm-wiki.claudecode-capture.plist
       - name: What a Mac does not support says so
-        working-directory: /Users/runner/llm-wiki-raw-layer
         run: |
+          cd ~/llm-wiki-raw-layer
           python -s -B manage.py setup kakaotalk 2>&1 | tee said.txt || true
           grep -q 'not supported on macOS' said.txt

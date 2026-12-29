@@ -400,7 +400,7 @@ def run_batch(vault, state, batch, today, reject_dir, session, part=None, *, all
     index.md or log.md gets the old file back (the new text goes to a folder of its own under reject_dir). The sources
     a damaged page names are not done; none of the batch is when index.md or log.md lost a line, or a damaged page names
     none of them."""
-    info = None
+    vault, info = vault.resolve(), None     # one name for each page: on a Mac the data folder is behind a link
     if part is not None:
         e = state["files"][batch[0]]
         info = {"i": part + 1, "n": e["parts_total"], "a": e["ranges"][part][0], "b": e["ranges"][part][1],
@@ -412,9 +412,9 @@ def run_batch(vault, state, batch, today, reject_dir, session, part=None, *, all
     text = prompt(batch, today, info)
     packet = None
     if allow_draft and part is None and getattr(session, "can_draft", False) is True:
-        packet = source_draft.prepare(vault.resolve(), batch, today, kept)
+        packet = source_draft.prepare(vault, batch, today, kept)
     if packet:
-        r, calls, verified = source_draft.process(session, vault.resolve(), packet)
+        r, calls, verified = source_draft.process(session, vault, packet)
     else:
         r, calls, verified = session(vault, text, SCOPES["ingest"]), 1, False
     result = r.outcome

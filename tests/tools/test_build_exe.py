@@ -117,7 +117,8 @@ class Runtime(Build):
 class Start(Build):
     def test_the_exe_and_the_shortcut_start_the_same(self):
         """the exe as it is built, on this Python's DLL, in a folder whose manage.py writes down what it was given."""
-        home = self.home / "위키 folder"
+        # Windows makes a shortcut in a folder whose name the code page of the PC has
+        home = self.home / ("위키 folder" if "위키".encode("mbcs", "replace") != b"??" else "wiki folder")
         (home / "runtime").mkdir(parents=True)
         for name in ("python314.dll", "vcruntime140.dll"):
             shutil.copy(BASE / name, home / "runtime")
