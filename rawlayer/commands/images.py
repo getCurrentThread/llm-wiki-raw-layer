@@ -22,6 +22,7 @@ Exit codes: 0 ok | 2 refused (config, app, index, LocalSystem, no claude.exe, no
 import argparse
 import importlib
 import importlib.util
+import os
 import sys
 import time
 
@@ -63,7 +64,8 @@ def main(argv=None):
             raise s.usage(f"{app.INCLUDE} is empty in the config: it names the rooms or channels whose pictures may go "
                           "to Claude")
         if not a.dry_run and not images.CLAUDE.is_file():
-            raise s.usage("Claude Code is not at ~/.local/bin/claude.exe")
+            raise s.usage("Claude Code is not installed (~/.local/bin/claude)" if os.name != "nt" else
+                          "Claude Code is not at ~/.local/bin/claude.exe")
         con, _meta, _fresh = s.open_search(cfg.data_root, s.complete(registry.search_modules()[a.app].APP))
         try:
             pictures = [p for p in app.pictures(cfg, con, int(time.time() * 1000))

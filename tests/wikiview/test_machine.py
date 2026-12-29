@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.request import Request, urlopen
 
+from rawlayer import launchd
 from tests.wikiview import edge, fixtures
 from wikiview import machine, server
 
@@ -57,15 +58,16 @@ class Pc(unittest.TestCase):
     def setUp(self):
         self.disk = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-pc-", ignore_cleanup_errors=True)))
         self.registry, self.says, self.started = Registry(), {}, []
-        for patch in (mock.patch.object(machine, "winreg", self.registry),
+        for patch in (mock.patch.object(machine, "winreg", self.registry, create=True),
                       mock.patch.dict(sys.modules, winreg=self.registry), mock.patch.dict(os.environ, PATH=""),
+                      mock.patch.object(launchd, "PATH", str(self.disk / "homebrew")),
                       mock.patch.object(engine_cli, "CLAUDE", self.disk / "claude.exe"),
                       mock.patch.object(machine, "RUNTIME", self.disk / "runtime"),
                       mock.patch.object(subprocess, "run", self.run_program)):
             self.enterContext(patch)
 
     def run_program(self, argv, **how):
-        self.assertTrue(how["creationflags"] & subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(how["creationflags"], getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.assertLessEqual(how["timeout"], 60)
         self.started.append(Path(argv[0]))
         said = self.says.get(self.started[-1], FileNotFoundError())
@@ -93,6 +95,7 @@ class Pc(unittest.TestCase):
         return {p["id"]: (p["state"], p["version"]) for p in machine.machine()}
 
 
+@unittest.skipUnless(os.name == "nt", "the programs of Windows")
 class Programs(Pc):
     def test_nothing_is_there(self):
         programs = machine.machine()
@@ -140,6 +143,7 @@ class Programs(Pc):
         self.assertEqual(self.states()["claude"], ("missing", None))
 
 
+@unittest.skipUnless(os.name == "nt", "the registry")
 class Pythons(Pc):
     def test_the_newest_of_several(self):
         self.python("3.9.13", "HKCU")
@@ -165,6 +169,22 @@ class Pythons(Pc):
         self.python("3.12.4").unlink()
         self.assertEqual(self.states()["python"], ("missing", None))
         self.assertNotIn("python.exe", [exe.name for exe in self.started])
+
+
+@unittest.skipUnless(sys.platform == "darwin", "the programs of a Mac")
+class Mac(Pc):
+    def test_what_is_there(self):
+        """The Python of the viewer, Git by the PATH of launchd's jobs too, Claude Code; no PowerShell."""
+        self.assertEqual(self.states(), {"python": ("missing", None), "git": ("missing", None),
+                                         "claude": ("missing", None)})
+        self.says[Path(sys.executable)] = "Python {}.{}.{}\n".format(*sys.version_info)
+        self.program("homebrew/git", "git version 2.50.1 (Apple Git-155)\n").chmod(0o755)
+        self.program("claude.exe", "2.1.358 (Claude Code)\n")
+        self.assertEqual(self.states(), {"python": ("ok", "{}.{}.{}".format(*sys.version_info)),
+                                         "git": ("ok", "2.50.1"), "claude": ("ok", "2.1.358")})
+        for program in machine.machine():
+            self.assertRegex(program["url"], "^https://")
+            self.assertNotRegex(program["why"] + program["how"], "Windows|PowerShell|SYSTEM")
 
 
 class NoVault(Pc):

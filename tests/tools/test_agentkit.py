@@ -4,6 +4,7 @@ Not covered, on purpose: a manifest written by an older version (legacy format).
 import contextlib
 import re
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -117,7 +118,8 @@ class Frontmatter(Home):
             return {rel: front((kit.home / rel).read_text(encoding="utf-8")) for _t, rel in K.GLOBAL_FILES}
         with mock.patch.object(K, "TEMPLATES", templates):
             apps = ", ".join(APPS)
-            shipped = {rel: front((templates / t).read_text(encoding="utf-8")) for t, rel in K.GLOBAL_FILES}
+            here = K._for_mac if sys.platform == "darwin" else str          # a Mac's words in place of Windows'
+            shipped = {rel: front(here((templates / t).read_text(encoding="utf-8"))) for t, rel in K.GLOBAL_FILES}
             self.assertEqual(installed("shipped", True), shipped)
 
             def check(rng):
@@ -127,7 +129,7 @@ class Frontmatter(Home):
                     body = (templates / t).read_text(encoding="utf-8").split("\n---\n", 1)[1]
                     (templates / t).write_text("---\n" + "".join(f"{k}: {v}\n" for k, v in pairs) + "---\n" + body,
                                                encoding="utf-8")
-                    want[rel] = [(k, v.replace("{{APPS}}", apps)) for k, v in pairs]
+                    want[rel] = [(k, here(v).replace("{{APPS}}", apps)) for k, v in pairs]
                 self.assertEqual(installed(f"case{rng.random()}", rng.random() < self.INSTALLED), want)
             h.forall(check, self.CASES)
 

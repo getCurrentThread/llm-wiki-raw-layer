@@ -35,6 +35,13 @@ def run(*argv):
     return rc, out.getvalue(), err.getvalue()
 
 
+def windows(test):
+    """The project takes the PC for Windows in this test, on a Mac too: what it needs of that is made up."""
+    for where, name, value in ((B, "MAC", False), (schedule, "_windows", lambda: True),
+                               (registry, "unsupported", lambda _app: "")):
+        test.enterContext(mock.patch.object(where, name, value))
+
+
 def icacls(folder, *args):
     subprocess.run([str(conf.system_dir() / "icacls.exe"), str(folder), *args], check=True, capture_output=True,
                    creationflags=subprocess.CREATE_NO_WINDOW)
@@ -58,11 +65,23 @@ class NextStep(unittest.TestCase):
             ("genesis", probe(sync=False), OK_INDEX, "6.1.5"),
             ("no task", probe(task={"registered": False}), OK_INDEX, "5.7"),
             ("bad step", probe(log={"steps": [{"at": "t", "step": "capture", "rc": 75}]}), OK_INDEX, "9"),
-            ("live", probe(), OK_INDEX, "8"),
+            ("live", probe(checkpoints={"5.10": {"at": "2026-10-01T00:00:00Z"}}), OK_INDEX, "8"),
         ]
         for name, p, idx, want in cases:
             with self.subTest(name):
                 self.assertEqual(B.next_step("gmail", p, idx)[0], want)
+
+    def test_a_task_of_launchd_which_forgets_its_runs_at_each_sign_in(self):
+        done, never = {"5.10": {"at": "2026-10-01T00:00:00Z"}}, TASK | {"never_ran": True}
+        with mock.patch.object(B, "MAC", True):
+            for name, over, want in (("installed", {"task": never}, "5.8"), ("ran", {}, "5.10"),
+                                     ("recorded", {"checkpoints": done}, "8"),
+                                     ("signed in again", {"task": never, "checkpoints": done}, "8"),
+                                     ("turned off", {"task": TASK | {"enabled": False}, "checkpoints": done}, "5.7")):
+                with self.subTest(name):
+                    self.assertEqual(B.next_step("gmail", probe(**over), OK_INDEX)[0], want)
+        with mock.patch.object(B, "MAC", False):
+            self.assertEqual(B.next_step("gmail", probe(task=never, checkpoints=done), OK_INDEX)[0], "5.8")
 
     def test_the_gates_of_another_windows_count_for_nothing(self):
         """The 5.10 that came with copied data says nothing of this Windows' task; one recorded before `pc` does."""
@@ -113,6 +132,7 @@ class WikiTasks(unittest.TestCase):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-boot-")))
         (self.tmp / "second-brain").mkdir()
         self.enterContext(mock.patch.object(paths, "DATA_PARENT", self.tmp))
+        windows(self)
         self.enterContext(mock.patch.object(B, "in_scope_apps", return_value=[]))
         self.enterContext(mock.patch.object(B, "machine", return_value=({}, [])))
 
@@ -289,6 +309,7 @@ class Home(unittest.TestCase):
     """The project's real apps over a home folder of its own: nothing outside it is read, and no task is asked for."""
 
     def setUp(self):
+        windows(self)
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-home-"))).resolve()
         for where, name, value in ((paths, "DATA_PARENT", self.home / "llm-wiki-data"),
                                    (conf.settings(), "HOME_DIR", self.home),
@@ -325,6 +346,7 @@ class Home(unittest.TestCase):
         return cfg
 
 
+@unittest.skipUnless(os.name == "nt", "the paths are Windows'")
 class Moved(Home):
     """`config moved`: the data folder was copied here from a PC where it lay in another home."""
     OLD = ("C:\\Users\\someone", "Q:\\Users\\someone", "Q:\\Homes\\some one")        # a user name, a drive, both

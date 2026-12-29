@@ -6,7 +6,8 @@
      inherited (OI)(CI), to SYSTEM, Administrators and the user whose home holds the project (Windows; elsewhere
      mode 0700); an existing one is only checked
   2. Windows Search: the data parent must be an excluded location while the indexer runs (checked, never changed:
-     Indexing Options > Modify > untick it)
+     Indexing Options > Modify > untick it). On a Mac Spotlight must not read it: a new one is the folder
+     <DATA_PARENT>.noindex, which Spotlight leaves out by its name, and <DATA_PARENT> a link to it
   3. the app's data root, <DATA_PARENT>/raw/<app> (inherits the parent's ACL)
   4. its config.json, unless one is there (--force replaces it): the app's config.example.json, or the config read
      from CFG (- reads it from stdin), with v, impl and data_root set for this machine; nothing of it
@@ -55,11 +56,28 @@ def protect(folder):
         raise OSError(f"icacls rc={p.returncode}")
 
 
+def unindexed(folder):
+    """On a Mac, where the data parent `folder` really is: beside it, under a name that Spotlight leaves out."""
+    return Path(folder).with_name(Path(folder).name + ".noindex")
+
+
+def make(folder):
+    """Create the data parent with its protection. On a Mac the name `folder` is a link to unindexed(folder), unless it
+    lies where Spotlight does not look anyway."""
+    folder = Path(folder)
+    if sys.platform == "darwin" and search_problem(folder):
+        unindexed(folder).mkdir(parents=True, exist_ok=True)
+        folder.symlink_to(unindexed(folder).name)
+    else:
+        folder.mkdir(parents=True)
+    protect(folder)
+
+
 def acl_problem(folder):
-    """What capture's precheck would say about the folder's ACL, or None (Windows only)."""
-    if os.name != "nt":
-        return None if (Path(folder).stat().st_mode & 0o077) == 0 else "readable by other users (mode is not 0700)"
+    """What capture's precheck would say about who may read the folder, or None."""
     from ..capture import precheck  # noqa: PLC0415
+    if os.name != "nt":
+        return "readable by other users (mode is not 0700)" if precheck.open_to_others(folder) else None
     try:
         defect, info = precheck.acl_defect(str(folder))
     except Exception as e:  # noqa: BLE001
@@ -72,10 +90,14 @@ def acl_problem(folder):
 
 
 def search_problem(folder):
-    """None when Windows Search does not index the folder (excluded, or the indexer not running)."""
+    """None when Windows Search does not index the folder (excluded, or the indexer not running), on a Mac when
+    Spotlight does not."""
+    from ..capture import precheck  # noqa: PLC0415
+    if sys.platform == "darwin":
+        return f"Spotlight reads it: it must be a link to {unindexed(folder).name} (tools/bootstrap.py protect)" \
+            if precheck.indexed(folder) else None
     if os.name != "nt":
         return None
-    from ..capture import precheck  # noqa: PLC0415
     return "not excluded from Windows Search (Indexing Options > Modify: untick it)" \
         if precheck.indexed(str(folder)) else None
 
@@ -180,10 +202,12 @@ def main(app, argv):
         return 2
     attention = 0
     try:
+        if parent.is_symlink() and not parent.exists():
+            print("setup: refused: the data parent is a link to a folder that is not there", file=sys.stderr)
+            return 2
         if not parent.exists():
-            parent.mkdir(parents=True)
-            protect(parent)
-            _say("data parent created (protected ACL)")
+            make(parent)
+            _say("data parent created (protected ACL)" if os.name == "nt" else "data parent created (mode 0700)")
         else:
             _say("data parent there")
         for problem in (acl_problem(parent), search_problem(parent)):

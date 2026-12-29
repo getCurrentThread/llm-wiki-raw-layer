@@ -98,8 +98,9 @@ class Call(unittest.TestCase):
                 self.assertFalse(secret.is_relative_to(d), d)
         self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "dontAsk")
         self.assertEqual(run.call_args[1]["env"][mb.INSIDE], "1")
-        self.assertEqual([r for r in rules if r.startswith("Edit(")],
-                         [f"Edit(//{mb.OUT.as_posix()[0].lower()}{mb.OUT.as_posix()[2:]}/2026-11-02.txt)"])
+        out = mb.OUT.as_posix()                                                # C:/... is //c/... in a rule
+        out = f"/{out[0].lower()}{out[2:]}" if mb.OUT.drive else out
+        self.assertEqual([r for r in rules if r.startswith("Edit(")], [f"Edit(/{out}/2026-11-02.txt)"])
 
     def test_the_checkout_is_the_recorded_one_whatever_its_name(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(mb, "MANIFEST", pathlib.Path(d, "manifest.json")), \

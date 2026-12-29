@@ -70,7 +70,7 @@ class Ingest(unittest.TestCase):
         self.data = fixtures.make(home / "llm-wiki-data")
         self.state = self.data / "jobs/ingest"
         self.site = server.Site(self.data)
-        self.enterContext(mock.patch.dict(os.environ, USERPROFILE=str(home)))
+        self.enterContext(mock.patch.dict(os.environ, {fixtures.HOME: str(home)}))
         self.addCleanup(self.finish)
 
     def finish(self):

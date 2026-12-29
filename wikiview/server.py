@@ -13,6 +13,7 @@ The address of the app's window holds no token but a ticket: a browser's history
 A route is `handler(site, query, body) -> (status, answer)`, query a dict of strings, body the JSON object of a PUT or
 POST. It raises LookupError for a vault or page that is not there."""
 import json
+import os
 import re
 import secrets
 import socket
@@ -20,7 +21,7 @@ import socketserver
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path, PurePath
+from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qsl
 
 from lint_structural import CODE, FM
@@ -164,7 +165,7 @@ def _ref(v, key):
 def _source(v, name):
     """What a name in a page's `sources` is. It comes from the page's text, so one that leaves the source folder is not
     looked for: a \\\\server\\share in it would make Windows sign in there."""
-    rel = PurePath(name)
+    rel = PureWindowsPath(name)         # it knows either slash
     if not (rel.anchor or ".." in rel.parts):
         for root in vault.source_roots(v):
             if (root / rel).is_file():
@@ -301,7 +302,8 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     """Bound to the port when made (OSError: it is taken); serve_forever() reads the vaults and answers meanwhile."""
-    allow_reuse_address = False         # on Windows it would share a port another viewer listens on
+    # on Windows it would share a port another viewer listens on; elsewhere it takes one whose viewer has just ended
+    allow_reuse_address = os.name != "nt"
     request_queue_size = 128            # of 5, the sixth connection of a browser is refused while the vaults are read
 
     def __init__(self, data, port):

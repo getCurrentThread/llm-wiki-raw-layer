@@ -23,11 +23,14 @@ from pathlib import Path
 from unittest import mock
 
 from appkit import archive
+from appkit.setup import APP_DATA
 from kakaotalk import provision
-from rawlayer import cli, conf, registry, schedule
+from rawlayer import cli, conf, launchd, registry, schedule
 from rawlayer.capture import fsio, paths, precheck
 from rawlayer.capture.config import ConfigError
+from tests.core.test_launchd import FakeLaunchctl
 from tests.tools.test_bootstrap import Home, icacls
+from tests.wikiview import fixtures
 from tools import bootstrap as B
 from tools import elevate
 from wikiview import ingest, machine, server, setup, setup_run
@@ -36,10 +39,11 @@ import engine_cli
 import engine_types
 import engines
 
-PROJECT = Path(__file__).resolve().parents[2]
+PROJECT, UNSUPPORTED = Path(__file__).resolve().parents[2], registry.unsupported
 PASSWORD, WORD, CODE, KEY = "abcd efgh ijkl mnop", "Planted pass-word 7", "135 791", "sk-planted-0123456789"
 SECRETS = (PASSWORD, PASSWORD.replace(" ", ""), WORD, CODE, CODE.replace(" ", ""), KEY)
 ADDRESS, LOGIN, SERVER = "planted.person@example.com", "planted-login", "https://chat.planted.example"
+ROAMING = "/".join(APP_DATA)
 ROOMS = ["팀 › 공지, 둘", "독서 모임"]
 GMAIL = {"do": "gmail", "address": ADDRESS, "password": PASSWORD}
 MATTERMOST = {"do": "mattermost", "server": SERVER, "login": LOGIN, "password": WORD, "code": CODE}
@@ -47,7 +51,7 @@ KAKAO = {"do": "key", "app": "kakaotalk", "confirm": "restart"}
 OK = {"id": "python", "state": "ok"}, {"id": "git", "state": "ok"}, {"id": "pwsh", "state": "ok"}, \
     {"id": "claude", "state": "missing"}
 JARGON = re.compile(r"[A-Za-z]+")
-NAMES = {"Claude", "Code", "Discord", "Notion", "Gmail", "Google", "Mattermost", "Windows", "PC", "Python", "Git",
+NAMES = {"Mac", "macOS", "Spotlight", "Claude", "Code", "Discord", "Notion", "Gmail", "Google", "Mattermost", "Windows", "PC", "Python", "Git",
          "git", "GB", "API", "llm", "wiki"}
 
 
@@ -80,9 +84,11 @@ class World(Home):
                 (provision, "keychain", mock.Mock(verify_dek=lambda key, _room: key.hex() in self.opening)),
                 (elevate, "ask", self.elevate), (schedule, "schtasks", self.schtasks),
                 (schedule, "elevated", lambda: self.admin), (precheck, "check", self.check),
-                (conf, "profile_sid", lambda _home: fsio.token_user_sid())):
+                (conf, "profile_sid", lambda _home: fsio.token_user_sid()),
+                *(() if os.name == "nt" else ((fsio, "token_user_sid", lambda: "S-1-5-21-1"),
+                                              (schedule, "python_problem", lambda _exe: None)))):
             self.enterContext(mock.patch.object(where, name, value))
-        self.enterContext(mock.patch.dict(os.environ, USERPROFILE=str(self.home)))
+        self.enterContext(mock.patch.dict(os.environ, {fixtures.HOME: str(self.home)}))
         B._MASKS = None
         self.addCleanup(setattr, B, "_MASKS", None)
         self.data = Path(paths.DATA_PARENT)
@@ -93,7 +99,7 @@ class World(Home):
 
     def install(self):
         """The desktop apps and Claude Code are there and signed in."""
-        for rel in ("AppData/Roaming/discord/x", "AppData/Roaming/Notion/notion.db", ".claude/projects/x",
+        for rel in (f"{ROAMING}/discord/x", f"{ROAMING}/Notion/notion.db", ".claude/projects/x",
                     "AppData/Local/Kakao/KakaoTalk/users/0a1b/appstate.dat"):
             self.put(rel)
 
@@ -452,6 +458,7 @@ class TheWay(World):
             self.assertEqual(self.at(), ("make", "mattermost"))
             self.assertEqual(self.look()["jobs"]["gmail"]["state"], "running")
 
+    @unittest.skipUnless(os.name == "nt", "the paths are Windows'")
     def test_a_folder_that_came_from_another_pc(self):
         """Everything is there but the task, the paths are another home's, and KakaoTalk's key is another PC's."""
         self.set_up("discord", "kakaotalk", to="wiki")
@@ -474,6 +481,7 @@ class TheWay(World):
         self.done(do="verify")
         self.assertEqual(self.at(), ("wiki", None))
 
+    @unittest.skipUnless(os.name == "nt", "the paths are Windows'")
     def test_a_program_that_is_not_there_is_unset_and_asked_for_again(self):
         self.write("discord", {**self.made("discord"), "data_root": r"C:\Users\someone\llm-wiki-data\raw\discord",
                                "sources": {"dc_archive": r"C:\Users\someone\llm-wiki-data\raw\discord\archive"},
@@ -482,6 +490,7 @@ class TheWay(World):
         self.assertEqual(self.done(do="moved", app="discord")["counts"], {"moved": 2, "unset": 1})
         self.assertEqual((self.at(), self.look()["apps"]["discord"]["need"]), (("yours", "discord"), "discord-app"))
 
+    @unittest.skipUnless(os.name == "nt", "the paths are Windows'")
     def test_the_settings_from_before_a_move_stay_beside_them(self):
         """As the card says: each under a name of its own, whatever is changed later and however often the data moves."""
         self.set_up("discord", to="first")
@@ -489,9 +498,9 @@ class TheWay(World):
         first, second = (here.replace(json.dumps(str(self.home))[1:-1], rf"C:\\Users\\{user}") for user in ("one", "two"))
         for text in (first, second, second):
             path.write_text(text, encoding="utf-8")
-            (self.home / "AppData/Roaming/discord").rename(self.home / "gone")
+            (self.home / ROAMING / "discord").rename(self.home / "gone")
             self.assertEqual(self.done(do="moved", app="discord")["counts"]["unset"], 1)    # the config is written twice
-            (self.home / "gone").rename(self.home / "AppData/Roaming/discord")
+            (self.home / "gone").rename(self.home / ROAMING / "discord")
             self.done(do="look", app="discord")
         self.assertEqual({p.name: p.read_text("utf-8") for p in path.parent.glob("config.json.moved*")},
                          {"config.json.moved": first, "config.json.moved-2": second})
@@ -514,6 +523,7 @@ class TheWay(World):
         self.done(do="verify")                                  # a gate that passes again names the PC from then on
         self.assertEqual(B.read_checkpoints(paths.data_root("discord"))["5.10"]["pc"], "this")
 
+    @unittest.skipUnless(os.name == "nt", "Windows' ACLs")
     def test_a_windows_that_was_installed_again(self):
         """The data is there, but it is of the account of before, which alone may read it. What the wizard stored and
         the tasks went with that Windows, and the marks are from before marks named their PC."""
@@ -917,6 +927,7 @@ class SignIn(World):
         self.done(**MATTERMOST, replace=True)
         self.assertEqual((self.config("mattermost")["mm_url"], self.at()), (SERVER, ("register", None)))
 
+    @unittest.skipUnless(os.name == "nt", "elsewhere a file that is open can be removed")
     def test_a_file_that_another_program_holds_undoes_no_job(self):
         """What was laid aside is held open just when the job has gone well: for a moment, or for longer than it waits.
         The next job takes it away then."""
@@ -1467,6 +1478,7 @@ class Requests(World):
         self.assertRegex(self.press(do="choose", apps=["gmail"])[1]["message"], "관리자 권한")
         self.assertEqual((self.tree(), self.calls), ({}, []))
 
+    @unittest.skipUnless(os.name == "nt", "the programs of Windows")
     def test_the_windows_it_opens(self):
         with mock.patch.object(ingest, "outside") as opened, \
                 mock.patch.object(engine_cli, "codex_exe", return_value="C:\\codex.exe"):
@@ -1475,6 +1487,53 @@ class Requests(World):
         self.assertEqual([Path(call.args[0][0]).name for call in opened.call_args_list],
                          ["control.exe", "powershell.exe", Path(engine_cli.CLAUDE).name, "codex.exe"])
         with mock.patch.object(ingest, "outside", side_effect=FileNotFoundError):
+            self.assertEqual(self.press(do="open", what="claude-signin")[0], 409)
+
+
+@unittest.skipUnless(sys.platform == "darwin", "a Mac's own")
+class Mac(World):
+    """The same over launchd: no prompt, no administrator, and KakaoTalk cannot be chosen."""
+
+    def setUp(self):
+        super().setUp()
+        self.launchctl = FakeLaunchctl()
+        for where, name, value in ((B, "MAC", True), (schedule, "_windows", lambda: False),
+                                   (registry, "unsupported", UNSUPPORTED), (launchd, "_launchctl", self.launchctl),
+                                   (elevate, "ask", mock.Mock(side_effect=AssertionError("a prompt")))):
+            self.enterContext(mock.patch.object(where, name, value))
+        self.launchctl.started = lambda label: self.log(label.removeprefix("llm-wiki.").removesuffix("-capture"))
+
+    def test_from_the_choice_to_the_tasks(self):
+        self.set_up("discord", "gmail", to="register")
+        self.done(do="register", replace=[])
+        self.assertEqual(set(self.launchctl.jobs), {"llm-wiki.discord-capture", "llm-wiki.gmail-capture"})
+        self.assertEqual([p.name for p in sorted((self.home / "Library/LaunchAgents").iterdir())],
+                         ["llm-wiki.discord-capture.plist", "llm-wiki.gmail-capture.plist"])
+        self.assertEqual(self.at(), ("verify", None))
+        self.done(do="verify")
+        self.assertLessEqual({"5.7", "5.8", "5.9", "5.10"}, self.marks("discord"))
+        self.assertEqual({app: self.look()["apps"][app]["task"] for app in ("discord", "gmail")},
+                         {"discord": "registered", "gmail": "registered"})
+
+    def test_an_app_of_windows_is_told_of_and_refused(self):
+        self.install()
+        self.assertEqual([app for app, entry in self.look()["apps"].items() if entry["unsupported"]], ["kakaotalk"])
+        for ask in ({"do": "choose", "apps": ["discord", "kakaotalk"]}, {"do": "make", "app": "kakaotalk"}, KAKAO):
+            self.assertEqual(self.press(**ask), (409, {"error": "refused", "message": setup.UNSUPPORTED}), ask)
+        self.assertEqual(self.tree().keys() & {"llm-wiki-data/raw/kakaotalk/config.json"}, set())
+
+    def test_the_terminal_it_opens(self):
+        with mock.patch.object(subprocess, "run") as ran:
+            for what, words in (("claude-install", "https://claude.ai/install.sh"), ("claude-signin", "auth login"),
+                                ("codex-signin", " login")):
+                self.assertEqual(self.press(do="open", what=what), (200, {"ok": True}))
+                file = Path(ran.call_args.args[0][1])
+                self.assertEqual((ran.call_args.args[0][0], file.suffix, file.stat().st_mode & 0o777),
+                                 ("/usr/bin/open", ".command", 0o700))
+                self.assertIn(words, file.read_text(encoding="utf-8"))
+            self.assertTrue(file.is_relative_to(self.home / "Library/Application Support/llm-wiki"))
+            self.assertEqual(self.press(do="open", what="search-options")[0], 400)
+            ran.side_effect = subprocess.CalledProcessError(1, "open")
             self.assertEqual(self.press(do="open", what="claude-signin")[0], 409)
 
 
@@ -1571,7 +1630,7 @@ class Process(unittest.TestCase):
         (self.home / "site/sitecustomize.py").write_text(SITE, encoding="utf-8")
         self.data = self.home / "llm-wiki-data"
         self.enterContext(mock.patch.dict(os.environ, {
-            "USERPROFILE": str(self.home), "LOCALAPPDATA": str(self.home / "AppData/Local"),
+            "USERPROFILE": str(self.home), fixtures.HOME: str(self.home), "LOCALAPPDATA": str(self.home / "AppData/Local"),
             "APPDATA": str(self.home / "AppData/Roaming"), "PYTHONPATH": str(self.home / "site"),
             "LLMW_PROJECT": str(PROJECT)}))
         self.started, start = [], ingest.outside
@@ -1655,6 +1714,7 @@ class Process(unittest.TestCase):
         self.assertEqual(self.press(do="make", app="claudecode")[1]["error"], "refused")
         (self.home / "toy-home").touch()
 
+    @unittest.skipUnless(os.name == "nt", "Windows' ACLs")
     def test_a_data_folder_that_does_not_name_this_account(self):
         """as that of a Windows before, on each Python the project runs on: but for the newest one, a Path raises there
         at the question whether a file is there. `protect` opens the folder, and what is in it stays."""

@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """Weekday morning brief: today's daily schedule page -> headless Claude summary -> KakaoTalk self-chat.
 
-Task Scheduler \\llm-wiki\\morning-brief runs it through jobs\\morning-brief\\run.cmd in the data folder (llm.md 13.10).
+Task Scheduler \\llm-wiki\\morning-brief runs it through jobs\\morning-brief\\run.cmd in the data folder (llm.md 13.10),
+launchd on a Mac through run.sh there.
 No daily page (weekend, holiday) sends nothing. At most one send per date: out/<date>.sent.json is written once
 any write may have reached Kakao, and blocks every later send of that date. out/sources.md (owner-written: what the
 skill searches and keeps) must exist: without it no brief is written and nothing is sent, exit 2.
@@ -19,6 +20,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -27,7 +29,10 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
+MAC = sys.platform == "darwin"
 DATA = pathlib.Path.home() / "llm-wiki-data"
+if MAC:                                       # a link there: Claude Code's rules look at the folder behind it, too
+    DATA = DATA.resolve()
 HOME = DATA / "jobs" / "morning-brief"
 OUT = HOME / "out"
 SOURCES = OUT / "sources.md"                   # not beside the key: OUT holds all the skill reads and writes here
@@ -35,12 +40,15 @@ PAGES = DATA / "second-brain" / "wiki" / "schedules"
 APP = HOME / "kakao_app.txt"                  # owner-written: REST API key, then the client secret if used
 TOKEN = HOME / "kakao_token.json"             # written by --auth, rotated by Kakao on refresh
 # written by `tools/bootstrap.py agents install`; its "project" is the checkout, whatever its folder is called
-MANIFEST = (pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home() / "AppData" / "Local")
+MANIFEST = ((pathlib.Path.home() / "Library" / "Application Support" if MAC else
+             pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home() / "AppData" / "Local"))
             / "llm-wiki-raw-layer" / "agentkit" / "manifest.json")
-CLAUDE = pathlib.Path.home() / ".local" / "bin" / "claude.exe"
+CLAUDE = pathlib.Path.home() / ".local" / "bin" / ("claude" if MAC else "claude.exe")
+if MAC and not CLAUDE.is_file():              # Homebrew's, or npm's
+    CLAUDE = next((p for p in map(pathlib.Path, ("/opt/homebrew/bin/claude", "/usr/local/bin/claude")) if p.is_file()),
+                  CLAUDE)
 SKILLS = pathlib.Path.home() / ".claude" / "skills"
 FOLDERS = (OUT, PAGES)                       # what the call may read besides the checkout: never HOME, it holds APP and TOKEN
-SEARCH = "Bash(python -s -B manage.py search:*)"
 PORT = 8765                                   # redirect URI registered in the Kakao app: http://localhost:8765
 SCOPE = "talk_message,talk_calendar"          # send to me; Talk Calendar (in-use consent) asked in the same sign-in
 AUTH_URL = "https://kauth.kakao.com/oauth/authorize"
@@ -115,8 +123,22 @@ def pack(text, width=1):
     return [f"[{TAG} {i}/{len(chunks)}] {c}" for i, c in enumerate(chunks, 1)]
 
 
+def python(script):
+    """The rule for a command that starts `script`: as SKILL.md writes it, on a Mac with the Python that installed
+    it."""
+    name = "python"
+    if MAC:
+        try:
+            name = shlex.quote(json.loads(MANIFEST.read_text(encoding="utf-8"))["python"])
+        except (OSError, ValueError, KeyError, TypeError):
+            name = shlex.quote(sys.executable)
+    return f"Bash({name} -s -B {script})"
+
+
 def edit(path):
     """The rule that lets Write and Edit change this one file: //c/... is an absolute path."""
+    if MAC:
+        return f"Edit(/{path.as_posix()})"
     drive, rest = path.as_posix().split(":", 1)
     return f"Edit(//{drive.lower()}{rest})"
 
@@ -125,8 +147,9 @@ def allowed(date):
     """The call's allow rules: each command as SKILL.md types it (tests/tools/test_skills.py compares them), the file
     it writes. No rule for Read, Grep and Glob: they work in the working folder and FOLDERS only, and a bare one would
     open every file."""
-    return [SEARCH, f"Bash(python -s -B {SKILLS.as_posix()}/llm-wiki-morning-brief/scripts/morning_brief.py "
-                    f"--date {date} --print)", edit(OUT / f"{date}.txt"), "Skill(llm-wiki-morning-brief *)"]
+    return [python("manage.py search:*"),
+            python(f"{SKILLS.as_posix()}/llm-wiki-morning-brief/scripts/morning_brief.py --date {date} --print"),
+            edit(OUT / f"{date}.txt"), "Skill(llm-wiki-morning-brief *)"]
 
 
 def checkout():

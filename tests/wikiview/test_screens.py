@@ -16,7 +16,7 @@ from urllib.parse import quote, unquote
 
 from config.apps import GMAIL_EXCLUDED
 from rawlayer.capture import fsio
-from tests.wikiview import fixtures, ledgers, test_server, test_setup
+from tests.wikiview import edge, fixtures, ledgers, test_server, test_setup
 from tests.wikiview.edge import EDGE, Edge, dump, remove
 from wikiview import ingest, setup, setup_run, status
 
@@ -234,6 +234,36 @@ tell([all, posts]);""", states=states, rooms=ROOMS)
             for word in words:
                 self.assertIn(word, text, at)
         self.assertEqual(posts, [])
+
+    def test_the_same_on_a_mac(self):
+        """No prompt of Windows is announced there and nothing of Windows is named, but why KakaoTalk is not offered."""
+        ready = {"vaults": ["second-brain"], "uses": {"second-brain": "claude-code"}}
+        cases = [
+            ("apps", {"apps": {"kakaotalk": {"chosen": False, "unsupported": True}}}, ("카카오톡: Mac에서는 모을 수 없습니다",)),
+            ("folder", {"folder": {"problem": "acl", "text": ""}}, ("내 계정만",)),
+            ("folder", {"folder": {"problem": "locked", "text": ""}}, ("열 권한이 없습니다", "지우지 않습니다")),
+            ("folder", {"folder": {"problem": "search", "text": ""}}, ("Spotlight", "llm-wiki-data.noindex")),
+            ("register", {}, ("launchd", "로그인해 있을 때")),
+            ("verify", {}, ("바뀌는 것은 없습니다", "macOS")),
+            ("tasks", {"wiki": ready}, ("launchd", "매일 새벽 3시", "15분마다")),
+        ]
+        states = [setup_state("make:discord done", at + " now", **more) for at, more, _words in cases]
+        with mock.patch.object(edge, "PLATFORM", "MacIntel"):
+            said, ticks, buttons = self.done(states[0], "", """
+const all = [], ticks = [], buttons = [];
+for (const told of given.states) {
+  await show(told, "");
+  all.push(card());
+  ticks.push([...root.querySelectorAll(".tick")].map(tick => tick.innerText));
+  buttons.push(root.querySelector(".btn-primary").textContent);
+}
+tell([all, ticks, buttons]);""", states=states)
+        for (at, _more, words), text in zip(cases, said, strict=True):
+            for word in words:
+                self.assertIn(word, text, at)
+            self.assertNotRegex(text.replace("Windows에서만 지원합니다", ""), "Windows|작업 스케줄러|SYSTEM|권한 창", at)
+        self.assertEqual((len(ticks[0]), [t for t in ticks[0] if t.startswith("카카오톡")]), (5, []))
+        self.assertEqual(buttons[1:4], ["나만 볼 수 있게 바꾸기"] * 3)
 
     def test_a_secret_is_sent_and_gone(self):
         """from the page, its address and what the browser keeps; the next try begins with an empty field."""

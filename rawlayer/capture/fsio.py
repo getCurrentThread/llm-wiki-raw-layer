@@ -252,12 +252,14 @@ def token_user_sid():
 
 
 def setup_process(work_dir):
-    """TMP/TEMP -> raw/.work/<run>, no heap in crash dumps (SPEC 11)."""
+    """TMP/TEMP (TMPDIR off Windows) -> raw/.work/<run>, no heap in crash dumps (SPEC 11)."""
     Path(work_dir).mkdir(parents=True, exist_ok=True)
     import tempfile  # noqa: PLC0415 -- only capture sets up its process
     text = os.fspath(work_dir)      # environment and tempfile.tempdir hold text
     os.environ["TMP"] = text
     os.environ["TEMP"] = text
+    if os.name != "nt":
+        os.environ["TMPDIR"] = text
     tempfile.tempdir = text
     if os.name == "nt":
         try:

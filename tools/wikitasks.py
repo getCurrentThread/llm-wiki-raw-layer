@@ -13,6 +13,8 @@ install registers the named ones and reads them back. A task that is current sta
 disabled one too) is refused, and with it the whole command, unless --replace is given. A task whose script, run.cmd or
 pythonw.exe is not there is refused always. --dry-run prints the definitions with masked paths and registers nothing.
 
+On a Mac they are launchd's LaunchAgents llm-wiki.<name> (rawlayer/launchd.py), and the owner's program is run.sh.
+
 Exit codes: 0 ok | 3 a task is not current | 2 refused or usage, nothing registered | 1 schtasks failed."""
 import argparse
 import collections
@@ -32,6 +34,7 @@ class Task(NamedTuple):
     trigger: str            # the element that holds the start
     repeats: str            # what follows the start in it
     script: tuple = ()      # of the llm-wiki-ingest skill, with its options; () = the owner's run.cmd
+    starts: tuple = ()      # the same as launchd's StartCalendarInterval, on a Mac in the place of trigger and repeats
 
 
 def _weekly(*days):
@@ -41,12 +44,15 @@ def _weekly(*days):
 
 TASKS = {
     "hub-sync": Task("06:00", 1, "TimeTrigger", "<Repetition><Interval>PT15M</Interval><StopAtDurationEnd>true"
-                     "</StopAtDurationEnd></Repetition>", ("hub_sync.py",)),
+                     "</StopAtDurationEnd></Repetition>", ("hub_sync.py",),
+                     tuple({"Minute": m} for m in (0, 15, 30, 45))),
     "morning-brief": Task("06:57", 1, "CalendarTrigger",
-                          _weekly("Monday", "Tuesday", "Wednesday", "Thursday", "Friday")),
-    "schedule-refresh": Task("21:00", 2, "CalendarTrigger", _weekly("Sunday")),
+                          _weekly("Monday", "Tuesday", "Wednesday", "Thursday", "Friday"),
+                          starts=tuple({"Weekday": d, "Hour": 6, "Minute": 57} for d in range(1, 6))),
+    "schedule-refresh": Task("21:00", 2, "CalendarTrigger", _weekly("Sunday"),
+                             starts=({"Weekday": 0, "Hour": 21, "Minute": 0},)),
     "wiki-ingest": Task("03:00", 5, "CalendarTrigger", "<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>",
-                        ("ingest_runner.py", "--limit", "150")),
+                        ("ingest_runner.py", "--limit", "150"), ({"Hour": 3, "Minute": 0},)),
 }
 # What Task Scheduler puts into every definition, and the defaults of its schema: neither makes a difference
 IGNORED = ("RegistrationInfo/URI", "RegistrationInfo/Date", "RegistrationInfo/Author",
@@ -66,6 +72,11 @@ def _owner():
     """The SID of the account this checkout belongs to, which must be the one that runs this process."""
     from rawlayer import conf  # noqa: PLC0415
     from rawlayer.capture import fsio  # noqa: PLC0415
+    if B.MAC:
+        from rawlayer import launchd  # noqa: PLC0415
+        if why := launchd.refusal():
+            raise B.Refused(why)
+        return ""
     sid = fsio.token_user_sid()
     if sid is None or sid != conf.profile_sid(conf.settings().HOME_DIR):
         raise B.Refused("these tasks run as the owner of this checkout: run this from the owner's own account")
@@ -73,28 +84,36 @@ def _owner():
 
 
 def _action(name, task):
-    """(program, arguments, folder) of the task's action, each file of which is there."""
+    """(program, arguments, folder) of the task's action, each file of which is there; on a Mac the arguments as a
+    list."""
     from rawlayer import conf, schedule  # noqa: PLC0415
     home, data = Path(conf.settings().HOME_DIR), Path(conf.settings().DATA_PARENT)
     if not task.script:
-        run = data / "jobs" / name / "run.cmd"
+        run = data / "jobs" / name / ("run.sh" if B.MAC else "run.cmd")
         if not run.is_file():
             raise B.Refused(f"{name}: there is no {run} yet (llm.md 13.10)")
-        return run, "", run.parent
-    python = Path(sys.executable).with_name("pythonw.exe")
+        return ("/bin/sh", [run], run.parent) if B.MAC else (run, "", run.parent)
+    python = Path(sys.executable) if B.MAC else Path(sys.executable).with_name("pythonw.exe")
     script = home / ".claude" / "skills" / "llm-wiki-ingest" / "scripts" / task.script[0]
     if problem := schedule.python_problem(python):
         raise B.Refused(f"{name}: {python}: {problem}")
     if not script.is_file():
         raise B.Refused(f"{name}: the llm-wiki-ingest skill is not installed: tools/bootstrap.py agents install")
+    if B.MAC:
+        return python, ["-s", "-B", script, *task.script[1:]], script.parent
     return python, " ".join(["-s -B", f'"{script}"', *task.script[1:]]), script.parent
 
 
 def definition(name, sid, now=None):
-    """The Task Scheduler definition (schema 1.3) of one of TASKS for the account sid."""
+    """The Task Scheduler definition (schema 1.3) of one of TASKS for the account sid, on a Mac that of its
+    LaunchAgent."""
     from rawlayer.schedule import NS  # noqa: PLC0415
     task = TASKS[name]
     program, arguments, folder = _action(name, task)
+    if B.MAC:
+        from rawlayer import launchd  # noqa: PLC0415
+        return launchd.definition(_path(name), sys.executable, [program, *arguments], folder, list(task.starts),
+                                  task.hours)
     now = now or datetime.datetime.now().astimezone()
     start = datetime.datetime.combine(now, datetime.time.fromisoformat(task.start), now.tzinfo)
     arguments = f"      <Arguments>{escape(arguments)}</Arguments>\n" if arguments else ""
@@ -159,8 +178,19 @@ def facts(xml):
 
 def differences(xml, want):
     """The elements in which two definitions differ, by their last name."""
+    if B.MAC:
+        from rawlayer import launchd  # noqa: PLC0415
+        return launchd.differences(xml, want)
     a, b = facts(xml), facts(want)
     return sorted({name.rpartition("/")[2] for name, _value in (a - b) + (b - a)})
+
+
+def _changes(name, xml, want):
+    """differences of a registered task. On a Mac also whether launchd has it loaded, which its file does not say."""
+    if B.MAC:
+        from rawlayer import launchd  # noqa: PLC0415
+        return differences(xml, want) + ["enabled"] * (launchd.loaded(_path(name)) is None)
+    return differences(xml, want)
 
 
 def _path(name):
@@ -175,7 +205,7 @@ def show(sid):
             said = "not registered"
         else:
             try:
-                diff = differences(back, definition(name, sid))
+                diff = _changes(name, back, definition(name, sid))
                 said = f"differs from this command's: {', '.join(diff)}" if diff else "current"
             except B.Refused as e:
                 said = f"registered; {e}"
@@ -189,10 +219,10 @@ def install(names, sid, dry_run, replace):
     want = {name: definition(name, sid) for name in dict.fromkeys(names)}
     if dry_run:
         for xml in want.values():
-            B._out(xml.replace(sid, "<sid>").rstrip("\n"))
+            B._out((xml.replace(sid, "<sid>") if sid else xml).rstrip("\n"))
         return 0
     there = {name: registered(_path(name)) for name in want}
-    diff = {name: differences(there[name], xml) for name, xml in want.items() if there[name]}
+    diff = {name: _changes(name, there[name], xml) for name, xml in want.items() if there[name]}
     if any(diff.values()) and not replace:
         said = "; ".join(f"{_path(name)} is there and differs ({', '.join(d)})" for name, d in diff.items() if d)
         raise B.Refused(f"{said}: --replace registers it anew")

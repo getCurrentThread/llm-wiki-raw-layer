@@ -7,8 +7,8 @@ best hub section. Source pages go to that hub's `## 출처` (under their channel
 subsections). Pages with too little evidence wait for a later run.
 
 python -s -B hub_sync.py [--project DIR] [--state DIR] [--dry-run] [--force] [--eval]
-- Task Scheduler runs it every 15 minutes (\\llm-wiki\\hub-sync, pythonw); ingest_runner.py runs it (--force) after
-  its calls.
+- Task Scheduler runs it every 15 minutes (\\llm-wiki\\hub-sync, pythonw; on a Mac launchd); ingest_runner.py runs it
+  (--force) after its calls.
 - Skips while an ingest run holds its lock (ingest_runner.py), while wiki files are still changing, and when nothing
   changed since the last run (unless --force).
 - Never moves a page that is already in a hub. A page someone removed from a hub by hand is not re-added

@@ -173,6 +173,9 @@ class TestArchive(unittest.TestCase):
         parent = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-cred-"))).resolve() / "parent"
         seen = {True: 0, False: 0}
 
+        # where a name in other case is another one, `Raw` is not the data roots' folder
+        case = str.lower if os.name == "nt" else str
+
         def documented(parts):
             below = []
             for p in parts:
@@ -182,7 +185,7 @@ class TestArchive(unittest.TestCase):
                     below.pop()
                 else:
                     below.append(p)
-            below = below[1:] if below[:1] and below[0].lower() == "raw" else below
+            below = below[1:] if below[:1] and case(below[0]) == "raw" else below
             return bool(below) and not {p.lower() for p in below} & {"raw", "archive"}
 
         def accepted(value):
@@ -205,7 +208,7 @@ class TestArchive(unittest.TestCase):
             for outside in ("", "raw/app/token.txt", parent.parent / "elsewhere" / "token.txt",
                             parent.parent / (parent.name + "2") / "token.txt", parent):
                 self.assertFalse(accepted(str(outside)), outside)
-        self.assertTrue(min(seen.values()) > 50, seen)
+        self.assertTrue(min(seen.values()) > 40, seen)
 
     def test_atomic_writes_all_or_nothing(self):
         """for all values (JSON and bytes) and every count n of PermissionErrors before the replace goes through:

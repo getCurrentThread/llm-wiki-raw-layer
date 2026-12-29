@@ -128,7 +128,7 @@ class TestDefinition(unittest.TestCase):
         def check(rng):
             project = Path(rng.choice((self.PROJECT, str(TMP / "proj2"))))
             mp = str(project / "manage.py")
-            spellings = [(mp, True), (mp.replace("\\", "/"), nt), (mp.upper(), nt), (mp.lower(), nt),
+            spellings = [(mp, True), (mp.replace("\\", "/"), True), (mp.upper(), nt), (mp.lower(), nt),
                          (str(project / "." / "x" / ".." / "manage.py"), True), (str(project.parent / "other" / "manage.py"), False),
                          (str(project / "manage.pyw"), False)]
             mp_text, same = rng.choice(spellings)
@@ -150,7 +150,7 @@ class TestDefinition(unittest.TestCase):
             xml = re.sub(r"<Arguments>.*?</Arguments>", lambda m: f"<Arguments>{escape(rng.choice((' ', '  ')).join(shown))}"
                          "</Arguments>", xml)
             back = read_back(xml.replace("PT3H", "PT4H") if changed else xml)
-            with mock.patch.object(schedule, "_project", lambda: project):
+            with mock.patch.multiple(schedule, _project=lambda: project, _windows=lambda: True):
                 got = schedule.definition_state(schedule.parse(GOOD), "toy", back)["definition"]
             want = "foreign" if not ours else "differs" if changed else "current"
             seen[want] += 1

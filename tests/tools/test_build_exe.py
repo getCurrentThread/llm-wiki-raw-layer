@@ -7,6 +7,7 @@ import ctypes
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -17,8 +18,12 @@ from pathlib import Path
 from unittest import mock
 
 from rawlayer import conf
-from tools import build_exe as B
-from wikiview import app
+
+if os.name != "nt":
+    raise unittest.SkipTest("the program needs Windows")
+
+from tools import build_exe as B  # noqa: E402
+from wikiview import app  # noqa: E402
 
 BASE = Path(sys.base_prefix)
 STARTED = ("rawlayer", "wikiview", "appkit", "config", "tools")     # the folders of what the app runs and starts

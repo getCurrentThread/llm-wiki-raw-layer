@@ -3,6 +3,7 @@
 never-indexed rows, hit fields, the fold's purge and origin bits. Not covered, on purpose: source precedence
 (kakao.merge), filter/mode variants (core)."""
 import json
+import os
 import sqlite3
 import unittest
 from contextlib import closing
@@ -93,6 +94,7 @@ def k(chat, log):
     return f"kakao:{chat}:msg:{log}"
 
 
+@unittest.skipUnless(os.name == "nt", "the encrypted fixture needs a Windows sqlite3.dll")
 class Scenario(unittest.TestCase):
     """One three-round ledger, indexed incrementally after each round; the rebuild test works on a clone."""
 

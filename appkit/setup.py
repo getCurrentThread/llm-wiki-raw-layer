@@ -5,7 +5,11 @@ is unset (missing, empty, or still a config.example.json placeholder <...>), and
 fetch step writes into. A value the owner set is never replaced. `defaults` states them as a dict; `existing_path`
 and `credential_file` are task checks. Only key names reach `note`, never the values: they are machine paths."""
 import os
+import sys
 from pathlib import Path
+
+# where the desktop apps keep their data, under the profile
+APP_DATA = ("Library", "Application Support") if sys.platform == "darwin" else ("AppData", "Roaming")
 
 
 def unset(value):
@@ -39,6 +43,11 @@ def profile_path(*parts):
     home = conf.settings().HOME_DIR
     p = Path(home, *parts)
     return p if p.exists() else None
+
+
+def app_data():
+    """The same folder of whoever runs the process: what a fetch step reads while the config names no path."""
+    return Path.home().joinpath(*APP_DATA) if sys.platform == "darwin" else Path(os.environ.get("APPDATA", Path.home()))
 
 
 def fill(cfg, note, values, folders=()):
@@ -79,13 +88,14 @@ def defaults(cfg, note, data=None, home=None):
 
 def existing_path(cfg, sync, key, kind, other):
     """A task_checks result: while `cfg.<sync>` is on, `cfg.<key>` must be an absolute path to an existing folder or
-    file (`kind`), as SYSTEM has another `other` than the owner's."""
+    file (`kind`), as SYSTEM has another `other` than the owner's (on a Mac the task runs as the owner)."""
     if not getattr(cfg, sync):
         return []
     value = getattr(cfg, key)
     if value and os.path.isabs(value) and (os.path.isdir if kind == "folder" else os.path.isfile)(value):
         return []
-    return [f"{sync} requires an absolute {key} to an existing {kind} (SYSTEM has another {other})"]
+    why = "" if sys.platform == "darwin" else f" (SYSTEM has another {other})"
+    return [f"{sync} requires an absolute {key} to an existing {kind}{why}"]
 
 
 def credential_file(cfg, sync, need, key, missing, kind):

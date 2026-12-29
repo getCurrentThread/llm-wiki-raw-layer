@@ -20,7 +20,7 @@ from rawlayer import collect, schedule
 from rawlayer.capture import fsio, paths, precheck
 from rawlayer.commands import setup
 from rawlayer.registry import default_config
-from tests.tools.test_bootstrap import icacls, run
+from tests.tools.test_bootstrap import icacls, run, windows
 from tools import bootstrap as B
 from tools import elevate, setupkit
 from wikiview import server
@@ -52,12 +52,14 @@ MANAGE = 'import json, sys\nprint("schedule: " + json.dumps(sys.argv[1:], ensure
 
 class Folder(unittest.TestCase):
     def setUp(self):
+        windows(self)
         self.data = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="llmw-kit-"))).resolve()
         self.enterContext(mock.patch.object(paths, "DATA_PARENT", self.data))
         B._MASKS = None
         self.addCleanup(setattr, B, "_MASKS", None)
 
 
+@unittest.skipUnless(os.name == "nt", "UAC")
 class RealChild(Folder):
     def test_a_folder_with_a_space_an_apostrophe_and_korean_letters(self):
         """what the child gets, runs and answers, through ShellExecuteExW without runas."""

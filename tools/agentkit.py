@@ -13,7 +13,11 @@ the files beside it copied. Standard library only.
                                       equal to its template: install makes each again; a file changed by hand is
                                       kept and named, a foreign one is left alone
 
---dry-run prints the diff (paths masked). The manifest lives in %LOCALAPPDATA%\\llm-wiki-raw-layer\\agentkit.
+--dry-run prints the diff (paths masked). The manifest lives in %LOCALAPPDATA%\\llm-wiki-raw-layer\\agentkit, on a Mac
+in ~/Library/Application Support/llm-wiki-raw-layer/agentkit.
+
+The templates are written for Windows. For a Mac render() puts its own words in their place (_for_mac): / in the paths,
+launchd, run.sh, and the Python that runs `agents install` by its full path, as a Mac has no `python`.
 
 Exit codes: 0 ok / current | 3 needs attention | 2 refused or usage | 1 error or interrupted."""
 import argparse
@@ -22,6 +26,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -67,16 +72,33 @@ def values(found, home=None):
     posix = PROJECT.as_posix()
     skills = Path(home or Path.home()) / ".claude" / "skills"
     run = f'python -s -B "{posix}/manage.py"'
+    # on a Mac the real folder behind the link (rawlayer/commands/setup.py make): Claude Code's rules see both paths
+    data = settings.DATA_PARENT.resolve() if sys.platform == "darwin" else settings.DATA_PARENT
     return {"PROJECT": str(PROJECT), "APPS": ", ".join(found), "RUN": run,
             "BOOT": f'python -s -B "{posix}/tools/bootstrap.py"', "DOC": f"{posix}/",
-            "DATA": str(settings.DATA_PARENT),
+            "DATA": str(data),
             # for a command: Bash eats a backslash, PowerShell takes both
-            "DATA_POSIX": settings.DATA_PARENT.as_posix(), "SKILLS_POSIX": skills.as_posix()}
+            "DATA_POSIX": data.as_posix(), "SKILLS_POSIX": skills.as_posix()}
+
+
+def _for_mac(text):
+    """A template in the words of a Mac. Every backslash in one is in a path or a task's name."""
+    text = re.sub(r"\\llm-wiki\\([\w-]+)", r"llm-wiki.\1", text).replace("\\", "/")
+    for windows, mac in (("this Windows machine", "this Mac"), ("Task Scheduler", "launchd"), ("run.cmd", "run.sh"),
+                         ("pythonw, hidden", "a LaunchAgent"), ("Windows Search", "Spotlight"),
+                         (" [elevated] steps go through one batched UAC prompt (7.2).", "")):
+        text = text.replace(windows, mac)
+    python = shlex.quote(sys.executable)
+    return text.replace("python -s -B", f"{python} -s -B").replace('"command": "python"',
+                                                                   f'"command": {json.dumps(sys.executable)}')
 
 
 def render(name, vals):
     """Template `name` with {{VAR}} substituted; a variable without a value is an error."""
     text = (TEMPLATES / name).read_text(encoding="utf-8").replace("\r\n", "\n")
+    if sys.platform == "darwin":
+        text = _for_mac(text)
+        vals = {key: value and _for_mac(value) for key, value in vals.items()}
 
     def sub(m):
         if vals.get(m.group(1)) is None:
@@ -101,6 +123,8 @@ def write_raw(path, data):
 # ---------------------------------------------------------------------------------------------------- the target
 
 def state_dir():
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "llm-wiki-raw-layer" / "agentkit"
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(base) / "llm-wiki-raw-layer" / "agentkit"
 
@@ -130,8 +154,9 @@ class Kit:
 
     @staticmethod
     def _empty():
-        # files: path -> sha256 written, or found equal to the template; dirs: folders install created
-        return {"v": 1, "project": None, "files": {}, "dirs": []}
+        # files: path -> sha256 written, or found equal to the template; dirs: folders install created; python: on a Mac
+        # the one the skills' commands name, for the rules of the unattended calls (morning_brief.py)
+        return {"v": 1, "project": None, "python": None, "files": {}, "dirs": []}
 
     def _save(self):
         self.state.mkdir(parents=True, exist_ok=True)
@@ -186,6 +211,7 @@ class Kit:
         if plan or not equal.items() <= self.manifest["files"].items():
             self.manifest["files"].update(equal)
             self.manifest["project"] = str(PROJECT)
+            self.manifest["python"] = sys.executable if sys.platform == "darwin" else None
             self._save()
         for _label, _old, _new, apply in plan:
             apply()

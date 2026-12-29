@@ -41,7 +41,7 @@ from rawlayer.commands.setup import placeholders
 from rawlayer.core import search as core
 from tools import bootstrap
 
-from . import setup
+from . import ingest, setup
 from .setup import APPS, PATH
 
 LIMIT = 3 * 3600        # seconds for one child: a run of the fetch step stops by itself within one hour
@@ -208,7 +208,8 @@ def is_good(job):
 # ---------- what a command said
 
 WHY = [(re.compile(pattern), reason) for pattern, reason in (
-    ("excluded from Windows Search", "search"), (r"\bACL\b", "acl"), ("git work tree", "inside"),
+    ("excluded from (Windows Search|Spotlight)", "search"), (r"\bACL\b|readable by other users", "acl"),
+    ("git work tree", "inside"),
     ("disk_floor=yes", "disk"), ("busy", "busy"), ("running now", "running"),
     ("status=suspect|capture suspect", "suspect"),
     (r"KakaoTalk\.exe (was not found|did not come up)|no keystore store|kakao_user_dir is not set", "no_client"),
@@ -489,7 +490,7 @@ def turn_on(job):
 
 
 def in_time(job):
-    """Before the app is made ready for its task: a scheduled run has to end before Windows ends it."""
+    """Before the app is made ready for its task: a scheduled run has to end before it is ended."""
     if slow(job.app):
         raise Failed("slow")
 
@@ -519,7 +520,7 @@ def data():
 
 def elevated(job, step, apps, *more):
     """{app: what the administrator's process says of its task} (tools/setupkit.py)."""
-    job.write(step="Windows 권한 창을 기다리는 중입니다. ‘예’를 누릅니다.")
+    job.write(step="예약을 확인하는 중입니다." if bootstrap.MAC else "Windows 권한 창을 기다리는 중입니다. ‘예’를 누릅니다.")
     _rc, out, _err = job.run(BOOT, "elevated", step, *apps, *more)
     try:
         said = json.loads(out)
@@ -680,7 +681,8 @@ def settled(job, apps, bad):
 
 def protect(job):
     folder = job.look("claudecode")["machine"]["data_parent"]
-    if folder.get("acl", "ok") == "ok" and not folder.get("locked"):
+    if folder.get("acl", "ok") == "ok" and not folder.get("locked") and \
+            not (bootstrap.MAC and folder.get("search", "ok") != "ok"):         # there `protect` sees to that too
         return False
     out = job.run(BOOT, "protect")[1]
     said = json.loads(out) if out.startswith("{") else {}
@@ -729,7 +731,7 @@ def engine(job):
             raise Failed("setup")
         p = subprocess.run([str(engine_cli.CLAUDE), "auth", "status"], env=engine_types.child_env(),
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=engine_cli.SIGNIN_TIMEOUT,
-                           creationflags=subprocess.CREATE_NO_WINDOW)
+                           creationflags=ingest.NO_WINDOW)
         if p.returncode:
             raise Failed("signin")
     if no := engine_cli.ready(name):
@@ -804,7 +806,8 @@ IN_TIME = Step("예약 실행이 제시간에 끝날지 확인하는 중입니�
 PREVIEW = Step("예약할 수 있는지 확인하는 중입니다.", command("manage.py", "schedule", "install", "{app}", "--config",
                                                 "{config}", "--python", sys.executable, "--dry-run"), "5.7")
 JOBS = {
-    "protect": [Step("데이터 폴더의 권한을 고치는 중입니다. Windows 권한 창이 뜨면 ‘예’를 누릅니다.", protect)],
+    "protect": [Step("데이터 폴더의 권한을 고치는 중입니다." + " Windows 권한 창이 뜨면 ‘예’를 누릅니다." * (not bootstrap.MAC),
+                     protect)],
     "make": [Step("폴더와 설정 파일을 만드는 중입니다.",
                   command("manage.py", "setup", "{app}", ok=(0, 3), passed=(0, 3)), "5.1"), FILL],
     "moved": [Step("설정을 이 PC에 맞추는 중입니다.", adapt), FILL],
@@ -979,6 +982,15 @@ TEXTS = {
 }
 
 
+if bootstrap.MAC:
+    DONE["protect"] = "이제 내 계정만 데이터 폴더를 열 수 있고 Spotlight는 읽지 않습니다."
+    TEXTS |= {
+        "elevation": "예약을 확인하지 못했습니다. 다시 누릅니다. 계속 같으면 Mac을 다시 시작한 뒤 누릅니다.",
+        "install": "macOS가 예약을 등록하지 못했습니다. 다시 누릅니다. 계속 같으면 " + HELP,
+        "unread": "예약 파일을 읽지 못해 그대로 두었습니다. 다시 누릅니다.",
+    }
+
+
 def text(reason, app=None, engine=None):
     return (TEXTS.get((reason, app)) or TEXTS[reason]).format(
         name=APPS[app].name if app else "llm-wiki", engine=engine and engines.ENGINES[engine].label,
@@ -1025,7 +1037,7 @@ def main(argv):
         return cli.main(ask)
     folder, key = Path(argv[0]) / "jobs", argv[1]
     folder.mkdir(parents=True, exist_ok=True)
-    with open(folder / f"{key}.lock", "ab") as lock:        # Windows lets it go when this process ends, however it does
+    with open(folder / f"{key}.lock", "ab") as lock:        # the system lets it go when this process ends in any way
         try:
             fsio.lock_fd(lock.fileno())
         except OSError:

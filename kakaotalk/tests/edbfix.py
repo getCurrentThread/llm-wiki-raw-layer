@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 """Synthetic edb files: a real SQLite DB (80 reserved bytes per page) and its WAL, encrypted SQLCipher-4 raw-key style,
-WAL checksums recomputed. Not covered, on purpose: non-Windows (the reserve-bytes control needs a Windows sqlite3.dll)."""
+WAL checksums recomputed. A test that needs one is skipped off Windows, where KakaoTalk is not captured: the
+reserve-bytes control needs a Windows sqlite3.dll."""
 import ctypes
 import hashlib
 import json
+import os
 import sqlite3
 import struct
 import sys
+import unittest
 from pathlib import Path
 
 from Crypto.Cipher import AES
@@ -38,6 +41,8 @@ def sidecar(path, suffix):
 
 def reserve_db(path):
     """An empty one-page database whose header asks for 80 reserved bytes per page."""
+    if os.name != "nt":
+        raise unittest.SkipTest("the encrypted fixture needs a Windows sqlite3.dll")
     path.unlink(missing_ok=True)
     lib = next(ctypes.CDLL(d / "sqlite3.dll") for d in (Path(sys.base_prefix) / "DLLs", Path(sys.executable).parent / "DLLs")
                if (d / "sqlite3.dll").exists())

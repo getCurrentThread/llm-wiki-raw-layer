@@ -26,11 +26,17 @@ task without elevation may fail, and status then says so).
 
 Exit codes: 0 ok | 2 refused or usage | 1 error (schtasks failed) | 3 needs attention: the definition read back
 differs (install, status), the task is not registered or not readable, its last result is not ok, or a step of the
-newest run that finished one in task.log ended non-zero (status). For several apps, the worst of them."""
+newest run that finished one in task.log ended non-zero (status). For several apps, the worst of them.
+
+On a Mac the tasks are launchd's LaunchAgents (rawlayer/launchd.py): the task \\llm-wiki\\<app>-capture is the agent
+llm-wiki.<app>-capture. It runs the same command at the same hours with the same limit, but as the owner and only while
+the owner is signed in, and no action needs an administrator's prompt or sudo. A start missed in sleep runs at the
+wake, one missed while the Mac was off does not."""
 import argparse
 import datetime
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -261,6 +267,14 @@ def _windows():
     return os.name == "nt"
 
 
+def _launchd():
+    """rawlayer/launchd.py on a Mac, which does there what schtasks.exe does; None elsewhere."""
+    if _windows() or sys.platform != "darwin":
+        return None
+    from . import launchd  # noqa: PLC0415
+    return launchd
+
+
 def elevated():
     try:
         import ctypes  # noqa: PLC0415
@@ -312,7 +326,8 @@ def _first(*texts):
 def python_problem(exe):
     exe = Path(exe)
     if not exe.is_absolute() or not exe.is_file():
-        return "the interpreter is not an existing file (pass --python <path of python.exe>)"
+        name = "python3" if _launchd() else "python.exe"
+        return f"the interpreter is not an existing file (pass --python <path of {name}>)"
     if "\\windowsapps\\" in os.path.normcase(exe):
         return "the interpreter is a Microsoft Store alias, which SYSTEM cannot start (pass --python <python.exe>)"
     return None
@@ -351,9 +366,27 @@ def _settings_or_refuse(app):
         return None, _refuse(f"app {app} does not load (error {type(e).__name__})")
     if s is None:
         return None, _refuse(f"{app} has no schedule (its row in config/apps.py sets none)")
-    if not _windows():
-        return None, _refuse("the scheduled task needs Windows Task Scheduler")
+    if why := registry.unsupported(app):
+        return None, _refuse(why)
+    if not _windows() and not _launchd():
+        return None, _refuse("the scheduled task needs Windows Task Scheduler or a Mac's launchd")
     return s, None
+
+
+def definition(s, python, project, app, config):
+    """The definition install registers: Task Scheduler's XML, or the property list of a LaunchAgent."""
+    if not (launchd := _launchd()):
+        return task_xml(s, python, project, app, config)
+    return launchd.definition(s.task, python, _command(python, project, app, config), project,
+                              launchd.every(s.start, s.every_hours), s.limit_hours)
+
+
+def _command(python, project, app, config):
+    return [str(x) for x in (python, "-s", "-B", Path(project) / "manage.py", "capture", app, "--config", config)]
+
+
+def _as():
+    return "as you, while you are signed in" if _launchd() else "as SYSTEM"
 
 
 def _ready(config):
@@ -394,24 +427,25 @@ def install(a, app):
     problem = _ready(config)
     if problem:
         return _refuse(problem)
-    xml = task_xml(s, python, project, app, config)
+    xml = definition(s, python, project, app, config)
     if a.dry_run:
         print(xml, end="")
         return 0
-    if not elevated():
+    if _windows() and not elevated():
         return _refuse("install registers a SYSTEM task: run it from an elevated prompt")
     failed = register(s.task, xml)
     if failed:
         print(f"schedule: registering {s.task} failed ({failed})", file=sys.stderr)
         return 1
-    print(f"schedule: registered {s.task}: {describe(s)}, as SYSTEM")
-    print(f"  runs: {python} {arguments(project, app, config)}")
+    print(f"schedule: registered {s.task}: {describe(s)}, {_as()}")
+    said = shlex.join(_command(python, project, app, config)[1:]) if _launchd() else arguments(project, app, config)
+    print(f"  runs: {python} {said}")
     print(f"  in:   {project}")
     back, err = _definition(s.task)
     if back is None:
         print(f"schedule: {s.task} could not be read back ({err})", file=sys.stderr)
         return 3
-    diff = differences(back, xml)
+    diff = _launchd().differences(back, xml) if _launchd() else differences(back, xml)
     if diff:
         print(f"schedule: the definition read back differs: {', '.join(diff)}", file=sys.stderr)
         return 3
@@ -421,6 +455,8 @@ def install(a, app):
 
 def register(task, xml):
     """Register the definition `xml` as `task`, replacing one that is there. Why it failed, or None."""
+    if launchd := _launchd():
+        return launchd.register(task, xml)
     fd, tmp = tempfile.mkstemp(prefix="rawlayer-task-", suffix=".xml")
     tmp = Path(tmp)
     try:
@@ -433,15 +469,21 @@ def register(task, xml):
 
 
 def _start(s):
-    rc, out, err = schtasks("/Run", "/TN", s.task)
-    if rc != 0:
-        print(f"schedule: starting {s.task} failed (schtasks rc={rc}: {_first(err, out)})", file=sys.stderr)
+    if launchd := _launchd():
+        failed = launchd.start(s.task)
+    else:
+        rc, out, err = schtasks("/Run", "/TN", s.task)
+        failed = f"schtasks rc={rc}: {_first(err, out)}" if rc != 0 else None
+    if failed:
+        print(f"schedule: starting {s.task} failed ({failed})", file=sys.stderr)
         return 1
     print(f"schedule: started {s.task} once; `manage.py schedule status` shows how it went")
     return 0
 
 
 def _definition(task):
+    if launchd := _launchd():
+        return launchd.read(task)
     rc, out, err = schtasks("/Query", "/TN", task, "/XML")
     if rc != 0:
         return None, _first(err, out)
@@ -455,6 +497,8 @@ def _definition(task):
 def run_infos(name):
     """{task path, casefolded: its run info} of the task `name`, or of every task this prompt may read in the folder
     `name` (it ends with a backslash); {} when schtasks finds none."""
+    if launchd := _launchd():
+        return launchd.run_infos(name)
     rc, out, _err = schtasks("/Query", "/TN", name, "/FO", "CSV", "/V", "/NH")
     found = [m for m in (_CSV_HEAD.match(ln.strip()) for ln in out.splitlines()) if m] if rc == 0 else []
     return {m.group(2).casefold(): {"next_run": m.group(3), "state": m.group(4), "last_run": m.group(6),
@@ -569,6 +613,8 @@ def definition_state(s, app, back, config=None):
     "args", "config", "definition": "current" | "differs" | "foreign"[, "differs": the field names]}. foreign: its
     action is not `manage.py capture <app> --config <config>`. `config` replaces the registered one in the
     comparison (status --config)."""
+    if _launchd():
+        return _agent_state(s, app, back, config)
     exec_ = _root(back).find(f"{{{NS}}}Actions/{{{NS}}}Exec")
     python = (exec_.findtext(f"{{{NS}}}Command") if exec_ is not None else None) or ""
     args = (exec_.findtext(f"{{{NS}}}Arguments") if exec_ is not None else None) or ""
@@ -587,14 +633,31 @@ def definition_state(s, app, back, config=None):
     return out
 
 
+def _agent_state(s, app, back, config):
+    """definition_state of a LaunchAgent. It is enabled while launchd has it loaded."""
+    launchd, project = _launchd(), _project()
+    argv, limited = launchd.program(back)
+    out = {"enabled": launchd.loaded(s.task) is not None, "python": argv[0] if argv else "",
+           "args": shlex.join(argv[1:]), "config": config, "definition": "foreign"}
+    if not limited or len(argv) != 8 or argv != _command(argv[0], project, app, argv[7]):
+        return out
+    out["config"] = config or argv[7]
+    diff = launchd.differences(back, definition(s, argv[0], project, app, out["config"])) + \
+        ["enabled"] * (not out["enabled"])
+    out["definition"] = "differs" if diff else "current"
+    if diff:
+        out["differs"] = diff
+    return out
+
+
 def status(a, app):
     s, rc = _settings_or_refuse(app)
     if s is None:
         return rc
     back, err = _definition(s.task)
     if back is None:
-        print(f"schedule: {s.task} is not registered, or not readable from this prompt ({err})")
-        print(f"  register it with: python -s -B manage.py schedule install {app}   (elevated)")
+        print(f"schedule: {s.task} is not registered{'' if _launchd() else ', or not readable from this prompt'} ({err})")
+        print(f"  register it with: python -s -B manage.py schedule install {app}" + "   (elevated)" * (not _launchd()))
         return 3
     d = definition_state(s, app, back, Path(a.config).resolve() if a.config else None)
     config, attention = d["config"], d["definition"] != "current"
@@ -607,7 +670,7 @@ def status(a, app):
         given = " and the --config given" if a.config else ""
         print(f"  definition: differs from {app}'s schedule{given}: {', '.join(d['differs'])}  (re-run install)")
     else:
-        print(f"  definition: current ({describe(s)}, as SYSTEM)")
+        print(f"  definition: current ({describe(s)}, {_as()})")
     info = _run_info(s.task)
     if info is None:
         attention = True
@@ -627,7 +690,7 @@ def run_now(_a, app):
     s, rc = _settings_or_refuse(app)
     if s is None:
         return rc
-    if not elevated():
+    if _windows() and not elevated():
         return _refuse("starting a SYSTEM task needs an elevated prompt")
     return _start(s)
 
@@ -636,11 +699,15 @@ def remove(_a, app):
     s, rc = _settings_or_refuse(app)
     if s is None:
         return rc
-    if not elevated():
+    if _windows() and not elevated():
         return _refuse("removing a SYSTEM task needs an elevated prompt")
-    rc, out, err = schtasks("/Delete", "/TN", s.task, "/F")
-    if rc != 0:
-        print(f"schedule: removing {s.task} failed (schtasks rc={rc}: {_first(err, out)})", file=sys.stderr)
+    if launchd := _launchd():
+        failed = launchd.remove(s.task)
+    else:
+        rc, out, err = schtasks("/Delete", "/TN", s.task, "/F")
+        failed = f"schtasks rc={rc}: {_first(err, out)}" if rc != 0 else None
+    if failed:
+        print(f"schedule: removing {s.task} failed ({failed})", file=sys.stderr)
         return 1
     print(f"schedule: removed {s.task}")
     return 0
@@ -676,6 +743,8 @@ def _every(a, apps):
     for app, s, problem in scheduled(apps):
         if problem:
             rc = worst(rc, _refuse(problem))
+        elif s is not None and (why := registry.unsupported(app)):
+            print(f"schedule: {why}")
         elif s is not None:
             found.append(app)
     if not found:
@@ -698,7 +767,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="manage.py schedule", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="action", required=True)
-    p = sub.add_parser("install", help="register (or replace) the app's task, or every app's; elevated")
+    p = sub.add_parser("install", help="register (or replace) the app's task, or every app's; on Windows elevated")
     p.add_argument("app", nargs="?", help="the app (default: every app that has a schedule)")
     p.add_argument("--config", help="the config.json capture runs with (default: <DATA_PARENT>\\raw\\<app>\\config.json)")
     p.add_argument("--python", help="the interpreter the task starts (default: this one)")
@@ -706,7 +775,8 @@ def main(argv=None):
     p = sub.add_parser("status", help="the registered task, its last run, and task.log (of every app by default)")
     p.add_argument("app", nargs="?")
     p.add_argument("--config", help="also compare the registered config path with this one")
-    for action, text in (("run", "start the app's task once now; elevated"), ("remove", "unregister it; elevated")):
+    for action, text in (("run", "start the app's task once now; on Windows elevated"),
+                         ("remove", "unregister it; on Windows elevated")):
         sub.add_parser(action, help=text).add_argument("app", nargs="?")
     a = ap.parse_args(argv)
     apps = registry.discover()

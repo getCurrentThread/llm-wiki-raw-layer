@@ -5,7 +5,7 @@ presses that do the rest (POST /api/setup). What takes longer than a moment is a
 
 What is done is not remembered but looked up each time: in what `tools/bootstrap.py doctor` says and in the files. CARDS
 says for each card where that is seen, APPS in what the apps differ, ASKS what may be asked. The one thing stored is
-what no evidence shows, setup.json in the app's own folder (app.state): the apps the owner chose, whether a wiki is
+what no evidence shows, setup.json in the app's own folder (folder): the apps the owner chose, whether a wiki is
 wanted, what was put off. Only a press writes it.
 
 No answer holds a value of a config, an address or a secret. The names of rooms are in that of /api/setup/rooms only."""
@@ -15,7 +15,10 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import struct
 import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -31,6 +34,9 @@ from tools import agentkit, bootstrap
 from . import ingest, machine, status
 from .vault import STATES
 
+if sys.platform == "darwin":
+    import fcntl
+
 LIMIT = 300             # seconds for what the server itself waits for: doctor, the names of the rooms
 TASKS = ("hub-sync", "wiki-ingest")         # what the card `tasks` registers
 ELSEWHERE = "이 창은 프로젝트의 데이터 폴더가 아닌 다른 폴더를 보여 주고 있어 설정을 바꾸지 않습니다."
@@ -39,6 +45,7 @@ NO_PYTHON = "설치된 Python %d.%d 이상을 찾지 못해 시작하지 않았�
 BUSY = "앞에서 시작한 작업이 아직 실행 중이라 새로 시작하지 않았습니다. 끝난 뒤 다시 누릅니다."
 STOPPED = "작업이 중간에 멈췄습니다. 같은 버튼을 다시 누르면 이어서 합니다."
 STOPPED_SEND = "보내는 중에 멈췄습니다. 파일 수를 다시 세고 보내면 이어서 합니다."
+UNSUPPORTED = "이 앱의 글은 Windows에서만 모을 수 있습니다."
 UNREAD = "검색 자료를 지금 읽을 수 없습니다. 수집이 끝난 뒤 다시 엽니다."
 
 
@@ -77,7 +84,7 @@ def fetches(app):
 
 
 def limit(app):
-    """The seconds after which Windows ends a scheduled run of the app."""
+    """The seconds after which a scheduled run of the app is ended."""
     return row(app).schedule["limit_hours"] * 3600
 
 
@@ -153,7 +160,7 @@ def child(python, argv, given="", timeout=LIMIT):
     env.pop("MM_TOKEN", None)
     try:
         p = subprocess.run([python, "-s", "-B", *argv], cwd=conf.PROJECT_DIR, env=env, input=given.encode("utf-8"),
-                           capture_output=True, timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW)
+                           capture_output=True, timeout=timeout, creationflags=ingest.NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return None, "", ""
     return p.returncode, *(b.decode("utf-8", "replace").replace("\r\n", "\n") for b in (p.stdout, p.stderr))
@@ -222,7 +229,8 @@ def place(app, entry):
     elif general == "5.5":
         card = "all" if index.get("total") and fetches(app) else "first"
     else:
-        card = {"5.6": "all", "5.7": "register", "5.8": "register", "5.9": "register"}.get(general, "yours")
+        card = {"5.6": "all"} | dict.fromkeys(("5.7", "5.8", "5.9", "5.10"), "register")
+        card = card.get(general, "yours")
     if card == "register" and all(gate in entry["checkpoints"] for gate in ("5.8", "5.9")):
         card = "verify"
     return PATH.index(card)
@@ -253,6 +261,17 @@ FOLDER = {
     "owner": "프로젝트 폴더가 다른 Windows 계정의 것으로 되어 있습니다. Windows를 다시 설치했거나 폴더를 복사해 오면 이렇게 됩니다. 수집은 "
              "그대로 되지만 Git이 새 버전을 받지 않습니다. Claude Code에 ‘프로젝트 폴더를 Git이 믿는 폴더로 등록’을 부탁합니다.",
 }
+if bootstrap.MAC:
+    FOLDER |= {
+        "place": FOLDER["place"].replace("llm-wiki를 종료하고", "이 화면을 끄고"),
+        "git": "프로젝트 폴더를 Git으로 받지 않아 수집이 시작되지 않습니다. 사용자 폴더 안에 Git으로 다시 받은 뒤 그 안에서 이 화면을 엽니다.",
+        "locked": "데이터는 그대로 있지만 지금 계정에는 폴더를 열 권한이 없습니다. 폴더를 다른 Mac에서 가져오면 이렇게 될 수 있습니다. 설정의 "
+                  "‘데이터 폴더’ 단계에서 지금 계정도 열 수 있게 고칩니다. 지우는 것은 없습니다.",
+        "acl": "데이터 폴더를 이 Mac의 다른 사용자도 열 수 있거나, 폴더의 권한을 읽지 못했습니다. ‘데이터 폴더’ 단계에서 고칩니다.",
+        "search": "Spotlight가 데이터 폴더를 읽을 수 있습니다. ‘데이터 폴더’ 단계에서 고칩니다.",
+        "owner": "프로젝트 폴더가 이 Mac의 다른 사용자 것으로 되어 있습니다. 수집은 그대로 되지만 Git이 새 버전을 받지 않습니다. Claude Code에 "
+                 "‘프로젝트 폴더를 Git이 믿는 폴더로 등록’을 부탁합니다.",
+    }
 
 
 class Facts:
@@ -264,7 +283,7 @@ class Facts:
         self.locked = bool(report["machine"]["data_parent"].get("locked"))
         self.apps, self.jobs = {} if self.locked else report["apps"], jobs(site.data)
         self.started, self.settings = settings(site.data)
-        self.chosen = [] if self.locked else self.settings["apps"]
+        self.chosen = [] if self.locked else [app for app in self.settings["apps"] if not registry.unsupported(app)]
         self.at = {app: place(app, self.apps[app]) for app in APPS if app in self.apps}
         self.vaults = site.names()
         self.wanted = self.settings["wiki"]
@@ -279,7 +298,7 @@ class Facts:
         self.live = []          # the chosen apps that were not put off, known once their own cards are
 
     def ready(self, app):
-        """Python, Git, PowerShell, and the project in its place."""
+        """Python, Git, on Windows PowerShell, and the project in its place."""
         return (all(p["state"] == "ok" for p in self.programs if p["id"] != "claude")
                 and folder_problem(self.report)[0] != "git"
                 and not any(re.match(r"machine 0\.[12]:", line) for line in self.report["attention"]))
@@ -412,8 +431,11 @@ _saving = threading.Lock()
 
 
 def folder(data):
-    from . import app  # noqa: PLC0415 -- it imports the server, which imports this module
-    return app.state(data)
+    """The viewer's own folder for the data folder `data`: Edge's profile, the app's log, setup.json and the jobs, never
+    in the data."""
+    name = hashlib.sha256(os.path.normcase(Path(data).resolve()).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    own = Path.home() / "Library/Application Support" if bootstrap.MAC else Path(os.environ["LOCALAPPDATA"])
+    return own / "llm-wiki" / name
 
 
 def settings(data):
@@ -462,9 +484,12 @@ def jobs(data):
 
 def _held(lock):
     """Whether a process holds the lock of its first byte. To read that byte is refused then, and unlike an attempt to
-    take the lock it cannot get in the way of a job that starts."""
+    take the lock it cannot get in the way of a job that starts. A Mac refuses no reading, but says who has a lock."""
     try:
         with open(lock, "rb") as fh:
+            if sys.platform == "darwin":        # struct flock: start, length, process, kind, from where
+                said = fcntl.fcntl(fh, fcntl.F_GETLK, struct.pack("qqihh", 0, 1, 0, fcntl.F_WRLCK, 0))
+                return struct.unpack("qqihh", said)[3] != fcntl.F_UNLCK
             fh.read(1)
     except FileNotFoundError:
         return False
@@ -489,7 +514,7 @@ def _begin(site, key, ask):
     if not python or version < bootstrap.PYTHON:
         return _refuse(NO_PYTHON)
     p = ingest.outside([python, "-s", "-B", "-m", "wikiview.setup_run", str(folder(site.data)), key],
-                       subprocess.CREATE_NO_WINDOW, cwd=conf.PROJECT_DIR, stdin=subprocess.PIPE,
+                       ingest.NO_WINDOW, cwd=conf.PROJECT_DIR, stdin=subprocess.PIPE,
                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     threading.Thread(target=p.wait, daemon=True).start()
     with p.stdout, contextlib.suppress(OSError):        # it ended at once: its silence says so
@@ -533,6 +558,7 @@ def _app(facts, app):
     task = _other_task(facts, app) or {True: "registered", False: "absent"}.get(entry.get("task", {}).get("registered"),
                                                                            "unknown")
     return {"chosen": app in facts.chosen, "configured": bool(held.get("exists")), "at": [*PATH, ""][facts.at[app]],
+            "unsupported": bool(registry.unsupported(app)),
             "step": entry["next"]["step"], "why": entry["next"]["why"], "need": need(app, entry),
             "total": (entry.get("index") or {}).get("total"),
             "replace": APPS[app].secret[1] if has_secret(app) else "", "task": task,
@@ -704,8 +730,13 @@ def _want(site, ask):
     return 200, {"ok": True}
 
 
-def _open(_site, ask):
+def _open(site, ask):
     """A window for what only the owner can do. The programs are fixed."""
+    if bootstrap.MAC:
+        return _terminal(folder(site.data), {
+            "claude-install": "curl -fsSL https://claude.ai/install.sh | bash",
+            "claude-signin": shlex.join([str(engine_cli.CLAUDE), "auth", "login"]),
+            "codex-signin": shlex.join([str(engine_cli.codex_exe() or "codex"), "login"])}[ask["what"]])
     system = conf.system_dir()
     argv, how = {
         "search-options": ([system / "control.exe", "srchadmin.dll"], 0),
@@ -718,6 +749,19 @@ def _open(_site, ask):
     except OSError:
         return _refuse("그 프로그램이 이 PC에 없어 창을 열지 못했습니다. 먼저 설치합니다.")
     threading.Thread(target=p.wait, daemon=True).start()
+    return 200, {"ok": True}
+
+
+def _terminal(own, command):
+    """A window of the Terminal app that runs `command`: it opens a file with this name for that."""
+    file = own / "llm-wiki.command"
+    try:
+        own.mkdir(parents=True, exist_ok=True)
+        fsio.atomic_write(file, f"#!/bin/sh\n{command}\n".encode())
+        file.chmod(0o700)
+        subprocess.run(["/usr/bin/open", str(file)], check=True, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return _refuse("터미널 창을 열지 못했습니다. 다시 누릅니다.")
     return 200, {"ok": True}
 
 
@@ -806,7 +850,8 @@ ASKS = {
     "skip": Ask(_CARD, now=_skip),
     "unskip": Ask(_CARD, now=_unskip),
     "wiki": Ask({"yes": _yes}, now=_want),
-    "open": Ask({"what": _one_of(["search-options", "claude-install", "claude-signin", "codex-signin"])}, now=_open),
+    "open": Ask({"what": _one_of(["claude-install", "claude-signin", "codex-signin",
+                                  *["search-options"][bootstrap.MAC:]])}, now=_open),
     "engine": Ask({"vaults": _some_of(lambda site: site.names()), "engine": _one_of(engines.ENGINES)},
                   {"company": _text(LINE), "key": _text("[!-~]{8,4096}"), "replace": _yes}, now=_engine),
     "protect": Ask({}, key="pc"),
@@ -851,6 +896,8 @@ def press(site, _query, body):
         return _refuse(ELSEWHERE)
     if schedule.elevated():
         return _refuse(ELEVATED)
+    if any(map(registry.unsupported, filter(None, [*given.get("apps", ()), given.get("app")]))):
+        return _refuse(UNSUPPORTED)
     answer = ask.now(site, body) if ask.now else None
     return answer or _begin(site, given["app"] if ask.key == "app" else ask.key, body)
 

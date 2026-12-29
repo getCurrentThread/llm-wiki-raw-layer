@@ -94,6 +94,13 @@ def _profiles(with_sid=False):
                 yield home
 
 
+def claude():
+    """Claude Code's program (a Path): where its installer puts it, on a Mac also where Homebrew or npm does."""
+    own = Path.home() / ".local" / "bin" / ("claude.exe" if os.name == "nt" else "claude")
+    others = () if os.name == "nt" else map(Path, ("/opt/homebrew/bin/claude", "/usr/local/bin/claude"))
+    return next((p for p in (own, *others) if p.is_file()), own)
+
+
 class HomeError(RuntimeError):
     """No user's home can be told for the project (user_home under a service account)."""
 

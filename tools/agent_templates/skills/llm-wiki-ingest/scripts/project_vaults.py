@@ -28,8 +28,9 @@ python -s -B project_vaults.py mirror                      # copy every vault in
 - apply holds the dev ingest lock; skips what is already moved, a target whose folder is gone and a registered target
   whose vault is gone (warnings: never made again by itself); keeps a page whose stem the vault already has central
   (warning; a stub there gives way to the real page); before moving into a vault, makes or repairs its protections
-  (owner-only ACL by this account's SID, git repository inside, .npmignore, schema.md, purpose.md, `.dev-brain/` in
-  the repo's .git\info\exclude; not indexed as best effort) and moves nothing into one it cannot protect (warning);
+  (owner-only ACL by this account's SID, or mode 0700 on a Mac, git repository inside, .npmignore, schema.md,
+  purpose.md, `.dev-brain/` in the repo's .git\info\exclude; not indexed as best effort: Spotlight leaves out a name
+  that begins with a dot) and moves nothing into one it cannot protect (warning);
   seeds the digest states (jobs\digest\<id>\, jobs\digest\) for digests that were done and stay complete; writes
   manifest-<time>.json before the first move and marks it complete at the end (a run after a crash finishes the
   bookkeeping of the moves already made), then registry.json. --only ID moves one target; --attic the attic pages.
@@ -67,6 +68,8 @@ import vault_tools  # noqa: E402
 
 HOME = pathlib.Path.home()
 DATA = HOME / "llm-wiki-data"
+if os.name != "nt":         # a link on a Mac: a session names the folder behind it
+    DATA = DATA.resolve()
 DB = DATA / "dev-brain"
 JOB = DATA / "jobs" / "project-vaults"
 INGEST_DEV = DATA / "jobs" / "ingest-dev"
@@ -75,7 +78,10 @@ INDEX = DATA / "raw" / "claudecode" / "index" / "claudecode.sqlite"
 RAW_LAYER = "tools/agent_templates/skills/llm-wiki-raw-layer"   # a checkout of the raw layer holds it, whatever its name
 ATTIC = DATA / "_attic" / "dev-brain-trash-20261202"
 VD = ".dev-brain"
-GENERIC = [HOME, HOME / "Downloads", HOME / "Desktop", HOME / "Documents", pathlib.Path("C:\\"), pathlib.Path(r"C:\Users")]
+GENERIC = [HOME, HOME / "Downloads", HOME / "Desktop", HOME / "Documents", *map(
+    pathlib.Path, ("C:\\", r"C:\Users") if os.name == "nt" else ("/", "/Users", "/Volumes"))]
+CLOUD = ("\\dropbox", "\\onedrive") if os.name == "nt" else ("/dropbox", "/onedrive", "/library/mobile documents",
+                                                              "/library/cloudstorage")
 
 
 def table(name, empty):
@@ -92,7 +98,15 @@ def served():
     return [pathlib.Path(x) for x in table("served.json", [])]
 
 
-TEMP = re.compile(r"\\(temp|tmp)(\\|$)|scratchpad", re.I)
+def by_path(pattern):
+    r"""A regex over paths, written with \\ between their parts."""
+    return re.compile(pattern if os.name == "nt" else pattern.replace("\\\\", "/"), re.I)
+
+
+TEMP = by_path(r"\\(temp|tmp)(\\|$)|scratchpad|^(\\private)?\\var\\folders\\")
+WORKTREE = by_path(r"(.*?)\\\.claude\\worktrees(\\|$)")
+ORCA = by_path(r"\\orca\\workspaces\\([^\\]+)")
+LATE = by_path(r"\\orca\\workspaces\\|\\\.claude\\worktrees")     # these look up known repos: last
 H8 = re.compile(r"\(([0-9a-f]{8})\)/")
 LINK = re.compile(r"\[\[([^\[\]|#]+)(#[^\[\]|]*)?(\|(?:(?!\[\[)[^\]])*)?\]\]")
 TITLE = re.compile(r"^title:[ \t]*(.*?)[ \t]*\r?$", re.M)
@@ -187,8 +201,8 @@ def sha(b):
 # ---------- targets ----------
 
 def under(p, root):
-    a, b = str(p).casefold().rstrip("\\"), str(root).casefold().rstrip("\\")
-    return a == b or a.startswith(b + "\\")
+    a, b = str(p).casefold().rstrip(os.sep), str(root).casefold().rstrip(os.sep)
+    return a == b or a.startswith(b + os.sep)
 
 
 def pid(folder):
@@ -238,9 +252,9 @@ def excluded(folder, repo, hold):
     f = str(folder).casefold()
     if any(under(folder, h) for h in hold):
         return "hold"
-    if "\\dropbox" in f or "\\onedrive" in f:
+    if any(x in f for x in CLOUD):
         return "cloud"
-    if any(f.rstrip("\\") == str(g).casefold().rstrip("\\") for g in GENERIC):
+    if any(f.rstrip(os.sep) == str(g).casefold().rstrip(os.sep) for g in GENERIC):
         return "generic"
     if not repo:
         return "nonrepo"
@@ -289,16 +303,16 @@ def target(cwd, known, rules, targets):
         new = None
         for old in sorted(rules["moved"], key=len, reverse=True):
             if under(cwd, old):
-                rest = cwd[len(old):].strip("\\")
+                rest = cwd[len(old):].strip(os.sep)
                 new = pathlib.Path(rules["moved"][old])
                 new = new / rest if rest and (new / rest).is_dir() else new
                 break
         else:
-            m = re.match(r"(.*?)\\\.claude\\worktrees(\\|$)", cwd, re.I)
+            m = WORKTREE.match(cwd)
             if m and pathlib.Path(m.group(1)).is_dir():
                 new = pathlib.Path(m.group(1))
             else:
-                m = m or re.search(r"\\orca\\workspaces\\([^\\]+)", cwd, re.I)
+                m = m or ORCA.search(cwd)
                 name = pathlib.Path(m.group(1)).name.casefold() if m else None
                 hits = [k for k in known if k.name.casefold() == name]
                 new = hits[0] if len(hits) == 1 else None
@@ -315,8 +329,7 @@ def classify(cwds, rules, reg):
     out, fixed, targets = {}, reg.get("fixed", {}), reg.get("targets", {})
     alias = {c: (i, pathlib.Path(t["folder"])) for i, t in targets.items() for c in t.get("aliases", [])}
     known = set()
-    late = re.compile(r"\\orca\\workspaces\\|\\\.claude\\worktrees", re.I)   # these look up known repos: last
-    for c in sorted(cwds, key=lambda c: (not pathlib.Path(c).is_dir(), bool(late.search(c)), c)):
+    for c in sorted(cwds, key=lambda c: (not pathlib.Path(c).is_dir(), bool(LATE.search(c)), c)):
         if c in alias:
             out[c] = (alias[c][0], alias[c][1], "repo", False)
         elif c in fixed:
@@ -507,7 +520,7 @@ def build(reg, only=None, attic=True, plan_only=False, pending=None, skip=()):
                         v, t, f"중앙 dev-brain에 있는 페이지의 자리표시(stub)다. 여기에는 내용을 쓰지 않는다: "
                               f"[중앙 dev-brain에서 열기]({uri_central(t)})")
                 else:
-                    vstubs[p][t] = stub_text(v, t, f"다른 프로젝트 vault(`{folders[dest[t]]}\\{VD}`)에 있는 페이지의 "
+                    vstubs[p][t] = stub_text(v, t, f"다른 프로젝트 vault(`{folders[dest[t]] / VD}`)에 있는 페이지의 "
                                                    f"자리표시(stub)다. 여기에는 내용을 쓰지 않는다: "
                                                    f"[그 vault에서 열기]({uri_path(folders[dest[t]] / VD / 'wiki' / t)})")
     for p, s in vstubs.items():
@@ -546,7 +559,7 @@ def build(reg, only=None, attic=True, plan_only=False, pending=None, skip=()):
         if p != "attic" and rel.startswith("entities/"):
             cstubs[rel] = p
     cstubs = {t: attic_stub(v, t) if p == "attic" else stub_text(
-        v, t, f"프로젝트 vault(`{folders[p]}\\{VD}`)로 옮긴 페이지의 자리표시(stub)다. 여기에는 "
+        v, t, f"프로젝트 vault(`{folders[p] / VD}`)로 옮긴 페이지의 자리표시(stub)다. 여기에는 "
               f"내용을 쓰지 않는다: [그 vault에서 열기]({uri_path(folders[p] / VD / 'wiki' / t)})")
               for t, p in cstubs.items()}
     n["central_attic_stubs"] = sum(moving[t] == "attic" for t in cstubs)
@@ -671,6 +684,19 @@ def has_exclude(folder):
     return ex.is_file() and b".dev-brain/" in ex.read_bytes().replace(b"\r", b"").split(b"\n")
 
 
+def close(vd):
+    """Let nobody but this account (and Windows and its administrators) into the vault; whether that went well."""
+    if os.name != "nt":
+        vd.chmod(0o700)
+        return vd.stat().st_uid == os.getuid() != 0
+    sid = user_sid()
+    if not sid.startswith("S-1-5-21-"):   # not a real account: as SYSTEM the owner would be locked out of the vault
+        return False
+    return subprocess.run(["icacls", str(vd), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F",
+                           "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"], capture_output=True,
+                          timeout=600, creationflags=NO_WINDOW).returncode == 0
+
+
 def make_vault(folder, pid_, today):
     """Make <folder>\\.dev-brain, or repair it: owner-only ACL (this account's SID, Administrators, SYSTEM; nothing
     inherited), a git repository inside, .npmignore, schema.md, purpose.md, wiki\\, .obsidian settings, and
@@ -679,11 +705,7 @@ def make_vault(folder, pid_, today):
     vd, acl = folder / VD, False
     try:
         vd.mkdir(exist_ok=True)
-        sid = user_sid()
-        if sid.startswith("S-1-5-21-"):   # a real account: as SYSTEM the owner would be locked out of the vault
-            acl = subprocess.run(["icacls", str(vd), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F",
-                                  "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"], capture_output=True,
-                                 timeout=600, creationflags=NO_WINDOW).returncode == 0
+        acl = close(vd)
         if not (vd / ".git").is_dir():
             subprocess.run(["git", "-C", str(vd), "init", "-q"], capture_output=True, timeout=120,
                            creationflags=NO_WINDOW)
@@ -911,7 +933,7 @@ def apply(only, attic, today, stamp):
     write(JOB / "registry.json", json.dumps(new_reg, ensure_ascii=False, indent=1))
     hidden = 0
     for p in places:
-        if p != "attic":   # not content-indexed: best effort (plan: "되면 한다")
+        if p != "attic" and os.name == "nt":   # not content-indexed: best effort (plan: "되면 한다")
             vd = folders[p] / VD
             hidden += sum(subprocess.run(c, capture_output=True, timeout=300, creationflags=NO_WINDOW).returncode != 0
                           for c in (["attrib", "+I", str(vd)], ["attrib", "+I", str(vd / "*"), "/S", "/D"]))
@@ -961,9 +983,9 @@ def announce(cwd):
     if not vd or not (vd / "wiki" / "index.md").is_file():
         return ""
     return (f"This repository has a dev-brain project vault at {vd} (its past Claude Code worklogs, monthly digests "
-            f"and project page; entry point wiki\\index.md). For a question about earlier work here use the "
-            f"llm-wiki-query skill, which reads this vault first and then {DB}. Do not edit, commit, publish or "
-            f"delete the vault: a script moves its pages in, and git ignores it on purpose.")
+            f"and project page; entry point {pathlib.Path('wiki', 'index.md')}). For a question about earlier work "
+            f"here use the llm-wiki-query skill, which reads this vault first and then {DB}. Do not edit, commit, "
+            f"publish or delete the vault: a script moves its pages in, and git ignores it on purpose.")
 
 
 def main(argv=None):

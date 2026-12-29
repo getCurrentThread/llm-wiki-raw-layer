@@ -22,6 +22,7 @@ from engine_api import PRICES
 from engine_types import ENDS
 
 from rawlayer import schedule
+from tools import bootstrap
 
 from . import machine, status
 from .vault import STATES
@@ -31,6 +32,7 @@ PLAN_TIMEOUT = 120      # seconds: the first plan after a start of the machine r
 RECENT = 20             # calls whose mean the next one is expected to be like: a few long ones cost most of a run
 # (USD at API prices, seconds) of one real call each on 2026-12-24, three short invented sources in one batch.
 TRIAL = {"claude-code": (0.19, 47), "codex": (0.09, 100)}
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)       # a flag of Windows
 INSTALL = "프로젝트 폴더에서 python -s -B tools/bootstrap.py agents install을 실행하세요."
 ELEVATED = "관리자 권한으로 연 뷰어에서는 위키 정리를 시작하지 않습니다. 관리자 권한 없이 다시 여세요."
 NO_GIT = "Git이 없어 위키 정리를 시작할 수 없습니다. '설정' 화면의 안내대로 설치하세요."
@@ -128,7 +130,8 @@ def _unlogged(started, end):
 # ---------- the runner
 
 def _python(exe):
-    return str(Path(sys.executable).with_name(exe))
+    """The Python of this process, on Windows as `exe` of its folder: the one with or without a console."""
+    return sys.executable if bootstrap.MAC else str(Path(sys.executable).with_name(exe))
 
 
 def _env():
@@ -155,7 +158,7 @@ def _plan(site, name):
     try:
         p = subprocess.run([_python("python.exe"), *_runner(site, name, ALL), "--dry-run"], cwd=site.data,
                            env=_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=PLAN_TIMEOUT,
-                           creationflags=subprocess.CREATE_NO_WINDOW)
+                           creationflags=NO_WINDOW)
     except subprocess.TimeoutExpired:
         raise engines.Refused("plan", "정리할 소스를 세는 데 너무 오래 걸려 그만두었습니다. 잠시 뒤 다시 여세요.") from None
     try:
@@ -211,14 +214,17 @@ def _price(model):
 
 def _detached(cmd, cwd):
     """`cmd` as a process that has no window, handle or pipe of this one and does not end with it."""
-    return outside(cmd, subprocess.DETACHED_PROCESS, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL)
+    return outside(cmd, getattr(subprocess, "DETACHED_PROCESS", 0), cwd=cwd, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def outside(cmd, flags, **how):
     """`cmd` as a process that does not end with this one. A terminal or an editor may hold what it starts in a job
-    object, which ends all of it: the process leaves the job, where it may."""
+    object, which ends all of it: the process leaves the job, where it may. On a Mac a terminal ends its session, and
+    the process gets one of its own."""
     run = functools.partial(subprocess.Popen, cmd, env=_env(), **how)
+    if bootstrap.MAC:
+        return run(start_new_session=True)
     try:
         return run(creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB)
     except PermissionError:

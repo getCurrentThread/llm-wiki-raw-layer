@@ -970,13 +970,14 @@ class BatchTest(unittest.TestCase):
 
     def test_a_page_another_program_reads_is_put_back_too(self):
         """Windows does not replace a file that is open: a short read is waited for, a long one written under."""
-        for closes in (True, False):
+        for closes in (True, False) if os.name == "nt" else (None,):             # elsewhere it is replaced at once
             p, = self.pages("entities/가나.md")
             with self.subTest(closes=closes), open(p, "rb") as reader, \
                     mock.patch.object(R.time, "sleep", side_effect=lambda s: closes and reader.close()) as sleep:
                 rec = self.go(self.fake(write=self.batch, change={p: b"cut"}))
                 self.assertEqual((rec["restored_pages"], p.read_bytes()), (1, self.OLD.encode()))
-                self.assertEqual(sleep.call_count == 1, closes)
+                if closes is not None:
+                    self.assertEqual(sleep.call_count == 1, closes)
                 self.assertEqual(list(p.parent.iterdir()), [p])                       # no .tmp file in the wiki
 
     def test_a_page_made_only_from_the_batch_may_be_written_anew(self):

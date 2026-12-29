@@ -70,6 +70,8 @@ HUB_STATE = STATE.parent / "hub-sync"
 HUB_SYNC = pathlib.Path(__file__).resolve().parent / "hub_sync.py"
 DEV = VAULT.parent / "dev-brain"
 PROJECT_VAULTS = pathlib.Path(__file__).resolve().parent / "project_vaults.py"
+# for the scripts whose stdout is their report: pythonw.exe has none
+PYTHON = str(pathlib.Path(sys.executable).with_name("python.exe")) if os.name == "nt" else sys.executable
 ATTIC = VAULT.parent / "_attic"                                 # the pages of dev-brain no project vault took
 REGISTRY = STATE.parent / "project-vaults" / "registry.json"   # its presence turns the move on (plan D)
 TEXT = {".md", ".txt"}
@@ -88,13 +90,22 @@ FM = re.compile(r"^---\r?\n(.*?)\r?\n---", re.S)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-# ---------- lock (held for the whole run; Windows drops it when the process ends) ----------
+# ---------- lock (held for the whole run; the system drops it when the process ends) ----------
 
 @contextlib.contextmanager
 def locked(path):
-    import msvcrt
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+b") as fh:
+        if os.name != "nt":
+            import fcntl
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                yield False
+                return
+            yield True      # closing the file gives the lock back
+            return
+        import msvcrt
         fh.seek(0)
         try:
             msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
@@ -467,8 +478,7 @@ def has_hubs(vault):
 
 def hub_sync(vault, hub_dir):
     try:
-        py = pathlib.Path(sys.executable).with_name("python.exe")   # not pythonw: its stdout is the report
-        p = subprocess.run([str(py), "-s", "-B", str(HUB_SYNC), "--project", str(vault), "--state", str(hub_dir),
+        p = subprocess.run([PYTHON, "-s", "-B", str(HUB_SYNC), "--project", str(vault), "--state", str(hub_dir),
                             "--force"], capture_output=True,
                            stdin=subprocess.DEVNULL, timeout=600, creationflags=NO_WINDOW)
         rep = json.loads(p.stdout.decode("utf-8", errors="replace"))
@@ -483,8 +493,7 @@ def project_vaults():
     out = {}
     for cmd in ("apply", "mirror"):
         try:
-            py = pathlib.Path(sys.executable).with_name("python.exe")
-            p = subprocess.run([str(py), "-s", "-B", str(PROJECT_VAULTS), cmd], capture_output=True,
+            p = subprocess.run([PYTHON, "-s", "-B", str(PROJECT_VAULTS), cmd], capture_output=True,
                                stdin=subprocess.DEVNULL, timeout=1800, creationflags=NO_WINDOW)
         except Exception as e:  # noqa: BLE001 -- reported, never fatal: the ingest is done
             out[cmd] = {"rc": None, "error": type(e).__name__}

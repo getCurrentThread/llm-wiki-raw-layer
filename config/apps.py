@@ -6,7 +6,7 @@ of check, of `search all` and of every list of apps.
 
 Never remove a row whose scheduled task is still registered (its runs would fail), nor one whose ledger already
 holds its origins (every manifest holding their segments or containers would stop validating)."""
-from appkit.setup import credential_file, defaults, existing_path
+from appkit.setup import APP_DATA, credential_file, defaults, existing_path
 from rawlayer.registry import App, Option, boolean, identifiers, nonnegative, text
 
 GMAIL_EXCLUDED = ["SPAM", "TRASH", "DRAFT", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_UPDATES"]
@@ -59,7 +59,7 @@ APPS = {app.label: app for app in (
         # the archive in the data root; the desktop cache folder in the owner's profile (SYSTEM's %APPDATA% is the
         # system profile's), filled only when it is there
         setup_defaults=lambda cfg, note: defaults(cfg, note, data={"sources.dc_archive": "archive"},
-                                                  home={"dc_desktop_path": ("AppData", "Roaming", "discord")}),
+                                                  home={"dc_desktop_path": (*APP_DATA, "discord")}),
         # the task runs as SYSTEM, whose %APPDATA% is the system profile's: the desktop cache must be named
         task_checks=lambda cfg: existing_path(cfg, "dc_sync", "dc_desktop_path", "folder", "%APPDATA%")),
 
@@ -87,7 +87,9 @@ APPS = {app.label: app for app in (
         schedule={"task": r"\llm-wiki\kakaotalk-capture", "start": "01:14", "every_hours": 3, "limit_hours": 2,
                   "description": "llm-wiki-raw-layer kakaotalk: capture the KakaoTalk inputs into the raw ledger every "
                                  "3 h, then update the search index"},
-        setup_defaults=_kakaotalk_defaults, setup_provision=_kakaotalk_provision),
+        setup_defaults=_kakaotalk_defaults, setup_provision=_kakaotalk_provision,
+        windows_only="it reads the chat files of KakaoTalk for Windows, and the Mac client keeps its own encrypted in "
+                     "its app container, which this project does not open"),
 
     # the archive directory (mattertok's format; the app's fetch step keeps it current). Channels whose display name
     # or name contains one of mm_exclude_patterns (casefolded) are not read (mattertok's rule). mm_sync: live capture
@@ -120,7 +122,6 @@ APPS = {app.label: app for app in (
         # the archive in the data root; Notion's database in the owner's profile (SYSTEM's %APPDATA% is the system
         # profile's), filled only when it is there
         setup_defaults=lambda cfg, note: defaults(cfg, note, data={"sources.nt_archive": "archive"},
-                                                  home={"nt_desktop_path": ("AppData", "Roaming", "Notion",
-                                                                            "notion.db")}),
+                                                  home={"nt_desktop_path": (*APP_DATA, "Notion", "notion.db")}),
         task_checks=lambda cfg: existing_path(cfg, "nt_sync", "nt_desktop_path", "file", "%APPDATA%")),
 )}

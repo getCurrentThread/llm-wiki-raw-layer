@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 from typing import NamedTuple
 
+from rawlayer import conf
 from rawlayer.capture import canon, fsio
 from rawlayer.core import search
 
@@ -39,7 +40,7 @@ GIVE_UP = 5                     # calls with one picture that fail in a row: Cla
 MAX_BYTES = 7_400_000           # of one picture: the API takes 10 MB as base64, which is a third longer
 MAX_CHARS = 4000                # of one picture's text
 MARK = "(첨부 이미지 내용) "
-CLAUDE = Path.home() / ".local" / "bin" / "claude.exe"
+CLAUDE = conf.claude()
 TIMEOUT = 300                   # seconds of one call
 # "limit" of SAYS in the ingest skill's engine_cli.py (a test compares them), and a service that is overloaded
 LIMIT = re.compile(r"usage limit|hit your [\w '’-]*(limit|budget)|rate.?limit|\b429\b|quota|out of extra usage|"

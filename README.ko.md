@@ -1,6 +1,6 @@
 # llm-wiki-raw-layer
 
-Windows PC에 내 대화와 문서를 보관하고 한곳에서 검색하는 도구입니다. 커넥터 6개가
+Windows PC나 Mac에 내 대화와 문서를 보관하고 한곳에서 검색하는 도구입니다. 커넥터 6개가
 자료를 가져와 로컬 검색 색인을 만들고, 원하는 기록을 Markdown 위키의 원문으로
 내보낼 수 있습니다.
 
@@ -21,7 +21,7 @@ Windows PC에 내 대화와 문서를 보관하고 한곳에서 검색하는 도
 | [Notion](notion/README.md) (`notion`) | Notion 데스크톱 앱 캐시에 남아 있는 페이지와 블록 |
 | [Mattermost](mattermost/README.md) (`mattermost`) | 서버 REST API에서 내 계정으로 볼 수 있는 채널과 DM의 메시지 |
 | [Claude Code](claudecode/README.md) (`claudecode`) | 로컬 대화 기록과 일부 도구 호출 요약 |
-| [카카오톡](kakaotalk/README.md#scope-and-authorization) (`kakaotalk`) | 이 PC에서 내 계정으로 로그인한 카카오톡의 로컬 기록과 내 백업 |
+| [카카오톡](kakaotalk/README.md#scope-and-authorization) (`kakaotalk`) | 이 PC에서 내 계정으로 로그인한 카카오톡의 로컬 기록과 내 백업 (Windows 전용) |
 
 `manage.py capture`는 기록을 앱별 원장에 추가한 뒤, 원장에 저장된 내용으로 SQLite
 FTS5 검색 색인을 갱신합니다. 색인은 원장으로부터 다시 만들 수 있습니다.
@@ -33,9 +33,10 @@ Discord와 Notion은 데스크톱 앱의 캐시에 남아 있는 자료만 읽�
 ![검색은 PC의 색인을 읽고 collect는 Markdown 원문을 PC에 저장합니다. 위키 정리는 원문을 선택한 모델 제공사로 보냅니다. images는 사진을 Claude로 보내고 다음 수집 때 돌려받은 글자를 색인에 추가합니다.](docs/data-flow.ko.svg)
 
 보관 자료, 설정, 인증 정보는 저장소 밖의 데이터 폴더에 둡니다. 프로젝트를 Windows
-사용자 폴더 아래에 설치하면 데이터 폴더는 `%USERPROFILE%\llm-wiki-data`입니다. 이
-폴더는 공유하지 말고, 커넥터는 본인 계정과 PC에서만 사용하세요. 카카오톡 커넥터는
-공식 API 없이 로컬 Windows 클라이언트를 사용하므로, 사용 전에 서비스 약관을 확인하세요.
+사용자 폴더 아래에 설치하면 데이터 폴더는 `%USERPROFILE%\llm-wiki-data`입니다.
+Mac에서는 `~/llm-wiki-data`입니다. 이 폴더는 공유하지 말고, 커넥터는 본인 계정과
+PC에서만 사용하세요. 카카오톡 커넥터는 공식 API 없이 로컬 Windows 클라이언트를
+사용하므로, 사용 전에 서비스 약관을 확인하세요.
 
 `collect`는 로컬 위키 폴더에 Markdown 원문을 씁니다. 위키 정리를 실행하면 선택한
 모델의 제공사로 원문이 전송되고, 요금제 사용량이나 API 비용이 발생할 수 있습니다.
@@ -47,16 +48,17 @@ Discord와 Notion은 데스크톱 앱의 캐시에 남아 있는 자료만 읽�
 
 ## 요구 사항
 
-Windows, Python 3.12 이상, PowerShell 7.3 이상, Git for Windows가 필요합니다.
-카카오톡 수집이나 전체 테스트를 실행할 Python에는 `pycryptodome`을 설치하세요.
+Windows에서는 Python 3.12 이상, PowerShell 7.3 이상, Git for Windows가 필요합니다.
+Mac에서는 Python 3.12 이상과 Apple 명령줄 도구에 든 Git이 필요합니다. 카카오톡 수집이나 전체 테스트를 실행할 Python에는 `pycryptodome`을 설치하세요.
 커넥터별로 로컬 앱이나 계정 설정이 필요합니다. 에이전트 스킬은 Claude Code에
 설치됩니다. 위키 정리를 사용하려면 [정리 엔진](llm.md#13-the-wiki-vault-headless-ingest)에도
 접근할 수 있어야 합니다.
 
 ## 설치
 
-GitHub에서 이 저장소에 접근할 수 있는 계정으로 Windows 사용자 폴더 아래에
-클론하세요. 아래 명령은 `manage.py`가 있는 폴더에서 실행합니다.
+GitHub에서 이 저장소에 접근할 수 있는 계정으로 사용자 폴더 아래에 클론하세요. 아래
+명령은 `manage.py`가 있는 폴더에서 실행합니다. Mac에서는 [macOS 순서](#macos)부터
+따라 하세요.
 
 ```powershell
 git clone https://github.com/getCurrentThread/llm-wiki-raw-layer "$env:USERPROFILE\llm-wiki-raw-layer"
@@ -67,6 +69,70 @@ python -s -B tools/bootstrap.py doctor
 실제 계정을 연결하기 전에 [운영 안내서](llm.md)를 읽으세요. 앱별 확인 절차, 계정
 소유자가 직접 진행해야 하는 단계, 문제를 해결하는 방법이 나와 있습니다. 기본 앱
 설정 파일은 `%USERPROFILE%\llm-wiki-data\raw` 아래의 앱별 폴더에 있는 `config.json`입니다.
+
+### macOS
+
+Gmail, Discord, Notion, Mattermost, Claude Code를 지원합니다. 카카오톡은 지원하지
+않습니다. 커넥터가 Windows용 카카오톡의 파일을 읽기 때문이며, 관련 명령은 이 사실을
+알리고 종료 코드 2로 끝납니다.
+
+`git --version`이 실행되어야 하고(안 되면 `xcode-select --install`을 실행하세요),
+`python3 --version`이 3.12 이상이어야 합니다. Apple이 넣어 둔 `python3`은 이보다
+오래된 버전이므로 [python.org](https://www.python.org/downloads/macos/)에서 새 버전을
+받으세요. 홈 폴더 바로 아래에 클론하세요. macOS는 데스크탑, 문서, 다운로드 폴더를
+보호하는데, 예약 실행은 접근 허용을 물어볼 수 없습니다.
+
+```sh
+git clone https://github.com/getCurrentThread/llm-wiki-raw-layer ~/llm-wiki-raw-layer
+cd ~/llm-wiki-raw-layer
+python3 -m venv .venv
+source .venv/bin/activate
+python -s -B tools/bootstrap.py doctor
+```
+
+`activate`를 실행하면 지금 터미널에서 `python`이 이 Python을 가리킵니다. 터미널을 새로
+열 때마다 다시 실행하세요. 이 문서의 다른 명령은 Mac에서도 같습니다. 예제에서 `$config`를
+정하는 줄은 `config=~/llm-wiki-data/raw/mattermost/config.json`으로 바꿔 쓰세요.
+
+Claude Code를 첫 수집부터 예약 수집까지 설정하는 순서입니다.
+
+```sh
+python -s -B manage.py setup claudecode
+python -s -B -m claudecode.fetch --capture --config ~/llm-wiki-data/raw/claudecode/config.json
+python -s -B manage.py check claudecode
+python -s -B tools/bootstrap.py config set claudecode cc_sync true
+python -s -B manage.py schedule install claudecode
+python -s -B manage.py schedule run claudecode
+python -s -B manage.py schedule status claudecode
+```
+
+Windows와 다른 점은 다음과 같습니다.
+
+- **데이터 폴더.** 내 계정만 열 수 있습니다(권한 0700). `~/llm-wiki-data`는
+  `~/llm-wiki-data.noindex`를 가리키는 링크입니다. Spotlight는 이런 이름의 폴더를 읽지 않습니다.
+- **권한.** Claude Code 수집에는 따로 허용할 것이 없습니다. Discord와 Notion은
+  `~/Library/Application Support`에서 읽으며, 이곳도 macOS가 보호하는 폴더가 아닙니다. 이
+  도구 때문에 전체 디스크 접근 권한을 주지 마세요.
+- **예약.** 작업은 `~/Library/LaunchAgents`에 `llm-wiki.<app>-capture`라는 이름의
+  LaunchAgent로 등록됩니다. 로그인해 있는 동안 내 계정으로 실행되며 관리자 권한이 필요
+  없습니다. 잠자기 중에 놓친 실행은 깨어날 때 시작합니다. Mac이 꺼져 있을 때 놓친 실행은
+  다음 시각을 기다립니다.
+- **뷰어.** `manage.py view`로 브라우저에서 엽니다. `llm-wiki.exe`는 Windows용입니다.
+
+단계별 Mac 명령은 [운영 안내서](llm.md#14-on-a-mac)에 있습니다.
+
+제거하려면 예약한 앱마다 작업을 지운 다음, 설치했다면 스킬을, 이어서 도구가 만든 파일과
+프로젝트 폴더를 지우세요.
+
+```sh
+python -s -B manage.py schedule remove claudecode
+python -s -B tools/bootstrap.py agents uninstall
+rm -rf ~/Library/Application\ Support/llm-wiki ~/Library/Application\ Support/llm-wiki-raw-layer
+cd ~ && rm -rf ~/llm-wiki-raw-layer
+```
+
+보관한 자료는 그대로 남습니다. 앱에서 이미 지워진 기록은 여기에만 있을 수 있습니다. 설정과
+인증 정보까지 모두 지우려면 `rm -rf ~/llm-wiki-data ~/llm-wiki-data.noindex`를 실행하세요.
 
 ### Mattermost 설정 예제
 
@@ -97,7 +163,7 @@ python -s -B manage.py check mattermost --config $config
 ### 예약 수집과 에이전트 스킬
 
 수동 수집과 확인을 마쳤다면 [운영 안내서](llm.md#5-generic-bring-up-steps)에 따라
-Windows 예약 작업을 등록할 수 있습니다. 예약 수집에는 Git으로 받은 폴더가 필요합니다.
+예약 작업을 등록할 수 있습니다. 예약 수집에는 Git으로 받은 폴더가 필요합니다.
 Claude Code에 전역 스킬을 설치하려면 먼저 `agents install --dry-run`으로 변경 내용을
 확인하세요.
 
@@ -153,7 +219,7 @@ python -s -B manage.py view
 정리를 시작할 수 있습니다. 서버는 `127.0.0.1`에서만 열립니다. 주소에는 접근 키가
 들어 있으므로 공유하지 마세요. Ctrl+C로 종료합니다.
 
-`python -s -B tools/build_exe.py`를 실행하면 `manage.py` 옆에 `llm-wiki.exe`와
+Windows에서 `python -s -B tools/build_exe.py`를 실행하면 `manage.py` 옆에 `llm-wiki.exe`와
 `llm-wiki.lnk`가 만들어집니다. 데스크톱 뷰어는 위키 폴더가 없어도 열립니다. 끝내려면
 시계 옆 아이콘 메뉴에서 **종료**를 고르세요. 실행 파일은 프로젝트 폴더에 두고,
 스마트 앱 컨트롤이 막으면 바로 가기를 사용하세요. Python이 없는 PC로 가져가려면
@@ -175,10 +241,10 @@ python -s -B -m mattermost.admin post --channel-id '<채널 ID>' --message-file 
 지원합니다. 채널 일괄 작업 계획과 확인 절차는
 [Mattermost 관리 안내](mattermost/README.md#administration-adminpy)를 참고하세요.
 
-카카오톡은 로그인된 본인의 클라이언트에서 UTF-8 200바이트 이내의 일반 텍스트를 한
-번에 한 건 보낼 수 있습니다. 지원하는 클라이언트 버전은 `26.9.1.5339`입니다. 결과가
-`sent`이면 전송이 확인된 것입니다. `unconfirmed`나 `failed_after_write`도 이미
-전송됐을 수 있으니 다시 보내기 전에 대화방을 확인하세요.
+카카오톡 전송은 Windows에서만 됩니다. 로그인된 본인의 클라이언트에서 UTF-8
+200바이트 이내의 일반 텍스트를 한 번에 한 건 보낼 수 있습니다. 지원하는 클라이언트
+버전은 `26.9.1.5339`입니다. 결과가 `sent`이면 전송이 확인된 것입니다. `unconfirmed`나
+`failed_after_write`도 이미 전송됐을 수 있으니 다시 보내기 전에 대화방을 확인하세요.
 
 ### 모델 사용량
 

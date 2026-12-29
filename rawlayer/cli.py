@@ -21,13 +21,15 @@ HEADER = "python -s -B manage.py <command> [<app>] ...   (the project's single e
 class Command(NamedTuple):
     """run(app, argv) -> exit code; when `app` is given it is selected. help: one line for `manage.py help`; args:
     the synopsis after the command and its <app>. app: None -- the command takes no app (or parses its own);
-    "required" -- `manage.py <name> <app> ...`. config: --config defaults to the app's. every: {word: (fn(argv), what it
+    "required" -- `manage.py <name> <app> ...`. config: --config defaults to the app's. collects: it reads the app's own
+    source, so it is refused where the app is not supported (registry.unsupported). every: {word: (fn(argv), what it
     covers)}, the words that stand in the place of an app; the help of `all` is the command's."""
     run: Callable
     help: str
     args: str = ""
     app: str = None
     config: bool = False
+    collects: bool = False
     every: dict = {}
 
 
@@ -112,7 +114,7 @@ COMMANDS = {
     "app": Command(app, "the viewer in a window of its own with an icon beside the clock, no terminal: what "
                    "llm-wiki.exe starts", "[--data DIR]"),
     "capture": Command(capture, "the capture+index pipeline: the scheduled task's body and a manual run (logged in "
-                       "task.log)", "[--origins a,b] [--rebuild-index] [--config CFG]", "required", True),
+                       "task.log)", "[--origins a,b] [--rebuild-index] [--config CFG]", "required", True, True),
     "check": Command(check, "the apps keep the app contract and keep clear of each other (origins, source keys, "
                      "options, state tables, task names), and the repository tracks no data file, live config value "
                      "or profile path; with <app>: that app, its config, and the ledger against the folded state",
@@ -122,18 +124,19 @@ COMMANDS = {
                        "[--since YYYY-MM] [--dry-run] [--prune]", "required", True),
     "images": Command(images, "have Claude read the text in the pictures people post, for the next capture to index "
                       "(owner only; sends the pictures of the rooms and channels the config names)",
-                      "[--limit N] [--dry-run] [--config CFG]", "required", True),
-    "schedule": Command(schedule, "the apps' scheduled tasks (capture as SYSTEM, through schtasks.exe): install | "
-                        "status | run | remove", "install [<app>] [--config CFG] [--python EXE] [--dry-run] | status "
-                        "[<app>] [--config CFG] | run <app> | remove <app>"),
+                      "[--limit N] [--dry-run] [--config CFG]", "required", True, True),
+    "schedule": Command(schedule, "the apps' scheduled tasks (capture as SYSTEM, through schtasks.exe; on a Mac as "
+                        "you, through launchd): install | status | run | remove",
+                        "install [<app>] [--config CFG] [--python EXE] [--dry-run] | "
+                        "status [<app>] [--config CFG] | run <app> | remove <app>"),
     "search": Command(search, "search the app's index, every app's with `search all`, or the wiki's pages with "
                       "`search wiki` (every app's options: the page below, also manage.py search --help)",
-                      "[QUERY] [options] [--config CFG]", "required", True,
+                      "[QUERY] [options] [--config CFG]", "required", True, False,
                       {"all": (search_all, "every app"), "wiki": (search_wiki, "the wiki vaults")}),
     "setup": Command(setup, "make the machine ready for the app's capture: data parent (ACL, Search exclusion), data "
                      "root, config.json, and the app's own defaults and provisioning (--provision reruns only the "
                      "provisioning)", "[--from CFG|-] [--force] [--provision] [--scan] [--root HEXFILE] "
-                     "[--restart-client]", "required"),
+                     "[--restart-client]", "required", collects=True),
     "test": Command(test, "run the core's tests and each app's in parallel, a process per app and per core test file (an "
                     "app's tests select that app)", "[core|<app> ...] [-k PATTERN] [-v] [-f]"),
     "view": Command(view, "read and edit the wiki vaults in the browser, served on 127.0.0.1 only, until Ctrl+C",
@@ -204,6 +207,8 @@ def main(argv=None):
             return _err(f"{name}: name the app: manage.py {name} <app> ...  (apps: {', '.join(apps) or 'none'}{words})",
                         argv=rest)
     if app is not None:
+        if cmd.collects and not {"-h", "--help"} & set(rest) and (why := registry.unsupported(app)):
+            return _err(why, argv=rest)
         try:
             registry.select(app)
         except registry.RegistryError as e:

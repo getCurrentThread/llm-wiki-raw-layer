@@ -1,6 +1,5 @@
 """python -s -B test_engines.py -- the owner's settings, what refuses a run, and the calls of a session (no engine is
 called, and no CLI is asked)."""
-import _winapi
 import contextlib
 import dataclasses
 import io
@@ -89,7 +88,11 @@ class Engines(unittest.TestCase):
 
     def test_a_link_to_a_vault_goes_by_the_row_of_the_vault(self):
         self.write(vaults={"dev-brain": {"engine": "claude-code", "allowed": []}})
-        _winapi.CreateJunction(str(self.dev), str(self.data / "alias"))
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(self.dev), str(self.data / "alias"))
+        else:
+            (self.data / "alias").symlink_to(self.dev)
         self.assertEqual(self.refused(self.data / "alias")[0], "not-allowed")
 
     def test_a_file_that_is_not_sound_refuses_every_run_and_is_kept(self):

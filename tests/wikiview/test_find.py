@@ -138,7 +138,7 @@ class Command(unittest.TestCase):
         self.assertTrue(out[2].startswith(f"2026-11-20 | second-brain | 발표 순서는 어떻게 정하나 | {path} | # [발표] 순서는"))
 
     def test_refusals(self):
-        for argv, why in ((["-회의록 규칙"], "cannot start with an excluded"), ([], "required: QUERY"),
+        for argv, why in ((["-회의록 규칙", "--data", str(self.data)], "cannot start with an excluded"), ([], "required: QUERY"),
                           (["a", "--limit", "0"], "--limit"), (["a", "--type", "concepts"], "invalid choice"),
                           (["회의록", "--data", str(self.data / "jobs")], "no vault 'second-brain'"),
                           (["a", "--vault", "other"], "invalid choice")):

@@ -9,6 +9,8 @@ photos, `kk_image_text`), the docstring of `kakaotalk/search.py`, `kakaotalk/con
 
 - Own data only: the owner's own, signed-in KakaoTalk account on this machine (the client's local databases and
   keystore, the owner's device backups). Not a tool for anyone else's data.
+- Windows only. On a Mac setup, capture, images and schedule refuse (exit 2): the Mac client keeps its files encrypted
+  in its own app container, which this project does not open.
 - Everything stays local: plaintext only under `<DATA_ROOT>`, nothing captured is sent anywhere, with two exceptions
   the owner opts into. `manage.py collect kakaotalk` writes rooms to the wiki vault, whose ingest sends them to the LLM
   the owner chose (`llm.md` 13): those that `kk_wiki_include` names, and **every room while it is empty**.

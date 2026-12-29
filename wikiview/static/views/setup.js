@@ -8,8 +8,8 @@ import {reopen as openAgain} from "../api.js";
 import {h, icon} from "../dom.js";
 import {appName as nameOf} from "./messages.js";
 import {count, length} from "./runs.js";
-import {AGAIN, CARDS, DONE, engineOf, LACKING, locked, OFFERED, open, OWN, programs, quiet, standing, stepOf, TASK, TASKS,
-        unit, unregistered, unusable, vaultOf} from "./setup-cards.js";
+import {AGAIN, CARDS, DONE, engineOf, LACKING, locked, MAC, OFFERED, open, OWN, programs, quiet, standing, stepOf, TASK,
+        TASKS, unit, unregistered, unusable, vaultOf} from "./setup-cards.js";
 
 const FRESH = 3000;                                     // ms for which an answer is not asked for again
 // ms in which a press cannot be meant for what has just come up: nobody reacts that fast, and a question has to be read
@@ -415,13 +415,14 @@ function mount(root, ctx) {
     const pc = going.find(job => !job.app), late = cards.filter(row => row.state === "skipped" && !row.app);
     box.replaceChildren(...[
       h("article", {class: "card"}, title, problem && h("p", {class: "bad", role: "alert"}, problem),
-        shut && h("p", null, "이 Windows 계정에 아직 데이터 폴더를 열 권한이 없습니다. 그래서 모아 둔 글과 위키가 여기에 보이지 않습니다. 권한을 받으면 "
+        shut && h("p", null, `이 ${MAC ? "" : "Windows "}계정에 아직 데이터 폴더를 열 권한이 없습니다. `
+          + "그래서 모아 둔 글과 위키가 여기에 보이지 않습니다. 권한을 받으면 "
           + "다시 보입니다."),
         pc && h("p", null, `‘${stepOf(cardOf(pc))}’ 단계를 실행하고 있습니다.`),
         first ? h("p", null, `다음은 ${first.app ? `${nameOf(first.app)}의 ` : ""}‘${stepOf(first)}’ 단계입니다.`)
           : !going.length && h("p", null, "앱을 더하거나 고른 것을 바꿀 때 이 화면을 다시 엽니다."),
         silent.length > 0 && notes([`${silent.map(app => `${nameOf(app)}의 예약이 ${apps[app].quiet_days}일`).join(", ")} `
-          + "동안 실행되지 않았습니다. Windows를 다시 설치했거나 PC를 옮겼다면 예약이 사라졌을 수 있습니다."]),
+          + `동안 실행되지 않았습니다. ${MAC ? "macOS" : "Windows"}를 다시 설치했거나 PC를 옮겼다면 예약이 사라졌을 수 있습니다.`]),
         state.folder.problem === "owner" && notes([state.folder.text]),         // nothing waits for that
         late.length > 0 && h("div", {class: "buttons"}, h("span", {class: "hint"}, "미뤄 둔 단계"),
           late.map(row => button(stepOf(row), row, "btn small"))),

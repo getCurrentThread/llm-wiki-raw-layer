@@ -129,7 +129,7 @@ class TestCrash(Fresh):
                          9)
         self.assertEqual(T.child_capture(self.fx, (
             "real = fsio.remove_file\n"
-            f"fsio.remove_file = lambda p: os._exit(9) if os.path.normcase(p) == {str(inflight).lower()!r} "
+            f"fsio.remove_file = lambda p: os._exit(9) if os.path.normcase(p) == {os.path.normcase(inflight)!r} "
             "else real(p)\n")), 9)
         self.assertTrue(inflight.exists())
         self.assertEqual(capture(self.fx), 0)
@@ -532,12 +532,13 @@ class TestLedgerRules(T.ToyCase):
         heads = ("C:\\", "d:/", r"\\server\share" + "\\", r"\\?\C:" + "\\", r"\\?\UNC\srv\sh" + "\\", "")
         if sys.version_info < (3, 14):      # pathname2url has every drive in capitals; as_uri() takes the "?" for a host
             heads = [head.upper() if head == "d:/" else head for head in heads if "?" not in head]
+        scheme = "file:" if os.name == "nt" or sys.version_info >= (3, 14) else "file://"      # before the first /
 
         def check(rng):
             head = rng.choice(heads)
             p = head + rng.choice("\\/").join(rng.choice(parts) for _ in range(rng.randint(1, 4)))
             immutable = rng.random() < 0.5
-            self.assertEqual(fsio.ro_uri(p, immutable), "file:" + pathname2url(os.path.abspath(p)) +
+            self.assertEqual(fsio.ro_uri(p, immutable), scheme + pathname2url(os.path.abspath(p)) +
                              ("?mode=ro&immutable=1" if immutable else "?mode=ro"), ascii(p))
         h.forall(check, 400)
 

@@ -82,6 +82,7 @@ class App(NamedTuple):
     setup_defaults(cfg, note): fills the machine's own defaults into the config setup is about to write; only key
     names reach note. setup_provision(cfg, note, restart_client, scan, root) -> attention strings: what only the app
     can derive after setup wrote the config. task_checks(cfg) -> problems that make cfg unfit for the scheduled task.
+    windows_only: why the app can collect on Windows alone, "" when it can elsewhere too (unsupported()).
     name: the package when it is not the label (the core tests' toy apps)."""
     label: str
     archive: str = None
@@ -92,6 +93,7 @@ class App(NamedTuple):
     setup_defaults: Callable = _nothing
     setup_provision: Callable = _nothing
     task_checks: Callable = _nothing
+    windows_only: str = ""
     name: str = None
     origins: dict = None
     inputs: object = None
@@ -168,6 +170,14 @@ def row(name):
     if not isinstance(app, App):
         raise RegistryError(f"{name}.apps defines no APP")
     return app._replace(name=name)
+
+
+def unsupported(name):
+    """Why the app `name` cannot collect on this machine, "" when it can. What it has collected can be searched
+    anywhere."""
+    app = table().get(name) if os.name != "nt" else None
+    why = app.windows_only if app else ""
+    return f"{name} is not supported on {'macOS' if sys.platform == 'darwin' else sys.platform}: {why}" if why else ""
 
 
 def load_app(app):

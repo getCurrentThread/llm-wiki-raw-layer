@@ -6,15 +6,18 @@ The Python that runs the viewer can be the one in RUNTIME, which llm-wiki.exe br
 the skills start an installed one, so only that counts here."""
 import os
 import re
-import winreg
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, NamedTuple
 
 import engine_cli
 
-from rawlayer import conf, schedule
+from rawlayer import conf, launchd, schedule
 from tools import bootstrap
+
+if not bootstrap.MAC:
+    import winreg
 
 RUNTIME = conf.PROJECT_DIR / "runtime"
 LIMIT = 30              # seconds a program has to say its version
@@ -60,7 +63,9 @@ def _python():
 
 def _pythons():
     """The python.exe of every registered Python (PEP 514) but the 32-bit ones, the newest version first and of one
-    version the user's own first."""
+    version the user's own first. On a Mac it is the one that runs the viewer, which brings none for itself there."""
+    if bootstrap.MAC:
+        return [sys.executable]
     found = []
     for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         for company in _keys(root, r"Software\Python"):
@@ -91,7 +96,9 @@ def _claude():
 
 def path():
     """The PATH a program gets that starts now, then that of this process. The viewer may run for days, and what was
-    installed meanwhile is on the first one only."""
+    installed meanwhile is on the first one only. On a Mac that of this process, then the usual folders."""
+    if bootstrap.MAC:
+        return os.pathsep.join([os.environ.get("PATH", ""), launchd.PATH])
     return os.path.expandvars(";".join([_value(winreg.HKEY_LOCAL_MACHINE, bootstrap.MACHINE_ENV, "Path"),
                                         _value(winreg.HKEY_CURRENT_USER, "Environment", "Path"),
                                         os.environ.get("PATH", "")]))
@@ -136,3 +143,15 @@ PROGRAMS = (
             "https://code.claude.com/docs/ko/setup",
             "PowerShell에 `irm https://claude.ai/install.ps1 | iex`를 붙여 넣어 설치하고, 새 창에서 `claude`를 실행해 로그인합니다."),
 )
+if bootstrap.MAC:
+    _HOW = {
+        "python": ("https://www.python.org/downloads/macos/",
+                   "‘macOS installer’를 내려받아 설치하고, 터미널에서 그 `python3`으로 이 화면을 다시 엽니다."),
+        "git": ("https://git-scm.com/install/mac",
+                "터미널에 `xcode-select --install`을 붙여 넣어 Git이 든 Apple의 명령줄 도구를 설치합니다."),
+        "claude": ("https://code.claude.com/docs/ko/setup",
+                   "터미널에 `curl -fsSL https://claude.ai/install.sh | bash`를 붙여 넣어 설치하고, 새 창에서 `claude`를 실행해 "
+                   "로그인합니다.")}
+    PROGRAMS = tuple(p._replace(url=_HOW[p.id][0], how=_HOW[p.id][1]) for p in PROGRAMS if p.id in _HOW)
+    PROGRAMS = (PROGRAMS[0]._replace(why="예약 수집과 스킬은 설치된 Python %d.%d 이상이 있어야 실행됩니다." % bootstrap.PYTHON),
+                *PROGRAMS[1:])

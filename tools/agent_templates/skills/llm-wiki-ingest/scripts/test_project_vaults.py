@@ -5,7 +5,6 @@ import io
 import json
 import os
 import pathlib
-import re
 import sqlite3
 import subprocess
 import sys
@@ -37,6 +36,13 @@ def git(*a):
     subprocess.run(["git", *a], check=True, capture_output=True)
 
 
+def private(folder):
+    """No other account gets in: nothing inherited on Windows, no bit for the group and the others elsewhere."""
+    if os.name != "nt":
+        return folder.stat().st_mode & 0o777 == 0o700
+    return "(I)" not in subprocess.run(["icacls", str(folder)], capture_output=True, text=True).stdout
+
+
 class ProjectVaultsTest(unittest.TestCase):
     """A synthetic dev-brain, fake repositories (git init) and a fake claudecode index."""
 
@@ -50,7 +56,7 @@ class ProjectVaultsTest(unittest.TestCase):
         job = data / "jobs" / "project-vaults"
         patches = {"HOME": home, "DATA": data, "DB": self.db, "JOB": job, "INGEST_DEV": data / "jobs" / "ingest-dev",
                    "DIGEST": data / "jobs" / "digest", "INDEX": data / "index.sqlite",
-                   "ATTIC": data / "_attic" / "trash", "TEMP": re.compile(r"\\faketemp(\\|$)", re.I),
+                   "ATTIC": data / "_attic" / "trash", "TEMP": P.by_path(r"\\faketemp(\\|$)"),
                    "GENERIC": [home, home / "Downloads"]}
         for k, val in patches.items():
             p = mock.patch.object(P, k, val)
@@ -377,8 +383,7 @@ class ProjectVaultsTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (vd / ".obsidian").iterdir()), ["app.json"])
         self.assertFalse((vd / "raw").exists())
         self.assertEqual((self.repoA / ".git" / "info" / "exclude").read_text("utf-8").count(".dev-brain/"), 1)
-        acl = subprocess.run(["icacls", str(vd)], capture_output=True, text=True).stdout
-        self.assertNotIn("(I)", acl)                                              # inheritance off
+        self.assertTrue(private(vd))
         st = subprocess.run(["git", "-C", str(self.repoA), "status", "--porcelain"], capture_output=True,
                             text=True).stdout
         self.assertNotIn(".dev-brain", st)
@@ -418,10 +423,11 @@ class ProjectVaultsTest(unittest.TestCase):
         self.assertIn("Intro. 위키 소유자는 [[person]]이고, 소스에서 소유자를 가리키는 이름은 모두 이 한 페이지 링크로 "
                       "쓴다(\"guess\" no). Keep this.", pu)
         self.assertIn("someone.id", (self.db / "purpose.md").read_text("utf-8"))
-        # the owner keeps full control (the account by its SID, not the environment)
-        name = next(csv.reader([subprocess.run([str(P.WHOAMI), "/user", "/fo", "csv", "/nh"], capture_output=True,
-                                               text=True).stdout.strip()]))[0]
-        self.assertIn(f"{name}:(OI)(CI)(F)".casefold(), acl.casefold())
+        if os.name == "nt":      # the owner keeps full control (the account by its SID, not the environment)
+            name = next(csv.reader([subprocess.run([str(P.WHOAMI), "/user", "/fo", "csv", "/nh"], capture_output=True,
+                                                   text=True).stdout.strip()]))[0]
+            acl = subprocess.run(["icacls", str(vd)], capture_output=True, text=True).stdout
+            self.assertIn(f"{name}:(OI)(CI)(F)".casefold(), acl.casefold())
 
     def test_apply_twice_changes_nothing_and_attic_comes_last(self):
         self.main("apply")
@@ -543,13 +549,15 @@ class ProjectVaultsTest(unittest.TestCase):
         self.assertEqual((rc, rep["vault_gone"], m.read_bytes()), (1, 1, before))
 
     def test_an_unprotected_vault_gets_nothing_until_repaired(self):
-        real = subprocess.run
+        real, close = subprocess.run, P.close
 
         def icacls_fails_for_a(cmd, *a, **k):
             if cmd[0] == "icacls" and str(self.repoA) in cmd[1]:
                 return subprocess.CompletedProcess(cmd, 5, b"", b"")
             return real(cmd, *a, **k)
-        with mock.patch.object(P.subprocess, "run", icacls_fails_for_a):
+        fails = mock.patch.object(P.subprocess, "run", icacls_fails_for_a) if os.name == "nt" else \
+            mock.patch.object(P, "close", lambda vd: vd.parent != self.repoA and close(vd))
+        with fails:
             rc, rep = self.main("apply")
         self.assertEqual(rc, 1)
         self.assertEqual(list(rep["unprotected"].values()), [["acl"]])
@@ -565,7 +573,7 @@ class ProjectVaultsTest(unittest.TestCase):
         self.assertEqual((rc, rep.get("unprotected"), rep["warnings"]), (0, None, {}))
         self.assertTrue((self.vault(self.repoA) / f"worklogs/{self.wl['a2']}.md").exists())
         self.assertEqual(P.make_vault(self.repoA, P.pid(self.repoA), "d"), [])
-        self.assertNotIn("(I)", subprocess.run(["icacls", str(vd)], capture_output=True, text=True).stdout)
+        self.assertTrue(private(vd))
         st = subprocess.run(["git", "-C", str(self.repoA), "status", "--porcelain"], capture_output=True, text=True)
         self.assertNotIn(".dev-brain", st.stdout)
 

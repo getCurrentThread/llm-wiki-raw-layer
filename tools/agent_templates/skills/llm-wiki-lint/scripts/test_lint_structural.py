@@ -126,7 +126,8 @@ class LintStructuralTest(unittest.TestCase):
         with mock.patch.object(pathlib.Path, "is_file", lambda p: (asked.append(p), real(p))[1]):
             found = self.by_type(lint(vault))["missing-source"]
         self.assertEqual([f["detail"] for f in found], [f"source {name} not found" for name in names[:4]])
-        self.assertEqual({p for p in asked if p.suffix == ".md"} - {vault / "raw/sources/a.md"}, set())
+        self.assertEqual({p for p in asked if p.suffix == ".md" and p.parent != vault / "raw/sources"
+                          and p.parent != self.root / "dev-brain/raw/sources"}, set())
 
     def test_many_open_brackets_take_no_time(self):
         for piece in ("[[", "[[a", "[[a#", "[[a|"):

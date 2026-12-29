@@ -169,7 +169,10 @@ def _replace(path, sha256, data, tmp):
                 if data is not None:
                     tmp.write_bytes(data)
                 if sha256 is None:
-                    os.rename(tmp, path)        # on Windows it replaces nothing
+                    if os.name == "nt":
+                        os.rename(tmp, path)
+                    else:                       # there rename() replaces a file, and only link() does not
+                        os.link(tmp, path)
                     return True
                 if hashlib.sha256(path.read_bytes()).hexdigest() != sha256:
                     return False

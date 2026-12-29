@@ -108,7 +108,7 @@ class ClaudeTest(Played):
     def test_the_command_lines_are_the_ones_of_the_runners(self):
         """Golden: argv() of ingest_runner.py and of digest_runner.py at commit 59402fa. New since: the hub pages are
         denied in each spelling of their name."""
-        head = [str(pathlib.Path.home() / ".local" / "bin" / "claude.exe"), "-p", "the prompt", "--model", "sonnet",
+        head = [str(C.CLAUDE), "-p", "the prompt", "--model", "sonnet",
                 "--effort", "medium", "--safe-mode", "--restricted", "--tools", "Read,Write,Edit,Glob,Grep",
                 "--allowedTools"]
         hubs = ["허브", "\u1112\u1165\u1107\u1173", "\u1112\u1165브", "허\u1107\u1173"]
@@ -342,7 +342,11 @@ class AgyTest(Played):
         self.assertTrue(prompt["agent"].endswith("the rules\n"))
 
     def test_the_tools_get_a_console_python(self):
-        """Task Scheduler runs the runner with pythonw.exe."""
+        """Task Scheduler runs the runner with pythonw.exe. A Mac has one Python for both."""
+        if os.name != "nt":
+            self.agy(status="SUCCESS", response="x")
+            self.assertIn(f"command: {json.dumps(sys.executable)}\n", self.log[1]["agent"])
+            return
         console = pathlib.Path(sys.executable).with_name("python.exe")
         with mock.patch.object(sys, "executable", str(console.with_name("pythonw.exe"))):
             self.agy(status="SUCCESS", response="x")
@@ -400,6 +404,29 @@ class ChildTest(Case):
               "with C.started([sys.executable, '-c', sys.argv[2]], None, None, 60, stdout=subprocess.PIPE) as p:\n"
               "    print(p.stdout.readline().decode(), flush=True)\n    time.sleep(60)\n")
 
+    @unittest.skipIf(os.name == "nt", "a job object does that")
+    def test_a_killed_runner_takes_its_process_group_with_it(self):
+        here = str(pathlib.Path(C.__file__).parent)
+        with subprocess.Popen([sys.executable, "-B", "-c", self.PARENT, here, self.CHILD],
+                              stdout=subprocess.PIPE) as parent:
+            pids = [int(x) for x in parent.stdout.readline().split()]
+            self.assertEqual([self.runs(pid) for pid in pids], [True, True])
+            parent.kill()
+            end = time.monotonic() + 5
+            while any(map(self.runs, pids)) and time.monotonic() < end:
+                time.sleep(0.02)
+            self.assertEqual([self.runs(pid) for pid in pids], [False, False],
+                             "a CLI outlives the runner that was killed")
+
+    @staticmethod
+    def runs(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    @unittest.skipUnless(os.name == "nt", "a process group does that")
     def test_a_killed_runner_takes_its_cli_with_it(self):
         kernel = ctypes.WinDLL("kernel32")
         kernel.OpenProcess.restype = ctypes.c_void_p

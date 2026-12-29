@@ -373,6 +373,7 @@ class TestDefaults(unittest.TestCase):
                         mock.patch.object(provision.subprocess, "run", return_value=mock.Mock(stdout="")):
                     self.assertEqual(provision.client_exe(), str(exe))
 
+    @unittest.skipUnless(os.name == "nt", "the system's own programs are Windows'")
     def test_the_client_is_looked_for_and_stopped_with_the_systems_own_programs(self):
         """Neither program is run: `run` stands for both."""
         ran = []

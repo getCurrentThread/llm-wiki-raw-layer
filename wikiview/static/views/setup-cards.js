@@ -27,8 +27,11 @@ import {count, dollars} from "./runs.js";
 
 /** In place of a request: what is there is looked up once more. */
 export const AGAIN = "again";
+/** The server runs on the computer that shows this. */
+export const MAC = /Mac/.test(navigator.platform);
 const FOLDER = "내 사용자 폴더의 llm-wiki-data";
-const UAC = "Windows 권한 창이 한 번 뜹니다. ‘예’를 눌러야 진행됩니다.";
+/** What a card warns of that asks Windows for the administrator's rights; a Mac needs none for that. */
+const UAC = MAC ? [] : ["Windows 권한 창이 한 번 뜹니다. ‘예’를 눌러야 진행됩니다."];
 const names = apps => apps.map(nameOf).join(", ");
 const chosen = state => Object.keys(state.apps).filter(app => state.apps[app].chosen);
 /** The vault an app's texts go to. */
@@ -105,11 +108,11 @@ const lacking = state => state.programs.filter(row => row.state !== "ok" && !LAT
 /** What is wrong with the project's folder, by folder.problem, where the card `programs` waits for it. */
 const PLACE = {place: "프로젝트 폴더를 옮겨야 합니다", git: "프로젝트 폴더를 Git으로 다시 받아야 합니다"};
 
-/** Whether the data is there and this Windows account has no right to it yet: the server tells of no app then, and has
+/** Whether the data is there and this account has no right to it yet: the server tells of no app then, and has
  *  no card for one. folder.problem says so too, unless the project's folder has to be moved first. */
 export const locked = state => !Object.keys(state.apps).length;
-/** Whether the rights of the data folder have to be set anew. */
-const rights = c => ["acl", "locked"].includes(c.state.folder.problem);
+/** Whether the rights of the data folder have to be set anew; on a Mac that keeps Spotlight out of it, too. */
+const rights = c => ["acl", "locked", ...MAC ? ["search"] : []].includes(c.state.folder.problem);
 /** Whether the data folder was not looked at yet, for something about the project's folder comes first. */
 const unseen = c => Object.hasOwn(PLACE, c.state.folder.problem);
 
@@ -118,7 +121,7 @@ const unseen = c => Object.hasOwn(PLACE, c.state.folder.problem);
 const desktop = (app, url, more) => ({
   title: `PC용 ${app} 앱에 로그인합니다`,
   text: [`llm-wiki는 ${app} 앱이 이 PC에 저장해 둔 내용을 읽기만 합니다. 그래서 이 PC에 앱이 있어야 합니다.`],
-  list: [[link(url, `${app} 받는 곳`), "에서 Windows용 앱을 받아 설치합니다."], ...more, "여기로 돌아와 ‘다시 확인’을 누릅니다."],
+  list: [[link(url, `${app} 받는 곳`), `에서 ${MAC ? "Mac" : "Windows"}용 앱을 받아 설치합니다.`], ...more, "여기로 돌아와 ‘다시 확인’을 누릅니다."],
   press: "다시 확인"});
 
 /** Whether the last sign-in ended with the server asking for the code of an authenticator app. */
@@ -127,7 +130,7 @@ const NEEDS = {
   "claude-folder": {
     title: "Claude Code를 한 번 실행합니다",
     text: ["Claude Code의 대화는 내 사용자 폴더의 .claude에 저장됩니다. 이 PC에는 아직 그 폴더가 없습니다."],
-    list: ["아래 버튼으로 Claude Code를 설치합니다. 까만 창이 열리고 설치가 진행됩니다.",
+    list: [`아래 버튼으로 Claude Code를 설치합니다. ${MAC ? "터미널" : "까만"} 창이 열리고 설치가 진행됩니다.`,
            "로그인 창을 열어 Claude 계정으로 로그인합니다.", "‘다시 확인’을 누릅니다."],
     more: c => [opener(c, "claude-install", "설치 창 열기"), opener(c, "claude-signin", "로그인 창 열기")],
     press: "다시 확인"},
@@ -219,7 +222,7 @@ export const unregistered = state => standing(state, "register").length > 0;
 const taskOf = (c, app) => c.job?.apps?.[app] ?? c.state.apps[app].task;
 export const TASK = {current: "이미 등록되어 있습니다", differs: "내용이 다른 예약이 이미 있어 그대로 두었습니다",
                      disabled: "꺼 둔 예약이 이미 있어 그대로 두었습니다", failed: "등록하지 못했습니다",
-                     unread: "Windows가 답하지 않아 등록되어 있는지 모릅니다. 다시 누르면 다시 물어봅니다"};
+                     unread: `${MAC ? "예약 파일을 읽지 못해" : "Windows가 답하지 않아"} 등록되어 있는지 모릅니다. 다시 누르면 다시 물어봅니다`};
 const FIELDS = {command: "실행할 Python", arguments: "실행할 내용", working_directory: "프로젝트 폴더", start: "실행 시각",
                 interval: "실행 간격", time_limit: "제한 시간", user: "실행하는 계정"};
 /** The apps whose task was left alone. */
@@ -465,12 +468,14 @@ export const CARDS = {
     text: () => [`고른 앱을 하나씩 차례로 설정합니다. 모은 글은 ${FOLDER} 폴더에만 저장하고, 여기서는 아직 아무것도 가져오지 않습니다. `
       + "나중에 다시 고를 수 있습니다."],
     form(c) {
-      const list = Object.keys(WHAT);
+      const list = Object.keys(WHAT).filter(app => !c.state.apps[app]?.unsupported);
+      const none = Object.keys(WHAT).filter(app => c.state.apps[app]?.unsupported);
       return {nodes: [h("div", {class: "ticks", role: "group", "aria-label": "모을 앱"}, list.map(app =>
         tick({checked: ticked(c, app), onchange: event => {
           (c.kept.apps ??= {})[app] = event.target.checked;
           c.changed();
         }}, nameOf(app), h("small", null, WHAT[app])))),
+        none.length > 0 && h("p", {class: "hint"}, `${names(none)}: Mac에서는 모을 수 없습니다. Windows에서만 지원합니다.`),
         list.some(app => c.state.apps[app]?.configured) && h("p", {class: "hint"},
           "이미 모으고 있는 앱의 선택을 지워도 모은 글과 예약은 그대로 남습니다. 이 화면에서만 빠집니다.")],
               body: () => ({do: "choose", apps: list.filter(app => ticked(c, app))})};
@@ -482,27 +487,31 @@ export const CARDS = {
     step: "데이터 폴더",
     mine: true,
     title: c => ({acl: "데이터 폴더를 나만 볼 수 있게 합니다", locked: "모아 둔 자료를 이 계정에서 열 수 있게 합니다",
-                  search: "Windows 검색에서 데이터 폴더를 뺍니다"})[c.state.folder.problem] ?? "데이터 폴더를 확인합니다",
+                  search: `${MAC ? "Spotlight" : "Windows 검색"}에서 데이터 폴더를 뺍니다`})[c.state.folder.problem]
+      ?? "데이터 폴더를 확인합니다",
     text: c => [{
-      locked: "데이터 폴더는 전에 쓰던 Windows 계정이 만든 것이라 지금 계정에는 아직 열 권한이 없습니다. Windows를 다시 설치했거나 폴더를 다른 "
+      locked: MAC ? "지금 계정에는 데이터 폴더를 열 권한이 없습니다. 폴더의 권한을 지금 계정에 맞게 새로 정합니다. 폴더 안의 파일은 지우지 않습니다."
+        : "데이터 폴더는 전에 쓰던 Windows 계정이 만든 것이라 지금 계정에는 아직 열 권한이 없습니다. Windows를 다시 설치했거나 폴더를 다른 "
         + "PC에서 복사해 오면 이렇게 됩니다. 폴더의 권한을 지금 계정에 맞게 새로 정합니다. 폴더 안의 파일은 지우지 않습니다.",
       acl: "모은 글이 든 폴더를 이 PC의 다른 계정이 열 수 있거나, 폴더의 권한이 수집이 요구하는 것과 다릅니다. 폴더의 권한을 새로 정합니다. "
         + "파일의 내용은 바뀌지 않습니다.",
-      search: "그대로 두면 Windows 검색이 모은 글의 내용을 따로 저장하고, 수집도 시작되지 않습니다. 이 설정은 직접 바꿔야 합니다.",
+      search: MAC ? "그대로 두면 Spotlight가 모은 글의 내용을 따로 저장하고, 수집도 시작되지 않습니다. 폴더의 이름을 Spotlight가 읽지 않는 "
+        + "llm-wiki-data.noindex로 바꾸고, 원래 이름은 그 폴더를 가리키는 링크로 남깁니다."
+        : "그대로 두면 Windows 검색이 모은 글의 내용을 따로 저장하고, 수집도 시작되지 않습니다. 이 설정은 직접 바꿔야 합니다.",
     }[c.state.folder.problem] ?? c.state.folder.text, unseen(c) && "데이터 폴더는 이것을 고친 뒤에 확인합니다."],
-    warn: c => !rights(c) ? []
+    warn: c => !rights(c) ? [] : MAC ? ["내 계정만 폴더를 열 수 있게 됩니다."]
       : ["Windows(SYSTEM), 이 PC의 관리자, 내 계정만 폴더를 열 수 있게 됩니다. 따로 허용해 둔 다른 계정과 프로그램은 모두 빠집니다.",
-         locked(c.state) ? UAC
+         locked(c.state) ? UAC[0]
            : "내 권한으로 바꿀 수 없을 때만 Windows 권한 창이 한 번 뜹니다. 그때는 ‘예’를 눌러야 바뀝니다."],
-    form: c => c.state.folder.problem !== "search" ? null : {nodes: [steps(
+    form: c => MAC || c.state.folder.problem !== "search" ? null : {nodes: [steps(
       "‘색인 옵션 열기’를 누르고, 열린 창에서 ‘수정’을 누릅니다.",
       ["위쪽 목록에서 C 드라이브, 사용자, 내 이름 순서로 펼쳐 ", h("strong", null, "llm-wiki-data"), "의 체크를 지웁니다."],
       "‘확인’을 누르고 여기로 돌아와 ‘다시 확인’을 누릅니다.")]},
-    more: c => c.state.folder.problem === "search" ? [opener(c, "search-options", "색인 옵션 열기")] : [],
+    more: c => !MAC && c.state.folder.problem === "search" ? [opener(c, "search-options", "색인 옵션 열기")] : [],
     press: c => rights(c) ? "나만 볼 수 있게 바꾸기" : "다시 확인", body: c => rights(c) ? {do: "protect"} : AGAIN,
     jobs: ["protect"], wants: unseen,
-    done: () => ["Windows, 이 PC의 관리자, 내 계정만 데이터 폴더를 열 수 있고 Windows 검색은 읽지 않습니다. 폴더가 아직 없으면 첫 "
-      + "앱을 설정할 때 만듭니다."]},
+    done: () => [`${MAC ? "내 계정만 데이터 폴더를 열 수 있고 Spotlight는"
+      : "Windows, 이 PC의 관리자, 내 계정만 데이터 폴더를 열 수 있고 Windows 검색은"} 읽지 않습니다. 폴더가 아직 없으면 첫 앱을 설정할 때 만듭니다.`]},
 
   make: {
     step: "폴더와 설정",
@@ -591,7 +600,8 @@ export const CARDS = {
   register: {
     step: "예약 등록", mine: true,
     title: () => "새 글을 스스로 모으게 합니다",
-    text: () => ["앱마다 새 글을 가져오는 일을 Windows의 작업 스케줄러에 등록합니다. PC가 켜져 있으면 로그인하지 않아도 실행됩니다. 등록하면 "
+    text: () => [`앱마다 새 글을 가져오는 일을 ${MAC ? "macOS의 launchd에 등록합니다. 내가 로그인해 있을 때 실행됩니다."
+      : "Windows의 작업 스케줄러에 등록합니다. PC가 켜져 있으면 로그인하지 않아도 실행됩니다."} 등록하면 `
       + "바로 한 번씩 실행해 보고, 몇 분이 걸립니다. 이미 등록되어 있고 실행된 적이 있는 예약은 그대로 둡니다."],
     form(c) {
       c.kept.replace ??= new Set();
@@ -607,7 +617,7 @@ export const CARDS = {
             h("small", null, unlike(c, app)))))],
               body: () => ({do: "register", replace: other.filter(app => c.kept.replace.has(app))})};
     },
-    warn: () => [UAC],
+    warn: () => UAC,
     press: () => "예약 등록", ready: c => Boolean(ripe(c.state).ready),
     result: c => ripe(c.state).ready ? [] : ["예약할 앱이 아직 없습니다. 앱 하나의 단계를 먼저 끝냅니다."],
     ask(c) {
@@ -625,9 +635,9 @@ export const CARDS = {
   verify: {
     step: "예약 확인", mine: true,
     title: () => "예약이 잘 실행되는지 확인합니다",
-    text: () => ["등록한 예약이 있는지, 마지막 실행이 끝까지 됐는지 Windows에 물어봅니다. 바뀌는 것은 없습니다. 다른 계정으로 실행되는 "
-      + "예약이라 권한이 필요합니다."],
-    warn: c => unregistered(c.state) ? [] : [UAC],
+    text: () => [MAC ? "등록한 예약이 있는지, 마지막 실행이 끝까지 됐는지 macOS에 물어봅니다. 바뀌는 것은 없습니다."
+      : "등록한 예약이 있는지, 마지막 실행이 끝까지 됐는지 Windows에 물어봅니다. 바뀌는 것은 없습니다. 다른 계정으로 실행되는 예약이라 권한이 필요합니다."],
+    warn: c => unregistered(c.state) ? [] : UAC,
     result: c => unregistered(c.state) ? ["아직 등록하지 않은 예약이 있습니다. 예약부터 등록합니다."] : [],
     go: c => unregistered(c.state) && (() => c.go("register")),
     press: c => unregistered(c.state) ? "예약 등록으로 가기" : "예약 확인", body: () => ({do: "verify"}), jobs: ["verify"],
@@ -693,8 +703,9 @@ export const CARDS = {
       : [opener(c, engineAt(c).id === "codex" ? "codex-signin" : "claude-signin", "로그인 창 열기")],
     result: c => engineAt(c).id === "codex" && {setup: [
       h("p", null, link("https://learn.chatgpt.com/docs/codex/cli", "Codex 설치 안내"),
-        "를 열어 Windows에 설치하는 방법대로 합니다. PowerShell 창에 ",
-        ...code("`powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"`"),
+        `를 열어 ${MAC ? "macOS에 설치하는 방법대로 합니다. 터미널" : "Windows에 설치하는 방법대로 합니다. PowerShell"} 창에 `,
+        ...code(MAC ? "`curl -fsSL https://chatgpt.com/codex/install.sh | sh`"
+          : "`powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"`"),
         "를 붙여 넣는 방법입니다. 설치가 끝나면 여기로 돌아와 ‘다시 확인’을 누릅니다.")],
       signin: ["방금 설치했다면 로그인 창이 열리지 않을 수 있습니다. 그때는 llm-wiki를 끄고 다시 실행한 뒤 이 단계를 엽니다."]}[unready(c)],
     jobs: ["signin"], about: c => [null, engineAt(c)].includes(refusedOf(c.state)), skip: "나중에", again: () => "엔진 바꾸기",
@@ -744,7 +755,8 @@ export const CARDS = {
   tasks: {
     step: "위키 예약",
     title: () => "위키 정리도 예약할까요?",
-    text: c => ["Windows의 작업 스케줄러에 두 가지를 등록합니다. 내가 로그인해 있을 때만 실행되고, 관리자 권한은 필요 없습니다.",
+    text: c => [`${MAC ? "macOS의 launchd" : "Windows의 작업 스케줄러"}에 두 가지를 등록합니다. 내가 로그인해 있을 때만 실행되고, 관리자 `
+      + "권한은 필요 없습니다.",
       c.wiki.vaults.includes("dev-brain") && "dev-brain의 정리는 예약하지 않습니다. 진행 화면에서 직접 시작합니다."],
     warn(c) {
       const engine = engineOf(c.wiki, "second-brain");

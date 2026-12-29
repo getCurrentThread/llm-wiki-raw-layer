@@ -2,22 +2,20 @@
 """`manage.py app`, the viewer without a terminal: its server, its icon beside the clock and its window, an Edge that
 runs on a profile folder of its own, or the default browser on a PC without Edge."""
 import contextlib
-import hashlib
 import json
-import os
 import secrets
 import subprocess
 import threading
 import time
 import webbrowser
 from datetime import datetime
-from pathlib import Path
 
 from rawlayer import schedule
 from rawlayer.capture import fsio
 from rawlayer.capture.publicout import fault
 
 from . import desktop, server
+from .setup import folder as state
 
 PORT = 8766             # `view` has 8765; the page's settings (theme, widths) belong to the address, port included
 TOLD = 3                # the exit code after a message box: llm-wiki.exe has nothing to add
@@ -68,12 +66,6 @@ def main(data):
         desktop.say(FAILED.format(fault=failed, log=log))
         return TOLD
     return 0
-
-
-def state(data):
-    """The app's own folder for the data folder `data`: Edge's profile and the log, never in the data."""
-    name = hashlib.sha256(os.path.normcase(Path(data).resolve()).encode("utf-8", "surrogatepass")).hexdigest()[:16]
-    return Path(os.environ["LOCALAPPDATA"], "llm-wiki", name)
 
 
 def note(log, text):

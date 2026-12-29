@@ -2,7 +2,8 @@
 """Weekly schedule refresh: run the llm-wiki-schedule-refresh skill headless, allowed only what its SKILL.md does.
 
 Task Scheduler \\llm-wiki\\schedule-refresh runs it through jobs\\schedule-refresh\\run.cmd in the data folder (llm.md
-13.10). Without the owner's sources.md and sources.json there no call is made. Prints one JSON line for run.log.
+13.10), launchd on a Mac through run.sh there. Without the owner's sources.md and sources.json there no call is made.
+Prints one JSON line for run.log.
 
 Exit codes: 0 done | 1 the call failed | 2 sources.md or sources.json is missing.
 """
@@ -23,8 +24,8 @@ TIMEOUT = 6600                                # the task's own limit is 2 h: end
 
 def allowed(today):
     """The call's allow rules (see morning_brief.allowed)."""
-    return [mb.SEARCH, f"Bash(python -s -B {SCRIPTS.as_posix()}/apply_events.py --today {today})",
-            f"Bash(python -s -B {SCRIPTS.as_posix()}/calendar_sync.py --today {today})",
+    return [mb.python("manage.py search:*"), mb.python(f"{SCRIPTS.as_posix()}/apply_events.py --today {today}"),
+            mb.python(f"{SCRIPTS.as_posix()}/calendar_sync.py --today {today}"),
             *(mb.edit(p) for p in (JOB / "events.json", JOB / "state.json", JOB / "calendar_wanted.json",
                                    WIKI / "log.md")), "Skill(llm-wiki-schedule-refresh *)"]
 

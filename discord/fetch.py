@@ -6,11 +6,11 @@ Cache eviction is never evidence of message deletion.
 """
 import copy
 import json
-import os
 from pathlib import Path
 import re
 import zlib
 from appkit.archive import PARTITION_ROWS, FetchError, atomic, inside, load, locked, now, partition_stamp
+from appkit.setup import app_data
 from .origins import snowflake_ms
 from .origins import _safe_rel, msg_native
 
@@ -76,7 +76,7 @@ MAX_BYTES = 32 * 1024 * 1024
 
 
 def default_path():
-    return Path(os.environ.get("APPDATA", Path.home())) / "discord"
+    return app_data() / "discord"
 
 
 def json_values(data):

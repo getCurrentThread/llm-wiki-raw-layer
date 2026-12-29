@@ -5,10 +5,10 @@ records. Internal CRDT-only bodies are reported as unsupported, never guessed.
 """
 import contextlib
 import datetime as dt
-import os
 from pathlib import Path
 import sqlite3
 from appkit.archive import FetchError, atomic, inside, load, locked, now, strict_json
+from appkit.setup import app_data
 from .origins import nt_id
 from .origins import project
 
@@ -19,7 +19,7 @@ PAGE_TYPES = {"page", "collection_view_page", "personal_home_page"}
 
 
 def default_path():
-    return Path(os.environ.get("APPDATA", Path.home())) / "Notion/notion.db"
+    return app_data() / "Notion/notion.db"
 
 
 def _json(value, fallback):

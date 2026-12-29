@@ -168,7 +168,7 @@ class TestPieces(unittest.TestCase):
                     mock.patch.object(images, "run", return_value=(0, {})) as step, \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
                 rc = command.main(["toy", "--config", "none.json", *argv])
-                self.assertEqual((rc, step.called, "claude.exe" in err.getvalue()), (want, want == 0, want == 2))
+                self.assertEqual((rc, step.called, "Claude Code is not" in err.getvalue()), (want, want == 0, want == 2))
 
     def test_media_type_reads_the_first_bytes(self):
         for data, kind in ((PNG + b"..", "image/png"), (b"\xff\xd8\xff\xe0..", "image/jpeg"), (b"GIF89a", "image/gif"),

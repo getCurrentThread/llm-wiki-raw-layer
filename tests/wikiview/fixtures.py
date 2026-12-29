@@ -9,6 +9,7 @@ obsidian:// link in dev-brain's entities/; NOTICE has day headings, GUIDE none, 
 SESSION, which second-brain's sources/도구-대화 cites, is in dev-brain only. state.json is what the ingest runner makes
 of these sources (ingest_runner.scan), one of each status, so its --dry-run agrees."""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,7 @@ GUIDE = "manual/모임방-이용-안내.md"
 SESSION = "claudecode/책장 도구 (9c8d7e6f)/2026-11.md"
 LONG_DAY = 2500         # lines of CHAT's 2026-10-12
 NODE = shutil.which("node")
+HOME = "USERPROFILE" if os.name == "nt" else "HOME"         # the variable Path.home() goes by
 LAMP = r"C:\toy\lamp\.dev-brain\wiki\entities\전등-도구"      # a page of a project vault, which is not there
 
 

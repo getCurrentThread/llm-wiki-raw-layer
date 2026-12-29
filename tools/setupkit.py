@@ -14,7 +14,9 @@ administrator, the wiki layer's tasks and a new vault, as commands. Paths are pr
           "remove": rc
   protect   the ACL `manage.py setup` gives a new data folder, on one whose ACL capture refuses or that this account may
           not read; it asks for the administrator's rights only when this account may not change it. Prints {"elevated":
-          null | as above, "acl": "ok" | what is still wrong}; refused when the ACL is fine
+          null | as above, "acl": "ok" | what is still wrong}; refused when the ACL is fine. On a Mac: mode 0700, and a
+          folder that Spotlight reads is renamed to <DATA_PARENT>.noindex, with a link under its old name
+          On a Mac both do the same without a prompt, as the owner: its tasks need no administrator
   tasks [install <name>... [--dry-run] [--replace]]   the wiki layer's tasks: tools/wikitasks.py
   vault <second-brain | dev-brain>   a new, empty vault in the data folder (llm.md 13.2); refused when its folder is
           there, whatever it holds. The text is tools/vault_templates/
@@ -43,7 +45,11 @@ STEPS = ("install", "status", "run", "remove")
 # ---------------------------------------------------------------------------------------------------- elevated
 
 def _asked(*args):
-    """What the administrator's process `bootstrap.py _elevated <args>` answers: (how it went, its answer or None)."""
+    """What the administrator's process `bootstrap.py _elevated <args>` answers: (how it went, its answer or None). On a
+    Mac this process does it itself."""
+    if B.MAC:
+        a = parser().parse_args(["_elevated", *args, "--answer", ""])
+        return "done", _sent(a)
     how, sent = elevate.ask([*B._python(str(B.PROJECT / "tools" / "bootstrap.py")), "_elevated", *args])
     if sent and "error" in sent:
         B._err(f"the administrator's process ended with {sent['error']}", "elevated")
@@ -69,12 +75,15 @@ def elevated(a):
 def _elevated(a):
     """The administrator's process. It has no console to be read, so an error goes into the answer."""
     try:
-        sent = {"acl": _protect(_data_folder())} if a.step == "protect" else \
-            _schedule_all(a.step, a.apps, a.replace)
+        sent = _sent(a)
     except Exception as e:  # noqa: BLE001
         sent = {"error": type(e).__name__}
     elevate.answer(a.answer, sent)
     return 0
+
+
+def _sent(a):
+    return {"acl": _protect(_data_folder())} if a.step == "protect" else _schedule_all(a.step, a.apps, a.replace)
 
 
 def registered(task):
@@ -82,7 +91,8 @@ def registered(task):
     definition: the task may be there, and must not be registered as if it were not."""
     from rawlayer import schedule  # noqa: PLC0415
     back, said = schedule._definition(task)
-    if back is None and said.startswith("schtasks "):       # schedule.py's own words; Windows' begin with "ERROR:"
+    # schedule.py's own words, or launchd.py's of a file it cannot read; Windows' begin with "ERROR:"
+    if back is None and said.startswith(("schtasks ", "launchd's file ")):
         raise B.Refused(f"{task}: {said}")
     return back
 
@@ -158,6 +168,13 @@ def _protect(folder):
     """Give `folder` the ACL of a new data folder. What is still wrong with it, or None."""
     from rawlayer import conf  # noqa: PLC0415
     from rawlayer.commands import setup  # noqa: PLC0415
+    if B.MAC:
+        with contextlib.suppress(OSError):
+            setup.protect(folder)
+            if setup.search_problem(folder) and not folder.is_symlink():
+                folder.rename(setup.unindexed(folder))      # refused when there is one that holds something
+                folder.symlink_to(setup.unindexed(folder).name)
+        return _unprotected(folder)
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         # setup.protect leaves an entry that somebody added
         subprocess.run([str(conf.system_dir() / "icacls.exe"), str(folder), "/reset"], capture_output=True, timeout=60)
@@ -168,8 +185,9 @@ def _protect(folder):
 def _unprotected(folder):
     """What is wrong with the folder's ACL, or None. That of another Windows can have all that capture asks for but this
     account's entry."""
-    from rawlayer.commands.setup import acl_problem  # noqa: PLC0415
-    return "this account may not read the folder" if B.locked(folder) else acl_problem(folder)
+    from rawlayer.commands.setup import acl_problem, search_problem  # noqa: PLC0415
+    return "this account may not read the folder" if B.locked(folder) else \
+        acl_problem(folder) or (search_problem(folder) if B.MAC else None)
 
 
 def protect(_a):

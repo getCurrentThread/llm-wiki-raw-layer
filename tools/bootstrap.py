@@ -31,6 +31,9 @@ CORE_KEYS = ("v", "impl", "data_root")
 CHECKPOINT = "bootstrap.json"
 PROBE_TIMEOUT = 300
 PYTHON = (3, 12)            # the oldest one the project runs on
+MAC = sys.platform == "darwin"
+PRIVATE_FOLDERS = ("Desktop", "Documents", "Downloads")     # macOS asks before a program reads them, and launchd's has
+                                                            # nobody to ask
 MACHINE_ENV = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"      # in HKLM
 MACHINE_GUID = r"SOFTWARE\Microsoft\Cryptography"        # in HKLM
 WINDOWS = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"        # in HKLM
@@ -340,7 +343,7 @@ def machine():
     exe = sys.executable
     py = {"version": ".".join(map(str, sys.version_info[:3])), "executable": exe,
           "flags_ok": bool(sys.flags.no_user_site and sys.flags.dont_write_bytecode)}
-    py["problem"] = schedule.python_problem(exe) if os.name == "nt" else None
+    py["problem"] = schedule.python_problem(exe) if os.name == "nt" or MAC else None
     if sys.version_info < PYTHON:
         problems.append(("0.2", "Python 3.12 or newer is needed"))
     if py["problem"]:
@@ -349,12 +352,13 @@ def machine():
     git = shutil.which("git")
     m["git"] = git_state()
     if not m["git"]["found"]:
-        problems.append(("0.1", "git does not run: Git for Windows is needed"))
+        problems.append(("0.1", "git does not run: Apple's command line tools have it (xcode-select --install)" if MAC
+                         else "git does not run: Git for Windows is needed"))
     elif m["git"]["machine_path"] is False:
         problems.append(("0.1", "git is not on the machine PATH, which the SYSTEM task uses"))
     # what is installed, not the agent's own shell: 0.1's two shell gates stay the agent's to run in it
-    m["pwsh"] = pwsh_state()
-    if not m["pwsh"]["ok"]:
+    m["pwsh"] = None if MAC else pwsh_state()       # a Mac's own shell runs the commands
+    if m["pwsh"] and not m["pwsh"]["ok"]:
         problems.append(("0.1", "PowerShell 7.3 or newer (pwsh) is not installed; the runbook's commands need it"))
     co = {}
     try:
@@ -362,7 +366,7 @@ def machine():
         co["under_profile"] = PROJECT.resolve().is_relative_to(Path(home).resolve()) and \
             (os.name != "nt" or conf.profile_sid(home) is not None)
     except Exception:  # noqa: BLE001
-        co["under_profile"] = False
+        co["under_profile"], home = False, Path.home()
 
     def work_tree(*trust):
         rc, out, _ = _run([git, *trust, "-C", str(PROJECT), "rev-parse", "--is-inside-work-tree"], timeout=30)
@@ -372,7 +376,11 @@ def machine():
     # is not told to trust it; capture, its precheck and `check` tell it
     co["foreign"] = bool(git) and not co["work_tree"] and work_tree("-c", "safe.directory=*")
     if not co["under_profile"]:
-        problems.append(("0.1", "the checkout is not under the owner's profile: every SYSTEM run would fail"))
+        problems.append(("0.1", "the checkout is not under the owner's profile: " +
+                         ("the data folder would not be found" if MAC else "every SYSTEM run would fail")))
+    if MAC and any(PROJECT.resolve().is_relative_to(Path(home, name).resolve()) for name in PRIVATE_FOLDERS):
+        problems.append(("0.1", "the checkout is in Desktop, Documents or Downloads: macOS keeps scheduled runs out of "
+                                "these folders; move it, best right below the home folder"))
     if co["foreign"]:
         problems.append(("4", "the checkout belongs to another account of Windows: captures run, but git refuses to "
                               "update it until the owner lets it: git config --global --add safe.directory <PROJECT>"))
@@ -453,7 +461,7 @@ def probe(app):
     from rawlayer.commands.setup import is_placeholder, placeholders  # noqa: PLC0415
     reg = registry.select(app)
     a = reg.apps[0]
-    out = {"app": app}
+    out = {"app": app, "unsupported": registry.unsupported(app)}
     for module in (key for key, kind, _s, _w in NEEDS.get(app, ()) if kind == "import"):
         out["library"] = importable(module)
     task = {}
@@ -463,7 +471,9 @@ def probe(app):
         s, task["error"] = None, type(e).__name__
     if s is not None:
         task["name"] = s.task
-        if os.name == "nt":
+        if registry.unsupported(app):
+            task["registered"] = False
+        elif schedule._windows() or MAC:
             back, _e = schedule._definition(s.task)
             if back is not None:
                 task["registered"] = True
@@ -476,7 +486,7 @@ def probe(app):
                 if info:
                     task.update(run_state(info))
             else:
-                task["registered"] = False if schedule.elevated() else "unknown"
+                task["registered"] = False if schedule.elevated() or MAC else "unknown"
     out["task"] = task
     path = default_config(app)
     c = out["config"] = {"exists": os.path.isfile(path)}
@@ -578,6 +588,8 @@ def _unmet(app, p, c):
 
 def _next_step(app, p, idx):
     c = p.get("config") or {}
+    if p.get("unsupported"):
+        return "8", p["unsupported"] + "; what is in its ledger can be searched"
     if p.get("timeout"):
         return "9", (f"the probe did not finish in {PROBE_TIMEOUT} s (a schtasks or ACL query may hang): run "
                      f"doctor --app {app} again, then report it (rule 7)")
@@ -635,6 +647,9 @@ def _next_step(app, p, idx):
         return "5.7", ("the task cannot be read without elevation and no 5.10 checkpoint of this Windows is recorded: "
                        "check it elevated (8 step 2, 7.2), then record 5.10; if it is missing, install it (5.7, 5.8)")
     if registered is True:
+        if task.get("enabled") is False and MAC:
+            return "5.7", ("launchd has not loaded the task (turned off in System Settings, Login Items, or by hand): "
+                           "ask the owner; to resume it, install it again (5.7, 5.8 with --replace)")
         if task.get("enabled") is False:
             return "5.7", ("the task is disabled (paused by hand in Task Scheduler): ask the owner; to resume it, "
                            "install it again (5.7, 5.8 with --replace), which registers it enabled")
@@ -644,7 +659,8 @@ def _next_step(app, p, idx):
                            f"{differs}): install it again (5.7, 5.8 with --replace)")
         if "result_ok" not in task:
             return "9", "the task is registered but its run info cannot be read: an elevated status (8 step 2)"
-        if task.get("never_ran"):
+        # launchd forgets a task's runs at each sign-in: there a recorded 5.10 says that it ran
+        if task.get("never_ran") and not (MAC and "5.10" in cps):
             return "5.8", "the task is installed but has not run yet: start it (5.8 `run`), then 5.9 and 5.10"
         if task.get("running"):
             return "5.9", "a run is in progress: wait for its step=index line (5.9), then 5.10"
@@ -658,6 +674,8 @@ def _next_step(app, p, idx):
     bad = [s for s in steps if s["rc"] != 0]
     if bad:
         return "9", "the newest run's " + ", ".join(f"{s['step']} rc={s['rc']}" for s in bad)
+    if registered is True and MAC and "5.10" not in cps:
+        return "5.10", "the task ran: check and record it (5.10), for launchd forgets it at the next sign-in"
     if registered == "unknown":
         return "8", "live by its 5.10 checkpoint; the task was not read (not elevated): 8 step 2 checks it"
     if state == "stale":
@@ -698,7 +716,8 @@ def wiki():
                 problems.append((step, f"{WIKI_FOLDER}{name}: last result {t['last_result']}"))
         elif name not in WIKI_OPTIONAL:
             tasks[name] = {"registered": False}
-            problems.append((step, f"{WIKI_FOLDER}{name}: not registered, or not readable from this prompt" +
+            problems.append((step, f"{WIKI_FOLDER}{name}: not registered" +
+                             ("" if MAC else ", or not readable from this prompt") +
                              (f": tools/bootstrap.py tasks install {name}" if step == "13.10" else "")))
     return tasks, problems
 
@@ -749,7 +768,7 @@ def doctor(a):
 def _print_wiki(tasks):
     _out(f"doctor: wiki  the owner's tasks under {WIKI_FOLDER}")
     for name, t in tasks.items():
-        said = "not registered, or not readable from this prompt"
+        said = "not registered" + ("" if MAC else ", or not readable from this prompt")
         if t["registered"]:
             said = (f"registered ({t['state']}); last result {t['last_result']}; last run "
                     f"{'never' if t['never_ran'] else t['last_run']}")
@@ -762,19 +781,21 @@ def _print_doctor(r):
     _out("doctor: machine")
     _out(f"  python {py['version']}{'' if not py['problem'] else ' -- ' + py['problem']}; "
          f"<PY> candidate: {py['executable']}{'' if py['flags_ok'] else ' (run this tool with -s -B)'}")
-    _out(f"  git: {'ok ' + (git['version'] or '') if git['found'] else 'NOT FOUND'}; machine PATH: "
-         f"{ {True: 'yes', False: 'NO', None: 'unknown'}[git['machine_path']] }")
-    _out(f"  pwsh: {pw['version'] or 'NOT FOUND'}{'' if pw['ok'] else ' (7.3 or newer needed)'}")
+    on_path = f"; machine PATH: { {True: 'yes', False: 'NO', None: 'unknown'}[git['machine_path']] }"
+    _out(f"  git: {'ok ' + (git['version'] or '') if git['found'] else 'NOT FOUND'}{'' if MAC else on_path}")
+    if pw:
+        _out(f"  pwsh: {pw['version'] or 'NOT FOUND'}{'' if pw['ok'] else ' (7.3 or newer needed)'}")
     _out(f"  checkout: {'under the profile' if co['under_profile'] else 'NOT under the profile'}, "
          f"{'git work tree' if co['work_tree'] else 'of ANOTHER ACCOUNT' if co['foreign'] else 'NOT a git work tree'}")
     _out(f"  manage.py check: rc={m['check']['rc']}  " + " | ".join(m["check"]["lines"]))
     if dp["exists"]:
         _out(f"  data parent: there{', but this account may NOT READ it' if dp['locked'] else ''}; ACL {dp['acl']}; "
-             f"Windows Search {dp['search']}"
+             f"{'Spotlight' if MAC else 'Windows Search'} {dp['search']}"
              f"{'; INSIDE a git work tree' if dp['in_work_tree'] else ''}")
     else:
         _out("  data parent: not created yet (manage.py setup <app> creates it)")
-    _out(f"  elevated: {'yes' if m['elevated'] else 'no'}")
+    if not MAC:
+        _out(f"  elevated: {'yes' if m['elevated'] else 'no'}")
     for app, e in r["apps"].items():
         _out(f"doctor: {app}  next {e['next']['step']}: {e['next']['why']}")
         if e.get("error"):

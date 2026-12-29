@@ -1,0 +1,80 @@
+name: test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        python: ["3.12", "3.14"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -s -m pip install pycryptodome
+      - run: python -s -B manage.py test
+      - run: python -s -B manage.py check
+
+  # the README's macOS steps on an invented conversation, with the real launchd and Spotlight's rules
+  install-macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install into the home folder and write a conversation
+        run: |
+          git clone -q "$GITHUB_WORKSPACE" ~/llm-wiki-raw-layer
+          python3 -m venv ~/llm-wiki-raw-layer/.venv
+          echo "$HOME/llm-wiki-raw-layer/.venv/bin" >> "$GITHUB_PATH"
+          mkdir -p ~/.claude/projects/toy
+          id=11111111-1111-4111-8111-111111111111
+          for n in 1 2 3; do
+            echo '{"type": "user", "sessionId": "'$id'", "uuid": "00000000-0000-4000-8000-00000000000'$n'", "timestamp": "2026-01-0'$n'T00:00:00.000Z", "cwd": "/toy", "message": {"content": "invented note '$n'"}}'
+          done > ~/.claude/projects/toy/$id.jsonl
+      - name: Set up, capture and search
+        working-directory: /Users/runner/llm-wiki-raw-layer
+        run: |
+          python -s -B tools/bootstrap.py doctor || test $? = 3
+          python -s -B manage.py setup claudecode
+          test "$(readlink ~/llm-wiki-data)" = llm-wiki-data.noindex
+          test "$(stat -f %Lp ~/llm-wiki-data.noindex)" = 700
+          python -s -B -m claudecode.fetch --capture --config ~/llm-wiki-data/raw/claudecode/config.json
+          python -s -B manage.py check claudecode
+          python -s -B manage.py search claudecode invented --mode count --json
+          python -s -B tools/bootstrap.py config set claudecode cc_sync true
+      - name: Schedule, run once and remove
+        working-directory: /Users/runner/llm-wiki-raw-layer
+        run: |
+          log=~/llm-wiki-data/raw/claudecode/reports/task.log
+          python -s -B manage.py schedule install claudecode
+          runs() { cat "$log" 2>/dev/null | grep -c 'step=index rc=0' || true; }
+          before=$(runs)
+          python -s -B manage.py schedule run claudecode
+          for _ in $(seq 60); do
+            test "$(runs)" -gt "$before" && break
+            sleep 1
+          done
+          test "$(runs)" -gt "$before"
+          sleep 2
+          python -s -B manage.py schedule status claudecode
+          python -s -B manage.py schedule remove claudecode
+          test ! -e ~/Library/LaunchAgents/llm-wiki.claudecode-capture.plist
+      - name: What a Mac does not support says so
+        working-directory: /Users/runner/llm-wiki-raw-layer
+        run: |
+          python -s -B manage.py setup kakaotalk 2>&1 | tee said.txt || true
+          grep -q 'not supported on macOS' said.txt

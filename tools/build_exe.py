@@ -53,6 +53,9 @@ def main(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--pack", metavar="DIR", help="also make this folder, new or empty, to carry to another PC")
     a = p.parse_args(argv)
+    if sys.platform != "win32":
+        print("build: llm-wiki.exe is a program for Windows; here `manage.py view` opens the viewer", file=sys.stderr)
+        return 2
     try:
         origin = pack_origin(HOME, Path(a.pack)) if a.pack else None
         print(f"runtime: {'made' if runtime(HOME) else 'as it was'}")

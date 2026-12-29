@@ -43,7 +43,7 @@ The viewer without a terminal, what llm-wiki.exe starts (tools/build_exe.py): a 
 the clock. Closing the window ends nothing: a click on the icon, or another start, brings it back. The icon's menu ends
 the app. There is one app per data folder, which needs no vault yet. Its server is `view`'s, on port 8766 or any free
 one, and the address of its window opens it only once. What the window keeps (sizes, history) and a log of starts, ends
-and errors are in %LOCALAPPDATA%\\llm-wiki. It does not run elevated.
+and errors are in %LOCALAPPDATA%\\llm-wiki. It does not run elevated. Windows only: on a Mac use `view`.
 
 Exit codes: 0 ended by the menu, or shown by the app that already runs | 3 refused or an error, told in a message box |
 2 usage."""
@@ -111,6 +111,9 @@ def _lines(env):
 
 
 def app(argv):
+    if sys.platform != "win32" and not {"-h", "--help"} & set(argv):
+        print("app: its window and icon are for Windows; here `view` shows the same in the browser", file=sys.stderr)
+        return s.EXIT_USAGE
     from wikiview import app as viewer  # noqa: PLC0415 -- it loads the libraries of the desktop
     s.setup_stdio()
     p = _parser("app", APP)

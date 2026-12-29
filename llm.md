@@ -1,7 +1,8 @@
 # llm.md — live operations guide for LLM agents
 
 This file tells an LLM agent how to bring this repository's apps into live operation on a Windows machine, keep
-them healthy and recover them, one gated step at a time. It covers operations only. Contracts and design live in
+them healthy and recover them, one gated step at a time. The commands are those of Windows; on a Mac read section 14
+first, which says what takes their place. It covers operations only. Contracts and design live in
 the code's docstrings and each `<app>/README.md`; this file links to them instead of
 repeating them.
 
@@ -948,3 +949,62 @@ what and how it may use it, and types the company's name: never type or pass it 
 engine in use. The key of an API engine is a file the owner makes, `<DATA_PARENT>\keys\<engine>.txt`. Gate:
 `python -s -B '<HOME>\.claude\skills\llm-wiki-ingest\scripts\engines.py'` exits 0, and below the vault's line stands no
 refusal. A run whose engine may not be used exits 2, the reason in `run.log`; it never takes another engine.
+
+## 14. On a Mac
+
+The steps, gates and rules above hold on a Mac too, with the changes of this section. gmail, discord, notion,
+mattermost and claudecode are supported. kakaotalk is not: its card (6.5) is for Windows, its commands exit 2 with `not
+supported on macOS`, and doctor's `next` for it is `8`.
+
+**Reading the commands.** `<HOME>` is `/Users/<user>`; paths take `/` in place of `\`; the shell is zsh, so skip the
+PowerShell gates and quote paths in single quotes. `python` is `<PROJECT>/.venv/bin/python` (0.2), in an agent shell by
+its whole path. `Test-Path -LiteralPath X` is `test -e 'X'`; `> $null` is `> /dev/null`; for the counts of the 5.5
+timeline command read `total` and `index.stale` in its JSON. A backslash in a task's name is a dot:
+`\llm-wiki\<app>-capture` is the LaunchAgent `llm-wiki.<app>-capture`, the file
+`<HOME>/Library/LaunchAgents/llm-wiki.<app>-capture.plist`.
+
+| step | on a Mac |
+|---|---|
+| 0.1 | Git comes with Apple's command line tools: when `git --version` does not run, **[human]** `xcode-select --install`. No PowerShell. The checkout is a folder right under `<HOME>`, not in Desktop, Documents, Downloads or iCloud Drive: macOS asks before a program reads those, and nobody can answer for a scheduled run. |
+| 0.2 | `python3 --version` is 3.12 or newer (Apple's is older: **[human]** python.org), then `python3 -m venv <PROJECT>/.venv`. `<PY>` is `<PROJECT>/.venv/bin/python`. |
+| 0.5, 5.1 | Nothing for the owner to do. `setup` makes the folder `<HOME>/llm-wiki-data.noindex` with mode 0700, which Spotlight leaves out by its name, and `<DATA_PARENT>` a link to it. `data parent: readable by other users` or `Spotlight reads it`: `tools/bootstrap.py protect` mends both, on the owner's yes, without a prompt. It moves the folder to that name and changes nothing in it. |
+| 5.3 | `config moved` is for data from another Mac. Paths of Windows are not translated: `setup <app> --force` (rule 10), then set the values again. |
+| 5.7 | `--dry-run` prints the property list of the LaunchAgent. |
+| 5.8, 5.10, 7.2 | The same `elevated` commands, but they run at once, as the owner: no prompt, no administrator, never `sudo` (refused). `lines` say `as you, while you are signed in`. A task that is `disabled` was turned off in System Settings, General, Login Items, or by hand. launchd keeps no times, and forgets how a run ended when the owner signs out: `has not run yet` after a new sign-in is no fault once 5.10 is recorded. |
+| 5.8, 5.9 | `<T0>` is `date -u +%Y-%m-%dT%H:%M:%SZ`; the poll is below this table. |
+| 6.2, 6.3 | The sources are `<HOME>/Library/Application Support/discord` and `<HOME>/Library/Application Support/Notion/notion.db`. |
+| 6.4 | In place of `$env:MM_TOKEN = $null;`: `env -u MM_TOKEN` before the command. |
+| 7.4 | `(umask 077; touch '<FILE>'); stat -f %m '<FILE>'; open -e '<FILE>'` prints `<W0>` and opens the file in TextEdit: "방금 열린 텍스트 편집기 창에 값 한 줄만 붙여넣고 Command+S로 저장한 다음 창을 닫아 주세요. 채팅에는 붙여넣지 마세요." Gate: `test -s '<FILE>'`, and `stat -f %m` prints a later time. |
+| 13.10 | `tasks install` registers LaunchAgents as well. The owner's program of `morning-brief` and `schedule-refresh` is `run.sh`, started by `/bin/sh`; its last line is `exit` with the script's code. |
+| 13.11 | `manage.py view`, in the browser. There is no `llm-wiki.exe` and no `manage.py app`. |
+
+The 5.9 poll shows the last two step lines; both have to be later than `<T0>`. Below it the section 3 reader, with the
+same mask (`k` is how many blocks):
+
+```sh
+grep -E '^[^ ]+ step=(capture|index) rc=' '<DATA_ROOT>/reports/task.log' | tail -n 2
+k=1; tail -n 400 '<DATA_ROOT>/reports/task.log' | sed "s#$HOME#<HOME>#g" | awk -v k=$k '$0 == "run" { n++ } { b[n] = b[n] $0 "\n" } END { for (i = (n > k ? n - k + 1 : 1); i <= n; i++) printf "%s", b[i] }'
+```
+
+**When it runs.** Only while the owner is signed in. A run missed in sleep starts at the wake, one missed while the Mac was
+off waits for its next time.
+
+**Tasks that Windows registers with PowerShell** (6.7 `images`, 13.8 the daily export). The owner's
+`<DATA_PARENT>/jobs/<name>/run.sh` holds the commands and ends with their worst exit code. This registers it as
+`llm-wiki.<name>` at 03:45, and starts it once:
+
+```sh
+P="$HOME/Library/LaunchAgents/llm-wiki.<name>.plist"
+plutil -create xml1 "$P" && plutil -insert Label -string llm-wiki.<name> "$P"
+plutil -insert ProgramArguments -json '["/bin/sh", "<DATA_PARENT>/jobs/<name>/run.sh"]' "$P"
+plutil -insert StartCalendarInterval -json '{"Hour": 3, "Minute": 45}' "$P"
+launchctl bootstrap gui/$(id -u) "$P" && launchctl kickstart gui/$(id -u)/llm-wiki.<name>
+```
+
+Gate: `launchctl list llm-wiki.<name>` shows `"LastExitStatus" = 0`.
+
+**Removing it all**, on the owner's yes: `elevated remove` with every scheduled app; for each other `llm-wiki.*.plist` in
+`<HOME>/Library/LaunchAgents`, `launchctl bootout gui/$(id -u)/<its name without .plist>`, then delete the file;
+`agents uninstall`; then `<PROJECT>` and the folders `llm-wiki` and `llm-wiki-raw-layer` in
+`<HOME>/Library/Application Support`. The archive stays in `<DATA_PARENT>` and `<HOME>/llm-wiki-data.noindex`. Only the owner
+deletes those two: they can hold the only copy of what is gone at the source.

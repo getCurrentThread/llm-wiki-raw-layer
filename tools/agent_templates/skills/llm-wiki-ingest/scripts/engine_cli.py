@@ -16,6 +16,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,10 @@ from engine_api import PRICES, RULES_NOTE
 from engine_types import Result, child_env, token_counts
 from vault_tools import SCOPES, TOOLS, run, specs
 
-CLAUDE = pathlib.Path.home() / ".local" / "bin" / "claude.exe"
+CLAUDE = pathlib.Path.home() / ".local" / "bin" / ("claude.exe" if os.name == "nt" else "claude")
+if os.name != "nt" and not CLAUDE.is_file():        # Homebrew's, or npm's
+    CLAUDE = next((p for p in map(pathlib.Path, ("/opt/homebrew/bin/claude", "/usr/local/bin/claude")) if p.is_file()),
+                  CLAUDE)
 TOOLS_SERVER = pathlib.Path(__file__).resolve().parent / "vault_tools.py"
 SIGNIN_TIMEOUT = 40      # a check of the sign-in asks no model: it takes a second or two
 # UTF-8 bytes per answer of our tools: agy gives the model about 10 KB of one and cuts the rest away, Codex about 48 KB
@@ -92,6 +96,10 @@ def started(cmd, env, cwd, timeout, **pipes):
     closes: when this block is left, and also when this process is killed. An orphan would go on writing after the next
     run has checked the wiki. After `timeout` seconds p.late is set and the job is ended. The child starts suspended:
     it does nothing before it is in the job."""
+    if os.name != "nt":
+        with _started(cmd, env, cwd, timeout, **pipes) as p:
+            yield p
+        return
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateJobObjectW.restype = wintypes.HANDLE
     job = wintypes.HANDLE(kernel.CreateJobObjectW(None, None))
@@ -116,6 +124,36 @@ def started(cmd, env, cwd, timeout, **pipes):
                 kernel.TerminateJobObject(job, 1)       # what still holds the pipes, or Popen waits for it
     finally:
         kernel.CloseHandle(job)
+
+
+# $0: the end of a pipe that is read until every other end is closed, "$@": the command, which takes the shell's place
+WATCHED = '(read x <&"$0"; kill -9 -$$) </dev/null >/dev/null 2>&1 & exec "$@"'
+
+
+@contextlib.contextmanager
+def _started(cmd, env, cwd, timeout, **pipes):
+    """The same without job objects: `cmd` leads a process group of its own, which is ended when this block is left and
+    after `timeout`. A shell in that group waits at a pipe that only this process holds open: when this process is
+    gone, however it ended, it ends the group. Not covered: a process that leaves the group by itself."""
+    theirs, ours = os.pipe()
+
+    def end(p):
+        with contextlib.suppress(ProcessLookupError, PermissionError):      # nobody is left in it
+            os.killpg(p.pid, signal.SIGKILL)
+    try:
+        with subprocess.Popen(["/bin/sh", "-c", WATCHED, str(theirs), *cmd], env=env, cwd=cwd, start_new_session=True,
+                              pass_fds=(theirs,), **pipes) as p:
+            p.late = threading.Event()
+            timer = threading.Timer(timeout, lambda: (p.late.set(), end(p)))
+            try:
+                timer.start()
+                yield p
+            finally:
+                timer.cancel()
+                end(p)
+    finally:
+        os.close(theirs)
+        os.close(ours)
 
 
 def lines(p):
@@ -239,7 +277,10 @@ CODEX_ENDS = {
 
 
 def codex_exe():
-    """The program itself: the npm package's `codex` is a script that starts it."""
+    """The program itself: the npm package's `codex` is a script that starts it. On a Mac that script will do: what it
+    starts ends with its process group."""
+    if os.name != "nt":
+        return shutil.which("codex")
     shim = shutil.which("codex.cmd")
     found = shim and next(pathlib.Path(shim).parent.glob(
         "node_modules/@openai/codex/node_modules/@openai/codex-win32-*/vendor/*/bin/codex.exe"), None)
@@ -434,13 +475,17 @@ CONVERSATION = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 def agy_exe():
+    if os.name != "nt":
+        return shutil.which("agy")
     exe = pathlib.Path(os.environ.get("LOCALAPPDATA", "")) / "agy" / "bin" / "agy.exe"
     return exe if exe.is_file() else shutil.which("agy.exe")
 
 
 def agy_env(fake):
     env = child_env() | {"AGY_CLI_DISABLE_AUTO_UPDATE": "true", "NO_COLOR": "1"}
-    if fake:
+    if fake and os.name != "nt":
+        env.update(HOME=str(fake.home), GEMINI_API_KEY="fake-not-a-key", GOOGLE_GEMINI_BASE_URL=fake.url)
+    elif fake:
         env.update(USERPROFILE=str(fake.home), HOMEDRIVE=fake.home.drive, HOMEPATH=str(fake.home)[2:],
                    APPDATA=str(fake.home / "AppData" / "Roaming"), LOCALAPPDATA=str(fake.home / "AppData" / "Local"),
                    GEMINI_API_KEY="fake-not-a-key", GOOGLE_GEMINI_BASE_URL=fake.url)
@@ -469,7 +514,8 @@ def agy_work(fake=None):
 
 def agy(job, fake=None):
     more = {"model": job.model, "turns": 0, "denials": 0}
-    python = pathlib.Path(sys.executable).with_name("python.exe")       # pythonw.exe has no stdin to serve
+    # pythonw.exe has no stdin to serve
+    python = pathlib.Path(sys.executable).with_name("python.exe") if os.name == "nt" else sys.executable
     scope = next(name for name, s in SCOPES.items() if s == job.scope)
     settings = AGY_SETTINGS | ({"modelProvider": "gemini"} if fake else {})
     cmd = [str(agy_exe()), "--no-server", "--disable-slash-commands", "--settings", json.dumps(settings),
@@ -533,7 +579,8 @@ def agy_forget(env, work, conversation):
     if not CONVERSATION.fullmatch(conversation):
         return
     agy_run(env, work, "conversations", "clean", "--yes", conversation)
-    shutil.rmtree(pathlib.Path(env["USERPROFILE"]) / ".gemini" / "antigravity-cli" / "brain" / conversation,
+    home = env["USERPROFILE" if os.name == "nt" else "HOME"]
+    shutil.rmtree(pathlib.Path(home) / ".gemini" / "antigravity-cli" / "brain" / conversation,
                   ignore_errors=True)
 
 

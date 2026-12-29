@@ -17,7 +17,7 @@ from rawlayer.core import search as core
 from rawlayer.search import fts
 from tools import bootstrap
 
-from . import setup
+from . import ingest, setup
 from .find import MARK
 
 SECONDS = 20                # for an app's answer; the app itself waits up to 15 for an index that is being written
@@ -29,7 +29,7 @@ DAY = "(?:[0-9]{4}-[0-9]{2}-[0-9]{2})?"
 PARAMS = {"sort": ("rank", "rank|newest", "rank or newest"), "limit": ("20", "[1-9][0-9]?|1[0-9][0-9]|200", "1 to 200"),
           "context": ("0", "[0-9]", "0 to 9"), "since": ("", DAY, "YYYY-MM-DD"), "until": ("", DAY, "YYYY-MM-DD")}
 UNMARK = dict.fromkeys(map(ord, MARK))
-NO_WINDOW = subprocess.CREATE_NO_WINDOW      # the server may be a program without a console
+NO_WINDOW = ingest.NO_WINDOW                 # the server may be a program without a console
 
 
 def apps(site, _query, _body):

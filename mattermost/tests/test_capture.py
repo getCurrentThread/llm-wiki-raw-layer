@@ -2,6 +2,7 @@
 """The mattermost archive origin on synthetic archives: pinned genesis records, exclusion, a channel path that tries to
 leave posts/, and files.json pointer validation. Vanished, move, version order and recovery are core rules."""
 import json
+import os
 import shutil
 import unittest
 from pathlib import Path
@@ -127,7 +128,10 @@ def odd_archive():
     odd += [post(pid, "c1") for pid in ("p\ud800", "\udfff", "p\x01", "p:1")]
     odd.append(post("pf", "c1", files=[mm_file("f\ud800", "pf", "c1")]))
     ch["c1"]["posts"] += odd
-    for cid, path in (("c\ud800", "o/c2.jsonl"), ("c\x01", "o/c3.jsonl"), ("c4", "o/\ud800.jsonl")):
+    paths = [("c\ud800", "o/c2.jsonl"), ("c\x01", "o/c3.jsonl")]
+    if os.name == "nt":                                  # no other system has a file of such a name
+        paths.append(("c4", "o/\ud800.jsonl"))
+    for cid, path in paths:
         ch[cid] = {"path": path, "posts": [post("p" + cid, cid)]}
     users = {"u\ud800": {"username": "x"}, "u1": {"username": "a"}}
     return ch, users

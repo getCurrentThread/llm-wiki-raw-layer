@@ -1,6 +1,6 @@
 # llm-wiki-raw-layer
 
-Archives your conversations and documents on a Windows PC so you can search them from one place.
+Archives your conversations and documents on a Windows PC or a Mac so you can search them from one place.
 Six connectors build local, searchable archives. Selected records can also become source material
 for a Markdown wiki.
 
@@ -21,7 +21,7 @@ for a Markdown wiki.
 | [Notion](notion/README.md) (`notion`) | Pages and blocks available in the Notion Desktop cache |
 | [Mattermost](mattermost/README.md) (`mattermost`) | Channel and direct messages visible to your account through the server's REST API |
 | [Claude Code](claudecode/README.md) (`claudecode`) | Local conversation transcripts and selected tool-call summaries |
-| [KakaoTalk](kakaotalk/README.md#scope-and-authorization) (`kakaotalk`) | Local records from your own signed-in Windows client and your own backups |
+| [KakaoTalk](kakaotalk/README.md#scope-and-authorization) (`kakaotalk`) | Local records from your own signed-in Windows client and your own backups (Windows only) |
 
 `manage.py capture` commits records to the app's ledger and updates its SQLite FTS5 search index
 from the committed records. The index can be rebuilt from the ledger. Discord and Notion only see
@@ -33,9 +33,10 @@ copy intact.
 ![Search reads the local index and collect saves Markdown on this PC. Wiki ingest sends source text to the selected provider. The images command sends photos to Claude and the next capture indexes the text it returns.](docs/data-flow.svg)
 
 Keep archives, settings and credentials in the data folder outside the checkout. For an installation
-under your Windows profile, that folder is `%USERPROFILE%\llm-wiki-data`. Keep it private and use
-the connectors only with your own accounts and machine. KakaoTalk uses the local Windows client
-outside the official API. Check the service terms before using that connector.
+under your Windows profile, that folder is `%USERPROFILE%\llm-wiki-data`. On a Mac it is
+`~/llm-wiki-data`. Keep it private and use the connectors only with your own accounts and machine.
+KakaoTalk uses the local Windows client outside the official API. Check the service terms before
+using that connector.
 
 `collect` writes Markdown to a local vault. An ingest sends that source text to the provider for
 the model you select and can consume plan usage or API credits. Check the export scope before
@@ -46,15 +47,16 @@ to Claude so their text can be indexed.
 
 ## Requirements
 
-Windows, Python 3.12 or later, PowerShell 7.3 or later and Git for Windows. Install `pycryptodome`
-in the interpreter you use for KakaoTalk capture or the full test suite. Each connector requires
-its own local app or account setup. The bundled agent skills install into Claude Code. If you use
-wiki ingest, you also need access to an [ingest engine](llm.md#13-the-wiki-vault-headless-ingest).
+On Windows: Python 3.12 or later, PowerShell 7.3 or later and Git for Windows. On a Mac: Python 3.12
+or later and Git from Apple's command line tools. Install `pycryptodome` in the interpreter you use
+for KakaoTalk capture or the full test suite. Each connector requires its own local app or account
+setup. The bundled agent skills install into Claude Code. If you use wiki ingest, you also need access
+to an [ingest engine](llm.md#13-the-wiki-vault-headless-ingest).
 
 ## Install
 
-Clone into your Windows user profile. The commands below run from the folder containing `manage.py`.
-GitHub access to this repository is required.
+Clone into your user folder. The commands below run from the folder containing `manage.py`. GitHub
+access to this repository is required. On a Mac, start with the [macOS steps](#macos).
 
 ```powershell
 git clone https://github.com/getCurrentThread/llm-wiki-raw-layer "$env:USERPROFILE\llm-wiki-raw-layer"
@@ -65,6 +67,67 @@ python -s -B tools/bootstrap.py doctor
 Read the [operations guide](llm.md) before setting up a live connector. It gives the checks for each
 app, the points where the account owner needs to act, and the recovery steps. The default app
 configuration is `config.json` in that app's folder under `%USERPROFILE%\llm-wiki-data\raw`.
+
+### macOS
+
+Gmail, Discord, Notion, Mattermost and Claude Code are supported. KakaoTalk is not: its connector
+reads the files of the Windows client, and its commands say so and exit with code 2.
+
+`git --version` must work (if it does not, run `xcode-select --install`), and `python3 --version`
+must say 3.12 or later. Apple's own `python3` is older; [python.org](https://www.python.org/downloads/macos/)
+has a newer one. Clone straight into your home folder. macOS guards Desktop, Documents and
+Downloads, and a scheduled run cannot ask for access to them.
+
+```sh
+git clone https://github.com/getCurrentThread/llm-wiki-raw-layer ~/llm-wiki-raw-layer
+cd ~/llm-wiki-raw-layer
+python3 -m venv .venv
+source .venv/bin/activate
+python -s -B tools/bootstrap.py doctor
+```
+
+`activate` makes `python` this interpreter in the current terminal. Run it again in each new one.
+The other commands in this file are the same on a Mac. Where an example sets `$config`, write
+`config=~/llm-wiki-data/raw/mattermost/config.json` instead.
+
+This sets up Claude Code, from the first capture to the scheduled one:
+
+```sh
+python -s -B manage.py setup claudecode
+python -s -B -m claudecode.fetch --capture --config ~/llm-wiki-data/raw/claudecode/config.json
+python -s -B manage.py check claudecode
+python -s -B tools/bootstrap.py config set claudecode cc_sync true
+python -s -B manage.py schedule install claudecode
+python -s -B manage.py schedule run claudecode
+python -s -B manage.py schedule status claudecode
+```
+
+What differs from Windows:
+
+- **Data folder.** Only your account can open it (mode 0700). `~/llm-wiki-data` is a link to
+  `~/llm-wiki-data.noindex`, a name that keeps Spotlight out.
+- **Permissions.** Claude Code capture needs none. Discord and Notion are read from
+  `~/Library/Application Support`, which macOS does not guard either. Do not grant Full Disk Access
+  for this tool.
+- **Schedule.** Tasks are LaunchAgents named `llm-wiki.<app>-capture` in `~/Library/LaunchAgents`.
+  They run as you while you are signed in and need no administrator. A run missed during sleep
+  starts at wake. One missed while the Mac was off waits for the next time.
+- **Viewer.** `manage.py view` opens it in the browser. `llm-wiki.exe` is for Windows.
+
+The [operations guide](llm.md#14-on-a-mac) has the Mac version of each step.
+
+To uninstall, remove the task of each app you scheduled, then the skills if you installed them, the
+app's own files and the checkout:
+
+```sh
+python -s -B manage.py schedule remove claudecode
+python -s -B tools/bootstrap.py agents uninstall
+rm -rf ~/Library/Application\ Support/llm-wiki ~/Library/Application\ Support/llm-wiki-raw-layer
+cd ~ && rm -rf ~/llm-wiki-raw-layer
+```
+
+Your archive stays. It can hold the only copy of what the apps have deleted since. To delete it too,
+with its settings and credentials: `rm -rf ~/llm-wiki-data ~/llm-wiki-data.noindex`.
 
 ### Mattermost setup example
 
@@ -93,7 +156,7 @@ python -s -B manage.py check mattermost --config $config
 
 ### Scheduled capture and agent skills
 
-Use the [operations guide](llm.md#5-generic-bring-up-steps) to register Windows capture tasks after
+Use the [operations guide](llm.md#5-generic-bring-up-steps) to register the capture tasks after
 manual capture passes its checks. Scheduled capture needs a Git checkout. For Claude Code
 integration, review `agents install --dry-run` before installing the global skills.
 
@@ -147,7 +210,7 @@ screen shows ingest status and can start a run after you review the estimated co
 listens on `127.0.0.1`. Keep the URL private because it contains the access key. Press Ctrl+C to
 stop it.
 
-`python -s -B tools/build_exe.py` creates `llm-wiki.exe` and `llm-wiki.lnk` beside `manage.py`.
+On Windows, `python -s -B tools/build_exe.py` creates `llm-wiki.exe` and `llm-wiki.lnk` beside `manage.py`.
 The desktop viewer opens even before a vault exists. To quit, choose **종료** (Exit) from the tray
 icon's menu.
 Keep the launcher with its checkout. If Smart App Control blocks the executable, open the shortcut.
@@ -170,10 +233,10 @@ Replace the placeholder with the channel ID. To send the reviewed message, rerun
 supports text without attachments. See the [Mattermost admin notes](mattermost/README.md#administration-adminpy)
 for batch plans and verification.
 
-KakaoTalk sending is limited to your signed-in client, one plain-text message at a time and at
-most 200 UTF-8 bytes. The supported client version is `26.9.1.5339`. `sent` confirms success.
-After `unconfirmed` or `failed_after_write`, check the room before retrying because the message
-may already be there.
+KakaoTalk sending works on Windows only. It is limited to your signed-in client, one plain-text
+message at a time and at most 200 UTF-8 bytes. The supported client version is `26.9.1.5339`.
+`sent` confirms success. After `unconfirmed` or `failed_after_write`, check the room before
+retrying because the message may already be there.
 
 ### Model usage
 

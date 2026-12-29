@@ -5,6 +5,7 @@ unattended is allowed the commands its SKILL.md types, and no other."""
 import importlib
 import os
 import re
+import shlex
 import subprocess
 import sys
 import unittest
@@ -14,7 +15,7 @@ from unittest import mock
 from tools import agentkit as K
 
 SKILLS = K.TEMPLATES / "skills"
-USER_FOLDER = re.compile(r"[A-Za-z]:\\+Users\\+\w", re.I)
+USER_FOLDER = re.compile(r"[A-Za-z]:\\+Users\\+\w|(?<![\w}])/Users/\w", re.I)
 
 # every PARTS-th test of the file's whole suite, from the i-th: the parts together are all of it
 PARTS = 4
@@ -50,14 +51,16 @@ class Skills(unittest.TestCase):
         """dontAsk denies a command that no rule covers, and the 06:57 run has nobody to ask: a command changed in
         SKILL.md only, or a rule changed in the script only, fails here."""
         vals, day = K.values([]), "2026-11-02"
+        python = shlex.quote(sys.executable) if sys.platform == "darwin" else "python"      # what a Mac's skills type
         for skill, script in (("llm-wiki-morning-brief", "morning_brief"),
                               ("llm-wiki-schedule-refresh", "schedule_refresh")):
             with mock.patch.object(sys, "path", [str(SKILLS / skill / "scripts"), *sys.path]):
                 rules = importlib.import_module(script).allowed(day)
             text = K.render(f"skills/{skill}/SKILL.md", vals)
             steps = re.search(r"^## Headless run rules.*?(?=^## Do not)", text, re.S | re.M)[0]
-            typed = {re.sub("<(date|today)>", day, c) for c in re.findall(r"`(python [^`]*[^`.])`", steps)} - {"python -c"}
-            search = "python -s -B manage.py search"
+            typed = {re.sub("<(date|today)>", day, c)
+                     for c in re.findall(rf"`({re.escape(python)} [^`]*[^`.])`", steps)} - {"python -c"}
+            search = f"{python} -s -B manage.py search"
             want = {f"{search}:*" if c.startswith(search + " ") else c for c in typed}
             self.assertGreater(len(want), 1)
             self.assertEqual({r[len("Bash("):-1] for r in rules if r.startswith("Bash")}, want, skill)

@@ -1,14 +1,17 @@
 # -*- coding: utf-8 -*-
 """capture refuses to start unless the data root is safe (SPEC 10.1): outside every git work tree, an ACL whose
-entries all inherit (OI)(CI), and excluded from Windows Search while the indexer runs.
+entries all inherit (OI)(CI), and excluded from Windows Search while the indexer runs. On a Mac: outside every git
+work tree, closed to other users (open_to_others) and out of Spotlight's reach (indexed). Elsewhere check() refuses.
 
 Paths are taken as str or os.PathLike and handed to git, PowerShell and the comparison with the Search rules as
-their text (os.fspath). The ACL and Search checks are Windows-only: off Windows check() refuses. prechecked() is
-check() once per path and process: capture's data root is the folder of the fetch step's credentials too."""
+their text (os.fspath). prechecked() is check() once per path and process: capture's data root is the folder of the
+fetch step's credentials too."""
 import json
 import os
 import re
 import subprocess
+import sys
+from pathlib import Path
 
 from .. import conf
 from .config import ConfigError
@@ -68,8 +71,19 @@ def acl_defect(path):
     return None, info
 
 
+def open_to_others(path):
+    """Off Windows: True unless `path` or a folder it lies in has mode 0700 or less, so that no other user gets in."""
+    real = Path(path).resolve()
+    return all(p.stat().st_mode & 0o077 for p in (real, *real.parents))
+
+
 def indexed(path):
-    """True when the Windows Search indexer runs and `path` is not under an excluded location."""
+    """True when the Windows Search indexer runs and `path` is not under an excluded location. On a Mac, when Spotlight
+    would read `path`: it leaves out what lies in a folder whose name ends in .noindex or begins with a dot, and the
+    system's /private (tried on macOS 27; a .metadata_never_index file in a folder keeps nothing out)."""
+    if sys.platform == "darwin":
+        parts = Path(path).resolve().parts
+        return parts[1:2] != ("private",) and not any(p.endswith(".noindex") or p.startswith(".") for p in parts)
     sc = conf.system_dir() / "sc.exe"        # System32's, never PATH's
     # sc.exe answers in the OEM code page, which Python's UTF-8 mode cannot decode on a Korean Windows
     if "RUNNING" not in subprocess.run([str(sc), "query", "WSearch"], capture_output=True, text=True,
@@ -133,8 +147,14 @@ def check(data_root):
     # the data parent allowlist is enforced by Config, before any command writes
     if in_work_tree(data_root):
         raise ConfigError("data root inside a git work tree (or git could not tell)")
+    if sys.platform == "darwin":
+        if open_to_others(data_root):
+            raise ConfigError("data root readable by other users (a folder above it must have mode 0700)")
+        if indexed(data_root):
+            raise ConfigError("data root not excluded from Spotlight")
+        return
     if os.name != "nt":
-        raise ConfigError("data root ACL and Windows Search checks need Windows")
+        raise ConfigError("data root checks need Windows or macOS")
     root = os.fspath(data_root)     # acl_info keys its answer by the path's text
     defect = acl_defect(root)[0]
     if defect:

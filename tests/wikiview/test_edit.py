@@ -31,6 +31,9 @@ with edit.ingest.locked(pathlib.Path(sys.argv[1])) as got:
     sys.stdin.read()"""
 
 
+NEW_FILE = "os.rename" if os.name == "nt" else "os.link"        # what puts a new page in its place
+
+
 class Killed(BaseException):
     """The process ends here: nothing catches it."""
 
@@ -162,6 +165,7 @@ class Save(Case):
             self.assertEqual(self.save(text)[0], 200)
             timer.join()
 
+    @unittest.skipUnless(os.name == "nt", "elsewhere a file that is open can be replaced")
     def test_a_file_another_program_has_open(self):
         """A reader that lets go is waited for. One that does not leaves the old page, and the answer says why."""
         text, before = self.page().text + "더\n", self.files()
@@ -362,8 +366,9 @@ sources: []
         self.assertEqual(edit.create(self.site, {}, {"vault": "second-brain"}), (400, {"error": "request"}))
         with ingest_runner.locked(self.state / "ingest.lock"):
             self.assertEqual(self.create("entity", "새 쪽"), (423, {"error": "busy"}))
-        with open(self.page("log").path, "rb"):             # the third file: the two before it are put back
-            self.assertEqual(self.create("entity", "새 쪽"), (423, {"error": "open"}))
+        if os.name == "nt":                                 # elsewhere a file that is open can be replaced
+            with open(self.page("log").path, "rb"):         # the third file: the two before it are put back
+                self.assertEqual(self.create("entity", "새 쪽"), (423, {"error": "open"}))
         self.assertEqual((self.files(), self.commits()), (before, []))
 
     def test_a_name_of_windows_on_the_oldest_python(self):
@@ -382,7 +387,7 @@ sources: []
         shutil.rmtree(self.root / "wiki/synthesis")
         ingest_runner.commit_vault(self.root, self.state, "before")
         before = self.files()
-        for step in ("os.rename", "os.replace 1", "os.replace 2", "ingest_runner.commit_vault"):
+        for step in (NEW_FILE, "os.replace 1", "os.replace 2", "ingest_runner.commit_vault"):
             for when in ("before", "after"):
                 with self.subTest(step, when=when):
                     target, _, nth = step.partition(" ")
@@ -421,8 +426,8 @@ sources: []
 
         def write(*_):
             log.write_bytes(log.read_bytes() + theirs)
-        real, before = os.rename, self.files()
-        with mock.patch("os.rename", lambda *args: (real(*args), write())):
+        real, before = getattr(os, NEW_FILE.removeprefix("os.")), self.files()
+        with mock.patch(NEW_FILE, lambda *args: (real(*args), write())):
             self.assertEqual(self.create("entity", "새 쪽"), (423, {"error": "open"}))
         self.assertEqual(self.files(), {**before, log: before[log] + theirs})
         page = self.root / "wiki/entities/새-쪽.md"
